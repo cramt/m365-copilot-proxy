@@ -367,6 +367,22 @@ describe("fence shapes the models write", () => {
     expect(unreadableToolFence(text, specs)).toEqual({ name: "write_file", reason: "its closing ``` never came on a line of its own" });
   });
 
+  it("reads a lone longer tool opener inside a call as body, unless its run holds a closer and an opener", () => {
+    // Nested, the ````bash line left the call open, and the re-ask's reason didn't fit: the call's ``` did come.
+    const command = "cat >> notes.md <<'EOF'\n````bash\nEOF";
+    expect(cmds(`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
+    // Inside a block that isn't a tool, it is still the call after that block (#139), here ended by `</invoke>`.
+    expect(cmds("```python\nx=1\n````bash\nls\n</invoke>")).toEqual([{ command: "ls" }]);
+  });
+
+  it("reads every longer opener that never closes as body in one more scan, not one scan per opener", () => {
+    // One opener per scan, each scan a recursive call that held its stack: here 3,000 such lines exceeded the call
+    // stack, and in node 1,000 took seconds and 10,000 used up the heap.
+    const command = `cat > f.md <<'EOF'\n${"````markdown\n".repeat(3000)}EOF`;
+    expect(cmds(`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
+    expect(cmds(Array(3000).fill("```bash\n````x\n```").join("\n"))).toHaveLength(3000);
+  });
+
   it("reads a call ended by a native closer inside a block that never closed (#139)", () => {
     const text = "Fixing it:\n```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n</invoke>";
     const { calls, leftover } = parseFencedToolCalls(text, specs);
@@ -422,6 +438,14 @@ describe("unreadableToolFence", () => {
     // The fences in a Markdown document are its examples; asked about, the client got the answer to that, not the document.
     expect(why("Here is the README:\n```markdown\n# Project\n```bash\nnpm install\n```\nThen run npm test.\n")).toBeNull();
     expect(why("```md\n# Notes\n```bash\nls")).toBeNull();
+  });
+
+  it("names a tool fence in a document that never closed in a block other than markdown (§67 F189, shape 11)", () => {
+    // Only a ```markdown or ```md document's fences count as its examples. Asked about, the client gets the reply to the re-ask.
+    expect(why("Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n")).toEqual({
+      name: "bash",
+      reason: "it was inside a ```text block that was never closed",
+    });
   });
 });
 

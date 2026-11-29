@@ -1294,8 +1294,11 @@ interface FenceScan {
  *  own ``` then opened a block that held the tool fence after it (#139),
  *  ran a document's example as a call, or cut a write short. A longer opener
  *  whose closer never comes is read as body after all, as CommonMark reads it
- *  (`asBody`: a heredoc that appends a lone ````markdown line), unless it
- *  names a tool: ``````write_file is a closer glued to the next call's opener.
+ *  (`asBody`: a heredoc that appends a lone ````markdown or ````bash line).
+ *  Not one that names a tool inside a block that isn't one (the call after a
+ *  ```python block never closed, #139), nor one whose run inside a tool block
+ *  holds a closer and an opener: ``````write_file is a closer glued to the
+ *  next call's opener.
  *  Only depth-0 blocks are returned, their body without the opener's
  *  indentation (a block in a list item). Inner fences stay part of their
  *  parent's body, which also lets a write_file carry a body containing
@@ -1373,11 +1376,21 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
     }
     offset = lineEnd + 1;
   }
-  // A longer opener nests only when its closer comes. When the text ends with one
-  // still open, scan again with that line read as body, as CommonMark reads it;
-  // not when it names a tool, which is a closer glued to the next call's opener.
+  // A longer opener nests only when its closer comes. When the text ends with
+  // openers still open, scan again with each one that is longer than the fence it
+  // stays inside read as body, as CommonMark reads it. All of them in one scan:
+  // one per scan, a reply that repeats such a line took a scan per line. A tool
+  // opener stays open inside a block that isn't a tool (the call after a block
+  // never closed, #139), and inside a tool block when its run holds a closer and
+  // an opener (``````write_file is a closer glued to the next call's opener).
   // Each scan adds a line that later scans don't push, so this ends.
-  const unmatched = stack.filter((s, i) => i > 0 && s.len > stack[i - 1].len && !isTool(s.info)).map((s) => s.start);
+  const unmatched: number[] = [];
+  let outer = stack[0];
+  for (const s of stack.slice(1)) {
+    const call = isTool(s.info) && (!isTool(outer.info) || s.len >= outer.len + 3);
+    if (s.len > outer.len && !call) unmatched.push(s.start);
+    else outer = s;
+  }
   if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]));
   if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
     blocks.push({ info: open.info, inner: body(open.bodyStart, glued.bodyEnd, open.indent), start: open.start, end: glued.end });

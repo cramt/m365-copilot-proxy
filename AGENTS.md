@@ -428,10 +428,13 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   without its `EOF` and the model spent a turn writing the file again (every such call in §67's runs).
   It also ends a ```` ```python ```` block holding a four-backtick example at its own closer, where the
   outer's own ```` ``` ```` used to open a block that held the call after it (#139). A longer opener
-  whose closer never comes is read as body after all, as CommonMark reads it, unless it names a tool
-  (```` ``````write_file ```` is a closer glued to the next call's opener). A tool fence inside a block
-  that never closed is asked for again, or read when a native closer ends it; one inside a block that
-  closed, or inside a ```` ```markdown ```` document, is an example and stays prose (hyp §67 F189).
+  whose closer never comes is read as body after all, as CommonMark reads it, all of them in one more
+  scan: one scan each made a reply that repeats such a line take a scan per line. Not one that names a
+  tool inside a block that isn't one, which is the call after that block, nor one whose run inside a
+  tool block holds a closer and an opener (```` ``````write_file ```` is a closer glued to the next
+  call's opener). A tool fence inside a block that never closed is asked for again, or read when a
+  native closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is
+  an example and stays prose (hyp §67 F189).
 - **Array/object tool params come back in two shapes; the parser reads both.** The tools block shows
   `edits: <edits>`. Opus writes inline JSON (`edits: [{…}]`); Sonnet 4.6 writes a YAML block list under
   an empty `edits:`, which used to arrive as `edits: []` — 44 of its 47 pi `edit` calls, each a wasted

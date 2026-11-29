@@ -157,8 +157,9 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   and on the paid scenario but not on the included one (F188); other accounts (H66a) and the included
   scenario's model (H66b), open
 - §67 — a tool fence inside a block that never closed (#139): a longer fence nests in a shorter one, a
-  tool fence open at the end is read when a native closer ends it and asked for again otherwise; 1 of 11,114
-  old replies changed, none newly asked about, and #71's scanner on Claude output (F189)
+  tool fence open at the end is read when a native closer ends it and asked for again otherwise; 15 of 188
+  real-pi calls that wrote a four-backtick block now run whole, 1 of 11,114 old replies changed, none newly
+  asked about, and #71's scanner on Claude output (F189)
 
 ---
 
@@ -7030,6 +7031,8 @@ nested opener, so the block never closed. It turned up only because the new chec
   (backtick or tilde), at least as long; inside an open fence, an opener of the same character and length
   nests (the models' habit, as before) and any other fence line is body; the info string's first word names
   the tool and the rest is ignored; an indented block's body loses the opener's indentation.
+  *(Superseded in part, Nov 29 2026 (§67 F189): an opener at least as long as the innermost open fence
+  nests, and a longer one whose closer never comes is read as body.)*
 - **Tool names**: an info word matching no tool exactly takes the one tool whose name matches it ignoring
   case (```` ```Bash ````); with two candidates, none.
 - **Fallback closers**: a glued closer, and a closer with prose glued on (three or more words, no `=` or
@@ -8084,25 +8087,28 @@ ends pi's loop. Either reading the call or reporting it unreadable would do; dro
 
 ### F189 — the scanner cut every real call that put a four-backtick block into a Markdown file, and dropped #139's shapes; a longer fence now nests, and a tool fence in a block that never closed is read or asked for again 🟢
 **Real replies** (real pi, Nov 29; `gpt-5.6-think-deeper` and `gpt-5.5-think-deeper`, the models of §51's
-corpus; Chathub's included scenario; main's build on a non-premium account for each model until the daily
-limit, then this change's build on a premium account; eight tasks chosen for fences: explain a fix in
-a ```` ```python ```` block then apply it, a README, a Markdown guide showing a four-backtick `markdown`
-block that holds a three-backtick `python` block, a heredoc that writes Markdown, a CSV report,
-and three bug-fix and edit tasks). 188 distinct (toolset, reply) pairs, 93 from GPT-5.6 and 95 from
-GPT-5.5. Main and this change read the same calls in all but 15, and each of those 15 wrote the guide:
-13 ```` ```bash ```` heredocs and 2 pi `write` calls whose text holds the four-backtick block. Main
-ended each of them at the guide's closing ````` ```` ````` line (shape 6 below); this change reads each
-whole. The unreadable check flags none of the 188 under either parser.
+corpus; Chathub's included scenario; main's build, each model on one non-premium account, until the daily
+limit, then the build of this change's first commit, `fba23e8`, on a premium account; eight tasks chosen
+for fences: explain a fix in a ```` ```python ```` block then apply it, a README, a Markdown guide showing
+a four-backtick `markdown` block that holds a three-backtick `python` block, a heredoc that writes
+Markdown, a CSV report, and three bug-fix and edit tasks). 188 distinct (toolset, reply) pairs, 93 from
+GPT-5.6 and 95 from GPT-5.5. Main and this change read the same calls in all but 15, and each of those 15
+wrote the guide: 13 ```` ```bash ```` heredocs and 2 pi `write` calls whose text holds the four-backtick
+block. Main ended each of them at the guide's closing ````` ```` ````` line (shape 6 below); this change
+reads each whole. The unreadable check flags none of the 188 under either parser, and the later commits
+read each of the 188 the same way as `fba23e8`.
 
 What main's cut did in the runs on its build: each of the 5 heredocs ran without its `EOF` (bash's warning:
 "here-document at line 1 delimited by end-of-file"), and the model's next turn wrote the file another way:
 base64 through `printf`, `printf` lines, or pi's `write`, which main cut the same way ("Successfully wrote
-397 bytes", the guide without its end). The 4 of those runs that finished took 3 turns each. With this
-change's build, each of the 8 heredocs that opened a run ran whole, with no warning, and each of those runs
-ended on its second turn. Over all eight tasks main's build solved 35 of the 36 runs that finished before
-the daily limit, and this change's build 39 of 40. Both failures were GPT-5.5 replies: on main's build
-M365's "I can't chat about this", on this change's build a reply that it had no shell. Neither build asked
-again for a call in any run.
+397 bytes", the guide without its end). The 4 of those runs that finished took 3 turns each. With
+`fba23e8`'s build, each of the 8 heredocs that opened a run ran whole, with no warning, and each of those
+runs ended on its second turn. Over all eight tasks main's build solved 35 of the 36 runs that finished
+before the daily limit, and `fba23e8`'s build 39 of 40. Both failures were GPT-5.5 replies: on main's
+build M365's "I can't chat about this", on `fba23e8`'s build a reply that it had no shell. Neither build
+asked again for a call in any run. The two builds ran on different kinds of account, so a difference in
+solve counts may come from the account as well as the parser; the extra turn on the guide task comes from
+main's cut, which the replay shows for each of those calls.
 
 **The shapes** (model-free, a `bash` and a `write_file` tool; "dropped" is no call and no re-ask):
 
@@ -8118,6 +8124,8 @@ again for a call in any run.
 | 8. a ```` ```markdown ```` document that never closed, holding a closed ```` ```bash ```` example, then prose | prose | prose | prose |
 | 9. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes | ran | ran | ran |
 | 10. a ```` ```write_file ```` call whose closer is glued to the next call's opener (```` ``````write_file ````) | wrote the fence text into the file | wrote the fence text into the file | asked again |
+| 11. a document in a ```` ```text ```` block, or a ```` ```python ```` file cut short, that never closed, holding a closed ```` ```bash ```` example, then more text | prose | prose | asked again; the client receives the reply to the re-ask |
+| 12. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes, and after the call an info-less four-backtick block | ran | ran | ran, with the text after the call, up to that block's last line, in the command or the file |
 
 **Fix** (`scanFences`, `unclosedToolCall`, `unreadableToolFence` in `fenced.ts`):
 - Inside an open fence, an opener with an info string, the same character and at least the length of the
@@ -8128,8 +8136,13 @@ again for a call in any run.
   block that held the call (shape 2), ran the example after it (shape 5), or cut the file (shape 6). A
   longer opener whose closer never comes is read as body after all, as CommonMark reads it (shape 9):
   nested, it left the call around it open, and the re-ask's reason, that the call's closing ```` ``` ````
-  never came on a line of its own, was wrong. Not when it names a tool: ```` ``````write_file ```` is a
-  closer glued to the next call's opener, and read as body it wrote the fence text into the file (shape 10).
+  never came on a line of its own, was wrong. All such openers are read as body in one more scan: one scan
+  each made a reply that repeats such a line take a scan per line, and 10,000 such lines used up node's heap.
+  Not one that names a tool inside a block that isn't a tool, which is the call after that block (shape 1
+  with ````` ````bash `````), nor one whose run inside a tool block holds a closer and an opener:
+  ```` ``````write_file ```` is a closer glued to the next call's opener, and read as body it wrote the
+  fence text into the file (shape 10). An info-less block of that length after the call does close the
+  opener, and the call then ends at that block's last line (shape 12).
 - A tool fence still open at the end of the reply inside a block that isn't a tool is the call when its body
   ends in a native-call closer (F57's end marker), as before #71 (shape 1).
 - When the reply ends inside a block that isn't a tool and a tool fence opens in that block's body,
@@ -8137,6 +8150,7 @@ again for a call in any run.
   handler's re-ask (§51) runs (shapes 3 and 4). A tool fence inside a block that closed is an example in a
   document and stays prose, with no re-ask (shape 7). So is one inside a ```` ```markdown ```` document that
   never closed (shape 8): asked about, the client got the model's answer to the re-ask instead of the document.
+  A document that never closed in a block with any other info word is still asked about (shape 11).
 
 **Replay.** Three parsers (the commit before #71, `4fbeba2^1`; main, `9fe1b77`; this change) over every
 distinct (toolset, reply) pair in the frame dumps on disk. Each reply was rebuilt from its dump with the
