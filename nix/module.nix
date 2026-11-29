@@ -19,7 +19,7 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.system}.m365-copilot-proxy;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.m365-copilot-proxy;
       defaultText = lib.literalExpression "m365-copilot-proxy.packages.\${system}.m365-copilot-proxy";
       description = "The proxy package to run (the wrapper that sets CHROMIUM_PATH and execs the Nitro server).";
     };
