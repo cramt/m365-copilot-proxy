@@ -364,6 +364,15 @@ describe("a tool call the proxy can't read", () => {
     expect(scripted.texts).toHaveLength(1);
   });
 
+  it("passes on a Markdown document that never closed, not the answer to a question about its example", async () => {
+    // Asked about its ```bash example, the client got the model's reply to that instead of the document.
+    const readme = "Here is the README:\n```markdown\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+    const msg = await ask([readme, "That block was an example in the README, not a command to run."]);
+    expect(scripted.texts).toHaveLength(1);
+    expect(msg.tool_calls).toBeUndefined();
+    expect(msg.content).toContain("# Readme");
+  });
+
   it("doesn't ask when nothing in the reply was a tool call, or when turned off", async () => {
     await ask(["Done. The function is:\n\n```python\ndef f():\n    return 1"]);
     expect(scripted.texts).toHaveLength(1);

@@ -353,6 +353,20 @@ describe("fence shapes the models write", () => {
     expect(cmds(`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
   });
 
+  it("reads a longer opener whose closer never comes as body, so the call around it still closes", () => {
+    // Nested, the ```` line would leave the call open: asked about, with a reason that doesn't fit, and dropped.
+    const command = "cat >> notes.md <<'EOF'\n````markdown\nEOF";
+    expect(cmds(`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
+    expect(cmds("```write_file\npath: GUIDE.md\n\n````markdown\nhello\n```")).toEqual([{ path: "GUIDE.md", content: "````markdown\nhello" }]);
+  });
+
+  it("doesn't read a write whose closer is glued to the next call's opener (``````write_file)", () => {
+    // Opus 4.8 (§67 F189). Read as body, the opener line became file text: main wrote the fence into the file.
+    const text = "```write_file\npath: a.txt\n3000\n``````write_file\npath: a.txt\n8080\n```";
+    expect(cmds(text)).toEqual([]);
+    expect(unreadableToolFence(text, specs)).toEqual({ name: "write_file", reason: "its closing ``` never came on a line of its own" });
+  });
+
   it("reads a call ended by a native closer inside a block that never closed (#139)", () => {
     const text = "Fixing it:\n```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n</invoke>";
     const { calls, leftover } = parseFencedToolCalls(text, specs);
@@ -402,6 +416,12 @@ describe("unreadableToolFence", () => {
   it("is null for a tool fence inside a block that did close: an example in a document", () => {
     expect(why("Save this as README.md:\n```markdown\n# Readme\n```bash\nnpm i\n```\n```")).toBeNull();
     expect(why("```markdown\n# Doc\n````python\nx=1\n````\n```bash\nrm -rf build\n```\n```")).toBeNull();
+  });
+
+  it("is null for an example inside a markdown document that never closed", () => {
+    // The fences in a Markdown document are its examples; asked about, the client got the answer to that, not the document.
+    expect(why("Here is the README:\n```markdown\n# Project\n```bash\nnpm install\n```\nThen run npm test.\n")).toBeNull();
+    expect(why("```md\n# Notes\n```bash\nls")).toBeNull();
   });
 });
 

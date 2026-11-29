@@ -423,13 +423,15 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   opener with an info string and at least that fence's length nests, and a bare line at least as long
   closes the innermost (`scanFences`). Same-length nesting keeps a document's ```` ```bash ```` examples
   from running. Longer nesting keeps a call whole when the file it writes holds a four-backtick block:
-  GPT-5.6 and GPT-5.5 Think Deeper write a Markdown guide that way, with a heredoc or pi's `write`. Read
-  the CommonMark way, the guide's ```` ```` ```` line ended the call, so bash ran the heredoc without its `EOF`
-  and the model spent a turn writing the file again (every such call in §67's runs). It also ends a
-  ```` ```python ```` block holding a four-backtick example at its own closer, where the outer's own
-  ```` ``` ```` used to open a block that held the call after it (#139). A tool fence inside a block
+  GPT-5.6 and GPT-5.5 Think Deeper write a Markdown guide that way, with a heredoc or pi's `write`.
+  Read the CommonMark way, the guide's ````` ```` ````` line ended the call, so bash ran the heredoc
+  without its `EOF` and the model spent a turn writing the file again (every such call in §67's runs).
+  It also ends a ```` ```python ```` block holding a four-backtick example at its own closer, where the
+  outer's own ```` ``` ```` used to open a block that held the call after it (#139). A longer opener
+  whose closer never comes is read as body after all, as CommonMark reads it, unless it names a tool
+  (```` ``````write_file ```` is a closer glued to the next call's opener). A tool fence inside a block
   that never closed is asked for again, or read when a native closer ends it; one inside a block that
-  closed is an example and stays prose (hyp §67 F189).
+  closed, or inside a ```` ```markdown ```` document, is an example and stays prose (hyp §67 F189).
 - **Array/object tool params come back in two shapes; the parser reads both.** The tools block shows
   `edits: <edits>`. Opus writes inline JSON (`edits: [{…}]`); Sonnet 4.6 writes a YAML block list under
   an empty `edits:`, which used to arrive as `edits: []` — 44 of its 47 pi `edit` calls, each a wasted

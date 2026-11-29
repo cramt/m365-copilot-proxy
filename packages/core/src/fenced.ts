@@ -1292,7 +1292,10 @@ interface FenceScan {
  *  ```write body with a ````markdown block) ends at its own closer. Read the
  *  CommonMark way, the inner closer ended the outer block, and the outer's
  *  own ``` then opened a block that held the tool fence after it (#139),
- *  ran a document's example as a call, or cut a write short.
+ *  ran a document's example as a call, or cut a write short. A longer opener
+ *  whose closer never comes is read as body after all, as CommonMark reads it
+ *  (`asBody`: a heredoc that appends a lone ````markdown line), unless it
+ *  names a tool: ``````write_file is a closer glued to the next call's opener.
  *  Only depth-0 blocks are returned, their body without the opener's
  *  indentation (a block in a list item). Inner fences stay part of their
  *  parent's body, which also lets a write_file carry a body containing
@@ -1310,7 +1313,7 @@ interface FenceScan {
  *  and the first tool fence opened anywhere in its body (`toolInside`): a
  *  native-call closer may end it or its nested tool fence (unclosedToolCall),
  *  and otherwise unreadableToolFence reports it. */
-function scanFences(text: string, isTool: (info: string) => boolean, from = 0): FenceScan {
+function scanFences(text: string, isTool: (info: string) => boolean, from = 0, asBody: ReadonlySet<number> = new Set()): FenceScan {
   const blocks: FenceBlock[] = [];
   const stack: OpenFence[] = [];
   let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
@@ -1365,14 +1368,20 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0): 
           }
         }
         if (f && !f.bare && isTool(f.info)) toolInside ??= f.info;
-        if (f && f.char === top.char && !f.bare && f.len >= top.len) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
+        if (f && f.char === top.char && !f.bare && f.len >= top.len && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
       }
     }
     offset = lineEnd + 1;
   }
+  // A longer opener nests only when its closer comes. When the text ends with one
+  // still open, scan again with that line read as body, as CommonMark reads it;
+  // not when it names a tool, which is a closer glued to the next call's opener.
+  // Each scan adds a line that later scans don't push, so this ends.
+  const unmatched = stack.filter((s, i) => i > 0 && s.len > stack[i - 1].len && !isTool(s.info)).map((s) => s.start);
+  if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]));
   if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
     blocks.push({ info: open.info, inner: body(open.bodyStart, glued.bodyEnd, open.indent), start: open.start, end: glued.end });
-    const rest = scanFences(text, isTool, glued.next);
+    const rest = scanFences(text, isTool, glued.next, asBody);
     return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
   }
   if (!open) return { blocks, unclosed: null };
@@ -1913,7 +1922,10 @@ export function findFirstToolFence(
  *  closed (#139: ```python, then ```bash meant as "close and open", the
  *  command and ```), and a reply that is nothing but a one-line fence
  *  ("```bash ls -la```" — inline code anywhere else). A tool fence inside a
- *  block that did close is an example in a document, and stays prose. */
+ *  block that did close is an example in a document, and stays prose; so is
+ *  one inside a ```markdown document that never closed, whose fences are its
+ *  examples (asked about, the client got the answer to that, not the
+ *  document). */
 export function unreadableToolFence(
   text: string,
   specs: Map<string, FencedToolSpec>,
@@ -1932,7 +1944,7 @@ export function unreadableToolFence(
   const u = scan.unclosed;
   if (u && resolveSpec(specs, u.info)) {
     found ??= { name: u.info, reason: "its closing ``` never came on a line of its own" };
-  } else if (u?.toolInside) {
+  } else if (u?.toolInside && !/^(?:markdown|md)$/i.test(u.info)) {
     found ??= { name: u.toolInside, reason: `it was inside a ${u.fence}${u.info} block that was never closed` };
   }
   const oneLine = /^`{3,}([A-Za-z0-9_.-]+)[ \t]+[^`\n]+?`{3,}$/.exec(text.trim());
