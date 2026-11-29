@@ -327,6 +327,41 @@ describe("fence shapes the models write", () => {
   it("leaves inline code and a one-line fence inside prose alone", () => {
     expect(cmds("Run ```bash ls -la``` to see them, then tell me.")).toEqual([]);
   });
+
+  // #139: CommonMark ends a ``` block at a ```` line, so a longer fence the model
+  // nested in a shorter one closed the outer block early; the outer's own ```
+  // then opened a block that held the call after it.
+  it("nests a longer fence in a shorter one, so the outer block's own closer still closes it", () => {
+    for (const run of ["````", "`````"]) {
+      expect(cmds(`\`\`\`python\n${run}python\nx=1\n${run}\n\`\`\`\n\`\`\`bash\nprintf example\n\`\`\``)).toEqual([{ command: "printf example" }]);
+    }
+    // The same rule keeps a document's example an example (main ran it) and a write whole (main cut it).
+    expect(cmds("```markdown\n# Doc\n````python\nx=1\n````\n```bash\nrm -rf build\n```\n```")).toEqual([]);
+    const readme = "# Title\n````markdown\n```bash\nnpm i\n```\n````";
+    expect(cmds(`\`\`\`write_file\npath: README.md\n\n${readme}\n\`\`\``)).toEqual([{ path: "README.md", content: readme }]);
+  });
+
+  it("keeps a heredoc that writes a four-backtick Markdown example whole (real replies, §67)", () => {
+    // GPT-5.6 and GPT-5.5 Think Deeper wrote this in every real pi run that made the file with a heredoc.
+    // Ended at the file's ```` line, the command ran without its EOF and the model spent a turn rewriting it.
+    const command = [
+      "mkdir -p docs && cat > docs/FORMAT.md <<'EOF'", "# Markdown Code Blocks", "",
+      "When an example must show three-backtick fence syntax literally, wrap it in a longer fence:", "",
+      "````markdown", "```python", "print(greet(\"team\"))", "```", "````", "",
+      "The outer fence uses four backticks, so the inner block stays visible.", "EOF", "cat docs/FORMAT.md",
+    ].join("\n");
+    expect(cmds(`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
+  });
+
+  it("reads a call ended by a native closer inside a block that never closed (#139)", () => {
+    const text = "Fixing it:\n```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n</invoke>";
+    const { calls, leftover } = parseFencedToolCalls(text, specs);
+    expect(calls.map((c) => JSON.parse(c.function.arguments))).toEqual([{ command: "sed -i s/a/b/ file && pytest" }]);
+    expect(leftover).toBe("Fixing it:\n```python\n# comment\nx=1\n");
+    expect(findFirstToolFence(text, specs)).toEqual({ start: text.indexOf("```bash"), end: text.length });
+    // Without that end marker the call may be cut short: asked about (below), not run.
+    expect(cmds("```python\nx=1\n```bash\nrm -rf bui")).toEqual([]);
+  });
 });
 
 describe("unreadableToolFence", () => {
@@ -349,6 +384,24 @@ describe("unreadableToolFence", () => {
     expect(why("Done. Here is the function:\n\n```python\ndef f():\n    return 1")).toBeNull();
     expect(why("All done: the tests pass.")).toBeNull();
     expect(why("Run ```bash ls``` yourself if you want to check.")).toBeNull();
+  });
+
+  // #139: these were dropped with no call and no re-ask.
+  it("names a tool fence inside another block that never closed", () => {
+    // ```bash meant as "close the python block and open this one".
+    expect(why("```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n```")).toEqual({
+      name: "bash",
+      reason: "it was inside a ```python block that was never closed",
+    });
+    // A doubled closer opens an info-less block.
+    expect(why("```python\nx=1\n```\n```\n```bash\nls\n```")).toEqual({ name: "bash", reason: "it was inside a ``` block that was never closed" });
+    expect(why("~~~text\nnotes\n```bash\nls")?.reason).toBe("it was inside a ~~~text block that was never closed");
+    expect(why("```python\nx=1\n```bash\nrm -rf bui")?.name).toBe("bash");
+  });
+
+  it("is null for a tool fence inside a block that did close: an example in a document", () => {
+    expect(why("Save this as README.md:\n```markdown\n# Readme\n```bash\nnpm i\n```\n```")).toBeNull();
+    expect(why("```markdown\n# Doc\n````python\nx=1\n````\n```bash\nrm -rf build\n```\n```")).toBeNull();
   });
 });
 

@@ -156,6 +156,9 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   scenario's too (F186); its self-ID by route and date (F187); GPT-6.1 Sol's budget, spent over StreamHub
   and on the paid scenario but not on the included one (F188); other accounts (H66a) and the included
   scenario's model (H66b), open
+- §67 — a tool fence inside a block that never closed (#139): a longer fence nests in a shorter one, a
+  tool fence open at the end is read when a native closer ends it and asked for again otherwise; 1 of 11,114
+  old replies changed, none newly asked about, and #71's scanner on Claude output (F189)
 
 ---
 
@@ -7987,7 +7990,8 @@ has them. `meteredBudgetOf` maps no model to the budget (H66a). GPT-6.1 Sol's `G
 | Nov 25 06:11 | seven: `Gpt_62_Sol_Reasoning` ("GPT-6.2 Sol") in place of `Gpt_5_6_Chat`, `Gpt_5_6_Reasoning` and `Gpt_61_Sol_Reasoning` |
 | Nov 28 05:01 | the same seven |
 
-Whether `Gpt_61_Sol_Reasoning`, `Gpt_5_6_Chat` and `Gpt_5_6_Reasoning` still serve hasn't been probed since.
+`Gpt_5_6_Reasoning` still answered on Nov 29, on Chathub's included scenario on a non-premium account (§67's
+real-pi runs). Whether `Gpt_61_Sol_Reasoning` and `Gpt_5_6_Chat` still serve hasn't been probed since.
 
 ### F186 — on a premium account a `Gpt_62_Sol_Reasoning` turn lowers both keys by 1 on each route, the included scenario's too 🟢 (n=1 per route)
 The steps of E-METER (`docs/experiments.md`) on a premium account, 2026-11-28 05:43–05:49Z, one at a time and
@@ -8070,3 +8074,82 @@ included scenario serves another model, the proxy's Chathub `gpt-6.2-sol` turns,
 scenario, get that model and on a premium account still spend GPT-6.2 Sol's budget (F186). **Probe:** H63a's
 comparisons (the sandbox path in a code-interpreter answer, chain-of-thought summaries, events of early 2026),
 `Gpt_62_Sol_Reasoning` on the included scenario against the paid one. **Falsified** if the two match in each.
+
+## 67. Nov 29 2026 — a tool fence inside a block that never closed (#139)
+
+#139 came from merging #71 (the CommonMark scanner, §51) with #96 (§53), whose tests pin three constructed
+shapes. Main before #71 ran the trailing ```` ```bash ```` call in each. With #71's scanner `parseToolCalls`
+returned no call and `unreadableToolFence` returned null, so the call was dropped without a re-ask, which
+ends pi's loop. Either reading the call or reporting it unreadable would do; dropping it silently would not.
+
+### F189 — the scanner cut every real call that put a four-backtick block into a Markdown file, and dropped #139's shapes; a longer fence now nests, and a tool fence in a block that never closed is read or asked for again 🟢
+**Real replies** (real pi, Nov 29; `gpt-5.6-think-deeper` and `gpt-5.5-think-deeper`, the models of §51's
+corpus; Chathub's included scenario; main's build on non-premium accounts until their daily limit, then
+this change's build on a premium account; eight tasks chosen for fences: explain a fix in a ```` ```python ````
+block then apply it, a README, a Markdown guide showing a four-backtick `markdown` block that holds a
+three-backtick `python` block, a heredoc that writes Markdown, a CSV report, and three bug-fix and edit
+tasks). 188 distinct (toolset, reply) pairs, 93 from GPT-5.6 and 95 from GPT-5.5. Main and this change read
+the same calls in all but 15, and each of those 15 wrote the guide: 13 ```` ```bash ```` heredocs and 2 pi
+`write` calls whose text holds the four-backtick block. Main ended each of them at the guide's closing
+```` ```` ```` line (shape 6 below); this change reads each whole. The unreadable check flags none of the 188
+under either parser.
+
+What main's cut did in the runs on its build: each of the 5 heredocs ran without its `EOF` (bash's warning:
+"here-document at line 1 delimited by end-of-file"), and the model's next turn wrote the file another way:
+base64 through `printf`, `printf` lines, or pi's `write`, which main cut the same way ("Successfully wrote
+397 bytes", the guide without its end). The 4 of those runs that finished took 3 turns each. With this
+change's build, each of the 8 heredocs that opened a run ran whole, with no warning, and each of those runs
+ended on its second turn. Over all eight tasks main's build solved 35 of the 36 runs that finished before
+the daily limit, and this change's build 39 of 40. Both failures were GPT-5.5 replies: on main's build
+M365's "I can't chat about this", on this change's build a reply that it had no shell. Neither build asked
+again for a call in any run.
+
+**The shapes** (model-free, a `bash` tool; "dropped" is no call and no re-ask):
+
+| reply | before #71 | main | now |
+|---|---|---|---|
+| 1. an unclosed ```` ```python ```` block, ```` ```bash ```` meant as "close it, open this", the command, `</invoke>` | ran | dropped | ran |
+| 2. a ```` ```python ```` block holding a four- or five-backtick `python` block, its ```` ``` ````, then the ```` ```bash ```` call | ran | dropped | ran |
+| 3. shape 1 ending in ```` ``` ```` instead of `</invoke>` | dropped | dropped | asked again |
+| 4. a closed ```` ```python ```` block, a second ```` ``` ````, then the ```` ```bash ```` call | ran | dropped | asked again |
+| 5. a ```` ```markdown ```` document holding a four-backtick block and then a ```` ```bash ```` example | ran the example | ran the example | prose |
+| 6. a ```` ```write_file ```` body, or a ```` ```bash ```` heredoc, that writes a four-backtick `markdown` block | cut at that block's closer | cut at that block's closer | whole |
+| 7. a closed ```` ```markdown ```` README holding a ```` ```bash ```` example | prose | prose | prose |
+
+**Fix** (`scanFences`, `unclosedToolCall`, `unreadableToolFence` in `fenced.ts`):
+- Inside an open fence, an opener with an info string, the same character and at least the length of the
+  innermost open fence nests; before, only the same length did. A bare line at least as long still closes
+  the innermost. CommonMark has no nesting; the scanner nests same-length fences because the models write
+  them nested (§51), and now longer ones too, so a block holding a longer one ends at its own closer. Read
+  the CommonMark way, the inner closer ended the outer block, and the outer's own ```` ``` ```` opened a
+  block that held the call (shape 2), ran the example after it (shape 5), or cut the file (shape 6).
+- A tool fence still open at the end of the reply inside a block that isn't a tool is the call when its body
+  ends in a native-call closer (F57's end marker), as before #71 (shape 1).
+- When the reply ends inside a block that isn't a tool and a tool fence opens in that block's body,
+  `unreadableToolFence` names it ("it was inside a ```` ```python ```` block that was never closed") and the
+  handler's re-ask (§51) runs (shapes 3 and 4). A tool fence inside a block that closed is an example in a
+  document and stays prose, with no re-ask (shape 7).
+
+**Replay.** Three parsers (the commit before #71, `4fbeba2^1`; main, `9fe1b77`; this change) over every
+distinct (toolset, reply) pair in the frame dumps on disk. Each reply was rebuilt from its dump with the
+proxy's `TurnTextComposer`, fed the way `session.ts` feeds it on each transport; each toolset was rebuilt
+from the `<tools>` block the proxy sent in that conversation; unit-test turns (bot messages without the
+server's `createdAt` and `requestId`) were dropped.
+- **Dumps from earlier sweeps and probes** (Sep 28 – Nov 23, Claude and GPT tones, 10,995 Chathub and 119
+  StreamHub pairs): this change and main agree on 11,113 of 11,114. The other is an Opus 4.8 reply that glued
+  a closer to the next opener (```` ``````write_file ````): main read a `write_file` whose content was the
+  fence text, and now there is no write. The handler cuts that reply at its own `<tool_response>` first
+  (§20 F39), so it runs the same `read_file` with either parser. `unreadableToolFence` flags the same 4 replies
+  under both: nothing new is asked about.
+- **#71 itself, on Claude output** (which §51's corpus lacked): 119 of the 11,114 pairs changed between the
+  commit before #71 and main. The first call, the one the handler runs, is the same in 100; in the other 19
+  it differs only by a list item's indentation, which #71 strips. In 86 of the 119 main reads fewer calls,
+  all after the same first call, and 85 of those replies carry `<tool_response>` blocks the model wrote.
+
+**Real pi with M365 faked** (the real proxy with `ModelSession.run` scripted, pi 0.78.1; shapes 1, 2 with
+four and with five backticks, and 3): with this change shapes 1 and 2 ran on the first turn, and shape 3 was
+asked about, came back as one block and ran. With main's build none of the four replies ran: pi printed the
+reply as its answer, after the give-up forcing retry got the same reply back.
+
+**Not covered:** shapes not seen anywhere yet, and the re-ask's effect in live use, which is still not A/B'd
+(§51).
