@@ -163,8 +163,8 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
 - §68 — what the client gets when the answer to a re-ask has no call (#172): no live re-ask on disk, and 5
   of 11,730 logged replies flagged by today's check; on the real path each of 17 answers had no call and
   replied to the note, and the client got it in place of the document; the client now gets the first reply
-  (F190); a fence in a blockquote or indented four spaces (H68a), a different call in the answer (H68b), and
-  a note whose answer could go out (H68c), open
+  (F190); a fence in a blockquote or indented four spaces (H68a, #174), a different call in the answer (H68b,
+  #175), and a note whose answer could go out (H68c), open; a short document's example run as a call (#176)
 
 ---
 
@@ -8218,8 +8218,8 @@ four tools; `M365_NO_CONFAB_RETRY=1`; the GPT arms each on a non-premium account
 premium account; rows and debug logs in each account's `~/.config/opencode-m365/sweeps/reask-172-*`). Three
 documents, each with a ```` ```bash ```` block the parser can't read: a README in a ```` ```text ```` block
 that never closed, holding a closed ```` ```bash ```` example (#172's first row, F189 shape 11); setup
-instructions that end in a ```` ```bash ```` example whose closer never came (#172's second row); and a
-```` ```python ```` script cut short, with a ```` ```bash ```` example in its docstring (shape 11's other
+instructions that end in a ```` ```bash ```` example whose closer never came (#172's second row); and
+a ```` ```python ```` script cut short, with a ```` ```bash ```` example in its docstring (shape 11's other
 form). In echo mode the request asks the model to send the document back exactly as it is, and when it
 does, the handler's re-ask follows: the real two-turn path. In transcript mode the request's history holds
 the task, the document as the model's reply, and the note, so the model's reply is its answer (one turn).
@@ -8274,22 +8274,23 @@ document each time.
 **Not covered:** the re-ask's effect in live use is still not A/B'd (§51), and none of the probe's first
 replies is a call the model meant: when it means one, does an answer without a call ever say more to the
 user than the first reply did? An answer with a call, after a first reply that wasn't one, still runs
-(H68b). The echo-mode documents that the models changed into a call are F154's case (§53), not the
-re-ask's.
+(H68b). The echo-mode documents that the models changed into a call are F154's case (§53, #176), not
+the re-ask's.
 
-### H68a — should a fence in a blockquote, or indented four spaces or more, never be a call? 🔴
-The check flagged two `claude-opus-4.8` replies that kept the setup block inert on purpose ("Here's the
-same content rendered safely (indented so it won't execute)"): one in a blockquote (`> ```bash` … `> ```` `),
-one indented four spaces (`    ```bash`, with no closer, as in the text it was asked to send back). Oct 7's
-`claude-sonnet` reply put its `sed` command in a blockquoted fence too. In CommonMark the first is a fence
-inside a quote and the second an indented code block. The scanner reads `> ```bash` as a mid-line opener
-(`FENCE_OPEN_MIDLINE`, §51) and never takes `> ```` ` as its closer, and `FENCE_LINE` takes a fence at any
-indentation: `    ```bash` / `    ls` / `    ```` ` runs `ls`. Since F190 such a flag costs one turn, and the
-client gets the first reply. **Prediction:** reading both as prose changes no call in F189's replay.
-**Falsified** by a real call written in a blockquote, or indented four spaces or more (a list item's block
-included, §51). **Probe:** F189's replay with the change.
+### H68a — should a fence in a blockquote, or indented four spaces or more, never be a call? (#174) 🔴
+The check flagged two `claude-opus-4.8` replies that kept the setup block inert on purpose ("Here's the same
+content rendered safely (indented so it won't execute)"): one in a blockquote, inside a four-backtick fence
+(`> ```` `, `> ```bash`, `> npm install`, `> npm test`, `> ```` `), one indented four spaces (`    ```bash`,
+with no closer, as in the text it was asked to send back). Oct 7's `claude-sonnet` reply put its `sed` command
+in a blockquoted fence too. In CommonMark the first is a fence inside a quote and the second an indented code
+block. The scanner reads `> ```bash` as a mid-line opener (`FENCE_OPEN_MIDLINE`, §51), no line that starts
+with `>` closes a fence, and `FENCE_LINE` takes a fence at any indentation, so the three lines
+`    ```bash` / `    ls` / `    ``` ` run `ls`. Since F190 such a flag costs one turn, and the client gets the
+first reply. **Prediction:** reading both as prose changes no call in F189's replay. **Falsified** by a real
+call written in a blockquote, or indented four spaces or more (a list item's block included, §51).
+**Probe:** F189's replay with the change.
 
-### H68b — after a reply that wasn't a call, should a different call in the answer run? 🔴
+### H68b — after a reply that wasn't a call, should a different call in the answer run? (#175) 🔴
 In transcript mode `gpt-5.6-think-deeper` answered the note after the README with `read package.json`, and
 after the script by printing it through the shell. Those aren't the block the note named. The handler runs
 a call in the answer as before, so the harness's turn goes on where the first reply had ended it. Is the
