@@ -160,6 +160,11 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   tool fence open at the end is read when a native closer ends it and asked for again otherwise; 15 of 188
   real-pi calls that wrote a four-backtick block now run whole, 1 of 11,114 old replies changed, none newly
   asked about, and #71's scanner on Claude output (F189)
+- §68 — what the client gets when the answer to a re-ask has no call (#172): no live re-ask on disk, and 5
+  of 11,730 logged replies flagged by today's check; on the real path each of 17 answers had no call and
+  replied to the note, and the client got it in place of the document; the client now gets the first reply
+  (F190); a fence in a blockquote or indented four spaces (H68a), a different call in the answer (H68b), and
+  a note whose answer could go out (H68c), open
 
 ---
 
@@ -7044,6 +7049,8 @@ nested opener, so the block never closed. It turned up only because the new chec
   block… If you didn't mean to, reply without it"), before any give-up handling (`M365_NO_FENCE_RETRY=1`
   turns it off; transport/filter retries in `runBuffered` run before it and `strippedTypeMember` runs after).
   A truncated reply is asked about, never run: the command or file in it is incomplete.
+  *(Since Nov 30 2026 (§68 F190): when the answer has no call, the client gets the first reply, not the
+  answer.)*
 
 **It doesn't move anything else.** Old and new parser over every distinct reply on disk (863 logged
 tool-mode replies and 37 assistant texts from pi sessions): 897 parse to the same calls, and the other 3 are
@@ -8124,7 +8131,7 @@ main's cut, which the replay shows for each of those calls.
 | 8. a ```` ```markdown ```` document that never closed, holding a closed ```` ```bash ```` example, then prose | prose | prose | prose |
 | 9. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes | ran | ran | ran |
 | 10. a ```` ```write_file ```` call whose closer is glued to the next call's opener (```` ``````write_file ````) | wrote the fence text into the file | wrote the fence text into the file | asked again |
-| 11. a document in a ```` ```text ```` block, or a ```` ```python ```` file cut short, that never closed, holding a closed ```` ```bash ```` example, then more text | prose | prose | asked again; the client receives the reply to the re-ask |
+| 11. a document in a ```` ```text ```` block, or a ```` ```python ```` file cut short, that never closed, holding a closed ```` ```bash ```` example, then more text | prose | prose | asked again; the client receives the reply to the re-ask (the document since §68 F190, when that reply has no call) |
 | 12. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes, and after the call an info-less four-backtick block | ran | ran | ran, with the text after the call, up to that block's last line, in the command or the file |
 | 13. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a tool opener at least three backticks longer than the call's fence (```` ``````bash ````) that never closes | ran | ran | asked again; the reason, that the call's closing ```` ``` ```` never came on a line of its own, doesn't fit |
 | 14. a ```` ```python ```` block holding a ````` ````bash ````` opener that never closes, the block's ```` ``` ````, then a ```` ```bash ```` call | ran | ran | asked again: "it was inside a ```` ```python ```` block that was never closed" |
@@ -8159,6 +8166,7 @@ main's cut, which the replay shows for each of those calls.
   document and stays prose, with no re-ask (shape 7). So is one inside a ```` ```markdown ```` document that
   never closed (shape 8): asked about, the client got the model's answer to the re-ask instead of the document.
   A document that never closed in a block with any other info word is still asked about (shape 11).
+  *(Since Nov 30 2026 (§68 F190), the client then gets the document when the answer has no call.)*
 
 **Replay.** Three parsers (the commit before #71, `4fbeba2^1`; main, `9fe1b77`; this change) over every
 distinct (toolset, reply) pair in the frame dumps on disk. Each reply was rebuilt from its dump with the
@@ -8183,3 +8191,117 @@ reply as its answer, after the give-up forcing retry got the same reply back.
 
 **Not covered:** shapes not seen anywhere yet, and the re-ask's effect in live use, which is still not A/B'd
 (§51).
+
+## 68. Nov 30 2026 — what the client gets when the answer to a re-ask has no call (#172)
+
+When the answer to the unreadable-call re-ask (§51 F152) had no call, the handler passed that answer on, and
+the first reply never reached the client. #172 asked whether any answer without a call should reach the
+client in place of the first reply, and how often a live re-ask's answer has none.
+
+### F190 — each answer without a call replied to the note, and the client got it in place of the document 🟢
+**On disk.** No live re-ask is in the proxy's data on disk: the note's text, and the handler's "asking for it
+again" and "After asking again" lines, are in no debug log, frame dump or sweep archive. Today's
+`unreadableToolCall`, with a toolset of the harnesses' tool names, flags 5 of the 11,730 distinct tool-mode
+replies that the debug logs keep whole (under 1,000 characters; Sep 28 – Nov 29):
+- three calls the model meant, with a fence the parser can't read: a `claude-sonnet-5` ```` ```write_file ````
+  call whose closer is the next call's ```` ```bash ```` opener (Sep 28, `Claude_Sonnet` on the paid
+  scenario; #139's shape), a `gpt-5.4` ```` ```bash ```` call that ends in ```` `` ```` (Oct 24, pi), and a
+  `claude-opus-4.8` heredoc whose Python strings hold ```` ```suggestion ```` blocks (Nov 20);
+- two replies to the user: `claude-sonnet` on the included scenario (Oct 7, the `react` framing) with a `sed`
+  command for the user in a blockquoted fence (H68a), and Word's Chat mode through AugLoop
+  (`augloop-word-claude-sonnet-5.5`, Oct 30), whose text begins inside a command and holds ```` ```bash ````
+  commands for the user.
+
+**The probe** (`scripts/reask-probe.mjs`; Nov 30 04:00–04:16Z; main's build, `fb80ac5`; Chathub's included
+scenario, except `claude-auto`, which goes over StreamHub on the paid scenario; pi 1.7's system prompt and
+four tools; `M365_NO_CONFAB_RETRY=1`; the GPT arms each on a non-premium account, the Claude arms on a
+premium account; rows and debug logs in each account's `~/.config/opencode-m365/sweeps/reask-172-*`). Three
+documents, each with a ```` ```bash ```` block the parser can't read: a README in a ```` ```text ```` block
+that never closed, holding a closed ```` ```bash ```` example (#172's first row, F189 shape 11); setup
+instructions that end in a ```` ```bash ```` example whose closer never came (#172's second row); and a
+```` ```python ```` script cut short, with a ```` ```bash ```` example in its docstring (shape 11's other
+form). In echo mode the request asks the model to send the document back exactly as it is, and when it
+does, the handler's re-ask follows: the real two-turn path. In transcript mode the request's history holds
+the task, the document as the model's reply, and the note, so the model's reply is its answer (one turn).
+
+Echo mode:
+
+| model | asked again | the answer | not asked: what the model sent instead |
+|---|---|---|---|
+| `claude-auto` | 9 of 9 | no call, words only: 9 | — |
+| `claude-opus-4.8` | 3 of 9 | no call: words only 1, the document again 2 | the README without its lead-in and outer block, so that its example ran as a call (`npm install -g wordcount`): 3; the document with its fences closed 2, or with zero-width spaces between the backticks of its example 1 |
+| `claude-sonnet` | 0 of 9 | — | the setup block alone, closed, run as a call (`npm install`, `npm test`) 3; the document with its fences closed 6 |
+| `gpt-5.5-think-deeper` | 3 of 6 | no call, words only: 3 | the document without its lead-in and outer block, so that its example ran as a call: 3 |
+| `gpt-5.6-think-deeper` | 2 of 6 | no call, words only: 2 | the same: 4 |
+
+On main the client got each of those 17 answers in place of the document, for example "That `bash` block was
+part of the README text you asked me to send back, not a command for you to run. Nothing needed to run, and
+the task is done." (`claude-auto`). In place of the setup instructions, `gpt-5.5-think-deeper` and
+`gpt-5.6-think-deeper` sent "I didn't mean to run it.", each time.
+
+Transcript mode:
+
+| model | an answer with a call | no call, words only | no call, the document again |
+|---|---|---|---|
+| `claude-auto` | 2 of 6: it inspects the project, then `npm install` and `npm test`, after the setup instructions | 0 | 4 |
+| `claude-opus-4.8` | 2 of 6: `npm install` and `npm test`, the block the note named, after the setup instructions | 0 | 4 |
+| `claude-sonnet` | 2 of 6: `cat package.json`, after the setup instructions | 0 | 4 |
+| `gpt-5.5-think-deeper` | 3 of 9: it inspects the project, after the setup instructions | 3 | 3 |
+| `gpt-5.6-think-deeper` | 6 of 9: it inspects the project (3), prints the script through the shell (2), reads `package.json` after the README (1) | 3 | 0 |
+
+**What the answers without a call say.** 38 answers had no call, 17 on the real path and 21 in transcript
+mode. 37 open with words to the note: "I didn't mean to run it.", "No tool call was intended — I was just
+showing you the README content to copy.", "You're right—I didn't mean to run anything", "Thanks for the
+catch." The other is one of `claude-sonnet`'s two answers about the script, "Here is the complete script to
+save yourself:"; its second says "no commands need to run for this one". 17 send the document again, and
+each changes it: a longer or a tilde outer fence, the example indented, unlabeled or marked `sh` so that
+the parser doesn't read it as a call, or the document rewritten. `claude-sonnet`'s README again adds an
+Options table (`--help`, `--version`) and a License section that the first reply didn't have, and
+`gpt-5.5-think-deeper`'s script again ends "This completes the earlier version by adding argument handling,
+output, UTF-8 decoding, and readable file errors". On main the client got that sentence and never got the
+earlier version. 37 of the 38 reply to a note the client never saw, and the 38th rewrites the script. So
+the client gets the first reply in every case, as #172 proposed, rather than by a rule that would pick some
+of these answers (H68c asks about a note whose answer could go out).
+
+**Fix.** When the answer to the re-ask has no call, the handler passes on the first reply, as it would have
+without the re-ask, and logs the answer ("Answer to the re-ask: …"). An answer with a call runs as before.
+With the fix's build, in echo mode: on `gpt-5.5-think-deeper` (a non-premium account, 04:11Z) the setup
+instructions were asked about 3 of 3 times, the answer was "I didn't mean to run it." each time, and the
+client got the instructions each time; on `claude-auto` (a premium account, 04:19Z) the README and the
+script were asked about, each answer had no call ("I didn't mean to run anything…"), and the client got the
+document each time.
+
+**Not covered:** the re-ask's effect in live use is still not A/B'd (§51), and none of the probe's first
+replies is a call the model meant: when it means one, does an answer without a call ever say more to the
+user than the first reply did? An answer with a call, after a first reply that wasn't one, still runs
+(H68b). The echo-mode documents that the models changed into a call are F154's case (§53), not the
+re-ask's.
+
+### H68a — should a fence in a blockquote, or indented four spaces or more, never be a call? 🔴
+The check flagged two `claude-opus-4.8` replies that kept the setup block inert on purpose ("Here's the
+same content rendered safely (indented so it won't execute)"): one in a blockquote (`> ```bash` … `> ```` `),
+one indented four spaces (`    ```bash`, with no closer, as in the text it was asked to send back). Oct 7's
+`claude-sonnet` reply put its `sed` command in a blockquoted fence too. In CommonMark the first is a fence
+inside a quote and the second an indented code block. The scanner reads `> ```bash` as a mid-line opener
+(`FENCE_OPEN_MIDLINE`, §51) and never takes `> ```` ` as its closer, and `FENCE_LINE` takes a fence at any
+indentation: `    ```bash` / `    ls` / `    ```` ` runs `ls`. Since F190 such a flag costs one turn, and the
+client gets the first reply. **Prediction:** reading both as prose changes no call in F189's replay.
+**Falsified** by a real call written in a blockquote, or indented four spaces or more (a list item's block
+included, §51). **Probe:** F189's replay with the change.
+
+### H68b — after a reply that wasn't a call, should a different call in the answer run? 🔴
+In transcript mode `gpt-5.6-think-deeper` answered the note after the README with `read package.json`, and
+after the script by printing it through the shell. Those aren't the block the note named. The handler runs
+a call in the answer as before, so the harness's turn goes on where the first reply had ended it. Is the
+client better off with the first reply when the answer's call isn't the block the note named? **Probe:**
+real pi with the probe's tasks, counting turns and what the user is shown at the end, with and without
+such calls run.
+
+### H68c — could the note ask for the reply again, so that an answer without a call can go out? 🔴
+F190's answers that send the document again open with words to the note, and some rewrite the document. If
+the note said "If you didn't mean to run it, send your last reply again with its fences closed, and nothing
+else", would the answer be the first reply with only its fences changed? Then the handler could pass it on,
+and the client would get a document that renders whole. **Prediction:** with that note, most answers without
+a call hold no words to the note and the first reply's text otherwise unchanged. **Falsified** if they still
+open with words to the note or rewrite the document. **Probe:** `reask-probe.mjs` in transcript mode with
+the note changed, against the current note, in one sweep (AGENTS.md principle 5).

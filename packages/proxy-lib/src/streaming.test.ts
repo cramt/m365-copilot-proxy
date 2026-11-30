@@ -340,10 +340,25 @@ describe("a tool call the proxy can't read", () => {
     expect(msg.content).toBe("Let me look at the files.");
   });
 
-  it("asks once: a second unreadable reply goes out as text", async () => {
-    const msg = await ask([UNCLOSED, UNCLOSED, "```bash\nls\n```"]);
+  it("asks once: when the answer can't be read either, the first reply goes out as text", async () => {
+    const msg = await ask([UNCLOSED, "Sorry, here it is:\n```bash\nls -la", "```bash\nls\n```"]);
     expect(msg.tool_calls).toBeUndefined();
     expect(scripted.texts).toHaveLength(2);
+    expect(msg.content).toBe(UNCLOSED);
+  });
+
+  it("passes on the first reply when the answer to the re-ask has no call (#172)", async () => {
+    // Claude Opus 5.5 (claude-auto), live: the README never reached the client, only this answer.
+    const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+    const msg = await ask([readme, "That `bash` block was part of the README text you asked me to send back, not a command for you to run. Nothing needed to run, and the task is done."]);
+    expect(scripted.texts).toHaveLength(2);
+    expect(msg.tool_calls).toBeUndefined();
+    expect(msg.content).toBe(readme);
+    // Instructions that end in an example whose closer never came: the same.
+    const setup = "To set up the project, install its dependencies and then run the tests:\n\n```bash\nnpm install\nnpm test\n";
+    const again = await ask([setup, "I didn't mean to run anything. That reply was the text you asked for, so there's nothing to run."]);
+    expect(scripted.texts).toHaveLength(2);
+    expect(again.content).toBe(setup);
   });
 
   it("doesn't force a call after asking again, whatever the answer to that was", async () => {

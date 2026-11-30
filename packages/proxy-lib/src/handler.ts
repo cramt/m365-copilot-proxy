@@ -1576,9 +1576,21 @@ export async function handleChatCompletion(
       const retry = await runBuffered(undefined, { forcing: true });
       if ("error" in retry) return failedRequest(retry.error);
       conv.sentMessageCount = body.messages.length;
-      fullText = stopAtFabricatedResult(retry.fullText);
-      ({ parsed, judged } = parseReply(fullText, body.tools));
-      log.info(`After asking again: hasToolCalls=${parsed.hasToolCalls}, count=${parsed.toolCalls.length}`);
+      const firstCut = cutFabricated;
+      const answer = stopAtFabricatedResult(retry.fullText);
+      const reread = parseReply(answer, body.tools);
+      log.info(`After asking again: hasToolCalls=${reread.parsed.hasToolCalls}, count=${reread.parsed.toolCalls.length}`);
+      log.debug("Answer to the re-ask:", trunc(answer, 1000));
+      if (reread.parsed.hasToolCalls) {
+        fullText = answer;
+        ({ parsed, judged } = reread);
+      } else {
+        // An answer without a call replies to the note ("That `bash` block was part
+        // of the README text…"), which the client never saw: the client gets the
+        // first reply, as it would have without the re-ask (§68 F190).
+        cutFabricated = firstCut;
+        log.info("The answer to the re-ask has no call — passing on the first reply");
+      }
     }
 
     // Salvage stochastic turn-1 confabulation: M365's chat model sometimes claims it
