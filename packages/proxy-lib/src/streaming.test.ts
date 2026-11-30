@@ -354,6 +354,25 @@ describe("a tool call the proxy can't read", () => {
     expect(scripted.texts).toHaveLength(2);
   });
 
+  it("asks again for a call inside a block that never closed, not for an example in one that did (#139)", async () => {
+    const inside = "The fix:\n```python\nx = 1\n```bash\nsed -i s/a/b/ f.py && pytest\n```";
+    const msg = await ask([inside, "```bash\nsed -i s/a/b/ f.py && pytest\n```"]);
+    expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "sed -i s/a/b/ f.py && pytest" });
+    expect(scripted.texts).toHaveLength(2);
+    expect(scripted.texts[1]).toContain("couldn't be read as a tool call — it was inside a ```python block that was never closed");
+    await ask(["Save this as README.md:\n```markdown\n# Readme\n```bash\nnpm i\n```\n```"]);
+    expect(scripted.texts).toHaveLength(1);
+  });
+
+  it("passes on a Markdown document that never closed, not the answer to a question about its example", async () => {
+    // Asked about its ```bash example, the client got the model's reply to that instead of the document.
+    const readme = "Here is the README:\n```markdown\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+    const msg = await ask([readme, "That block was an example in the README, not a command to run."]);
+    expect(scripted.texts).toHaveLength(1);
+    expect(msg.tool_calls).toBeUndefined();
+    expect(msg.content).toContain("# Readme");
+  });
+
   it("doesn't ask when nothing in the reply was a tool call, or when turned off", async () => {
     await ask(["Done. The function is:\n\n```python\ndef f():\n    return 1"]);
     expect(scripted.texts).toHaveLength(1);
@@ -1035,22 +1054,9 @@ describe("follow-up turns and give-ups (Windows / pi, measured)", () => {
     });
 
     it.each([
+      ["unclosed python before native closer", "```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n</invoke>"],
       ["tilde python", "~~~python\n# comment\nx=1\n~~~\n```bash\nsed -i s/a/b/ file && pytest\n```"],
       ["four-backtick python", "````python\n# comment\nx=1\n````\n```bash\nsed -i s/a/b/ file && pytest\n```"],
-    ])("replay_8d5a8dd_ambiguous: handler retains %s action", async (_name, suffix) => {
-      const text = `${"Detailed explanation of the change and why it is needed. ".repeat(32)}\n${suffix}`;
-      for (const enabled of [false, true]) {
-        if (enabled) process.env.M365_LONG_ANSWER_GUARD = "1";
-        else delete process.env.M365_LONG_ANSWER_GUARD;
-        const m = await reply(text);
-        expect(m.tool_calls).toHaveLength(1);
-        expect(JSON.parse(m.tool_calls[0].function.arguments).command).toContain("sed -i");
-      }
-    });
-
-    // #139: since the CommonMark scanner (#71) these read as no call and no re-ask.
-    it.fails.each([
-      ["unclosed python before native closer", "```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n</invoke>"],
     ])("replay_8d5a8dd_ambiguous: handler retains %s action", async (_name, suffix) => {
       const text = `${"Detailed explanation of the change and why it is needed. ".repeat(32)}\n${suffix}`;
       for (const enabled of [false, true]) {
@@ -1073,19 +1079,7 @@ describe("follow-up turns and give-ups (Windows / pi, measured)", () => {
       }
     });
 
-    it.each(["~~~", "~~~~"])("conservatively retains a call when %s appears inside a closed native fence", async (marker) => {
-      const text = `# Heading\n${"Detailed explanation of the change. ".repeat(50)}\n\`\`\`python\n${marker}python\nx=1\n${marker}\n\`\`\`\n\`\`\`bash\nprintf example\n\`\`\``;
-      for (const enabled of [false, true]) {
-        if (enabled) process.env.M365_LONG_ANSWER_GUARD = "1";
-        else delete process.env.M365_LONG_ANSWER_GUARD;
-        const m = await reply(text);
-        expect(m.tool_calls).toHaveLength(1);
-        expect(JSON.parse(m.tool_calls[0].function.arguments).command).toBe("printf example");
-      }
-    });
-
-    // #139: since the CommonMark scanner (#71) these read as no call and no re-ask.
-    it.fails.each(["````", "`````"])("conservatively retains a call when %s appears inside a closed native fence", async (marker) => {
+    it.each(["````", "`````", "~~~", "~~~~"])("conservatively retains a call when %s appears inside a closed native fence", async (marker) => {
       const text = `# Heading\n${"Detailed explanation of the change. ".repeat(50)}\n\`\`\`python\n${marker}python\nx=1\n${marker}\n\`\`\`\n\`\`\`bash\nprintf example\n\`\`\``;
       for (const enabled of [false, true]) {
         if (enabled) process.env.M365_LONG_ANSWER_GUARD = "1";

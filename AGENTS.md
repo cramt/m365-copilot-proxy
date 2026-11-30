@@ -409,15 +409,34 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   after-the-fact cut stays; the stop only ends the turn sooner. `M365_EARLY_STOP_AFTER` sets the cap
   (`0` = at the tag), `M365_NO_EARLY_STOP=1` opts out.
 - **Two default-on retries spend an upstream turn when a tool turn ends without a call.** First, if the
-  reply had a tool block the parser couldn't read (a fence never closed, an edit without its markers;
-  `unreadableToolFence` in `fenced.ts`), the proxy asks once, in the same conversation, saying what was
-  wrong and that the model may reply without it (`M365_NO_FENCE_RETRY=1` off; hyp §51 F152). Otherwise
-  the give-up / confabulation forcing retry (`M365_NO_CONFAB_RETRY=1` off, `M365_CONFAB_RETRIES`). Each
-  costs a turn from the F58 bucket, and on Opus a priority-access unit. Transport/filter retries
-  (Bing-overflow and `Apology` / `Disengaged` in `runBuffered`) run before the re-ask; the forcing retry
-  never follows a re-ask (it would force the call the model was just told it could skip), while
-  `strippedTypeMember` runs after and still guards any PowerShell call the re-ask returns. The re-ask's
-  evidence is a scripted-model run and a 900-reply parser replay, not a live A/B.
+  reply had a tool block the parser couldn't read (a fence never closed, an edit without its markers, a
+  tool fence inside another block that never closed; `unreadableToolFence` in `fenced.ts`), the proxy
+  asks once, in the same conversation, saying what was wrong and that the model may reply without it
+  (`M365_NO_FENCE_RETRY=1` off; hyp §51 F152, §67 F189). Otherwise the give-up / confabulation forcing
+  retry (`M365_NO_CONFAB_RETRY=1` off, `M365_CONFAB_RETRIES`). Each costs a turn from the F58 bucket, and
+  on Opus a priority-access unit. Transport/filter retries (Bing-overflow and `Apology` / `Disengaged` in
+  `runBuffered`) run before the re-ask; the forcing retry never follows a re-ask (it would force the call
+  the model was just told it could skip), while `strippedTypeMember` runs after and still guards any
+  PowerShell call the re-ask returns. The re-ask's evidence is a scripted-model run and a 900-reply
+  parser replay, not a live A/B.
+- **The fence scanner nests fences, which CommonMark doesn't; keep that.** Inside an open fence, an
+  opener with an info string and at least that fence's length nests, and a bare line at least as long
+  closes the innermost (`scanFences`). Same-length nesting keeps a document's ```` ```bash ```` examples
+  from running. Longer nesting keeps a call whole when the file it writes holds a four-backtick block:
+  GPT-5.6 and GPT-5.5 Think Deeper write a Markdown guide that way, with a heredoc or pi's `write`.
+  Read the CommonMark way, the guide's ````` ```` ````` line ended the call, so bash ran the heredoc
+  without its `EOF` and the model spent a turn writing the file again (every such call in §67's runs).
+  It also ends a ```` ```python ```` block holding a four-backtick example at its own closer, where the
+  outer's own ```` ``` ```` used to open a block that held the call after it (#139). A longer opener
+  whose closer never comes is read as body after all, as CommonMark reads it, every one still open at
+  the end in one more scan: one scan each made a reply that repeats such a line take a scan per line.
+  A scan can still push an opener that the scan before read as body, so after 8 scans a longer opener
+  no longer nests, as on main (a crafted reply took a scan per repeated unit). Not one that names a
+  tool inside a block that isn't one, which is the call after that block, nor one whose run inside a
+  tool block holds a closer and an opener (```` ``````write_file ```` is a closer glued to the next
+  call's opener). A tool fence inside a block that never closed is asked for again, or read when a
+  native closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is
+  an example and stays prose (hyp §67 F189).
 - **Array/object tool params come back in two shapes; the parser reads both.** The tools block shows
   `edits: <edits>`. Opus writes inline JSON (`edits: [{…}]`); Sonnet 4.6 writes a YAML block list under
   an empty `edits:`, which used to arrive as `edits: []` — 44 of its 47 pi `edit` calls, each a wasted

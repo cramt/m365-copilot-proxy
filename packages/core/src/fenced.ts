@@ -1244,6 +1244,18 @@ function fenceLine(line: string): FenceLine | null {
   return { indent: indent.length, char: run[0], len: run.length, info: after.split(/[ \t]/)[0], bare: after === "" };
 }
 
+/** Scans after which a longer opener no longer nests (scanFences). A scan can
+ *  push a longer opener that the scan before read as body: without a limit, a
+ *  reply took one scan per repeat of a 6-line unit of tilde and backtick fences
+ *  (1,000 repeats took 1.6 s to parse, and 3,000 at times exceeded the call
+ *  stack). No real reply took a second scan (§67 F189). */
+const MAX_RESCANS = 8;
+
+interface OpenFence extends FenceLine {
+  start: number;
+  bodyStart: number;
+}
+
 interface FenceBlock {
   info: string;
   inner: string;
@@ -1254,7 +1266,17 @@ interface FenceBlock {
 interface FenceScan {
   blocks: FenceBlock[];
   /** A top-level fence still open when the text ends, with everything after its opening line. */
-  unclosed: { info: string; start: number; inner: string } | null;
+  unclosed: {
+    info: string;
+    start: number;
+    inner: string;
+    /** Its opening run (```, ~~~~), for naming it. */
+    fence: string;
+    /** The outermost fence still open inside it that names a tool, with its own body. */
+    nested: { info: string; start: number; inner: string } | null;
+    /** The info word of the first line in its body that opens a tool fence. */
+    toolInside: string | null;
+  } | null;
 }
 
 /** Top-level fenced blocks, with nesting counted.
@@ -1268,14 +1290,28 @@ interface FenceScan {
  *  examples parsed as 2 executable bash calls — illustration run as a command;
  *  an `rm -rf` in a code sample would have run.
  *
- *  So: inside an open fence, an opener with an info string and the same
- *  character and length nests; a bare line of the same character, at least as
- *  long, closes the innermost (CommonMark's rule, so a ````bash block keeps
- *  its ``` lines and ```` closes it); any other fence line is body. Only
- *  depth-0 blocks are returned, their body without the opener's indentation
- *  (a block in a list item). Inner fences stay part of their parent's body,
- *  which also lets a write_file carry a body containing balanced fences — the
- *  limitation noted at the top of this file.
+ *  So: inside an open fence, an opener with an info string, the same
+ *  character, and at least the length of the innermost open fence nests; a
+ *  bare line of the same character, at least as long, closes the innermost
+ *  (CommonMark's rule, so a ````bash block keeps its ``` lines and ```` closes
+ *  it); any other fence line is body. A longer opener nests too, so a block
+ *  holding a longer one (a ```python block with a ````python example in it, a
+ *  ```write body with a ````markdown block) ends at its own closer. Read the
+ *  CommonMark way, the inner closer ended the outer block, and the outer's
+ *  own ``` then opened a block that held the tool fence after it (#139),
+ *  ran a document's example as a call, or cut a write short. A longer opener
+ *  whose closer never comes is read as body after all, as CommonMark reads it
+ *  (`asBody`: a heredoc that appends a lone ````markdown or ````bash line).
+ *  Not one that names a tool inside a block that isn't one (the call after a
+ *  ```python block never closed, #139), nor one whose run inside a tool block
+ *  holds a closer and an opener: ``````write_file is a closer glued to the
+ *  next call's opener. After MAX_RESCANS such scans a longer opener no longer
+ *  nests (main's rule): a scan can push an opener that the scan before read
+ *  as body, and without a limit a reply took a scan per repeated unit.
+ *  Only depth-0 blocks are returned, their body without the opener's
+ *  indentation (a block in a list item). Inner fences stay part of their
+ *  parent's body, which also lets a write_file carry a body containing
+ *  balanced fences — the limitation noted at the top of this file.
  *
  *  A glued closer ("ls -la```"), or one with prose glued after it ("```Raporu
  *  hazırlayabilmem için…"), ends a block only when nothing else does by the
@@ -1285,12 +1321,15 @@ interface FenceScan {
  *  the backticks reads as prose ("```Here is the plan for you") doesn't open a
  *  block unless its first word names a tool (`isTool`): taken as an opener, it
  *  swallowed the real tool block after it. A block still open at the end is
- *  returned as `unclosed`: a native-call closer may end it (unclosedToolCall),
+ *  returned as `unclosed`, with the tool fence still open inside it (`nested`)
+ *  and the first tool fence opened anywhere in its body (`toolInside`): a
+ *  native-call closer may end it or its nested tool fence (unclosedToolCall),
  *  and otherwise unreadableToolFence reports it. */
-function scanFences(text: string, isTool: (info: string) => boolean, from = 0): FenceScan {
+function scanFences(text: string, isTool: (info: string) => boolean, from = 0, asBody: ReadonlySet<number> = new Set(), rescans = 0): FenceScan {
   const blocks: FenceBlock[] = [];
-  const stack: FenceLine[] = [];
+  const stack: OpenFence[] = [];
   let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
+  let toolInside: string | null = null;
   // Where a glued closer, or a closer with prose glued on, could end the open
   // top-level block if nothing else does: the first such line.
   let glued: { bodyEnd: number; end: number; next: number } | null = null;
@@ -1311,10 +1350,10 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0): 
       const mid = f ? null : FENCE_OPEN_MIDLINE.exec(line);
       if (f && !prose) {
         open = { info: f.info, start: offset, bodyStart: lineEnd + 1, indent: f.indent };
-        stack.push(f);
+        stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
       } else if (mid) {
         open = { info: mid[2], start: offset + mid.index, bodyStart: lineEnd + 1, indent: 0 };
-        stack.push({ indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false });
+        stack.push({ indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false, start: open.start, bodyStart: open.bodyStart });
       }
     } else {
       const top = stack[stack.length - 1];
@@ -1324,6 +1363,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0): 
           blocks.push({ info: open.info, inner: body(open.bodyStart, offset - 1, open.indent), start: open.start, end: lineEnd });
           open = null;
           glued = null;
+          toolInside = null;
         }
       } else {
         // The fallback closers, at the outermost level. The prose one is checked
@@ -1339,17 +1379,49 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0): 
             glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
           }
         }
-        if (f && f.char === top.char && !f.bare && f.len === top.len) stack.push(f);
+        if (f && !f.bare && isTool(f.info)) toolInside ??= f.info;
+        const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
+        if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
       }
     }
     offset = lineEnd + 1;
   }
+  // A longer opener nests only when its closer comes. When the text ends with
+  // openers still open, scan again with each one that is longer than the fence it
+  // stays inside read as body, as CommonMark reads it. All of them in one scan:
+  // one per scan, a reply that repeats such a line took a scan per line. A tool
+  // opener stays open inside a block that isn't a tool (the call after a block
+  // never closed, #139), and inside a tool block when its run holds a closer and
+  // an opener (``````write_file is a closer glued to the next call's opener).
+  // Each scan adds a line that later scans don't push, so this ends. A scan can
+  // also push an opener that the scan before read as body, so after MAX_RESCANS
+  // scans a longer opener no longer nests (main's rule): MAX_RESCANS + 1 at most.
+  const unmatched: number[] = [];
+  let outer = stack[0];
+  for (const s of stack.slice(1)) {
+    const call = isTool(s.info) && (!isTool(outer.info) || s.len >= outer.len + 3);
+    if (s.len > outer.len && !call) unmatched.push(s.start);
+    else outer = s;
+  }
+  if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]), rescans + 1);
   if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
     blocks.push({ info: open.info, inner: body(open.bodyStart, glued.bodyEnd, open.indent), start: open.start, end: glued.end });
-    const rest = scanFences(text, isTool, glued.next);
+    const rest = scanFences(text, isTool, glued.next, asBody, rescans);
     return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
   }
-  return { blocks, unclosed: open && { info: open.info, start: open.start, inner: body(open.bodyStart, text.length, open.indent) } };
+  if (!open) return { blocks, unclosed: null };
+  const nested = stack.slice(1).find((s) => isTool(s.info));
+  return {
+    blocks,
+    unclosed: {
+      info: open.info,
+      start: open.start,
+      inner: body(open.bodyStart, text.length, open.indent),
+      fence: stack[0].char.repeat(stack[0].len),
+      nested: nested ? { info: nested.info, start: nested.start, inner: body(nested.bodyStart, text.length, nested.indent) } : null,
+      toolInside,
+    },
+  };
 }
 
 /** The spec a fence's info word names: exact, else the one name that matches it
@@ -1403,9 +1475,12 @@ function stripNativeCloser(inner: string, name: string, info?: string): string |
   return m ? rest : null;
 }
 
-/** The top-level fence left open at the end of the text, as a tool call, when
- *  it names a tool and ends in a native-call closer instead of ``` (see
- *  nativeCloserRegex). Without that end marker it may be a truncated reply, and
+/** The fence left open at the end of the text, as a tool call, when it names a
+ *  tool and ends in a native-call closer instead of ``` (see closerRegex): the
+ *  top-level fence, or else the outermost tool fence open inside it. That is a
+ *  call written after a block the model never closed: ```python, its code,
+ *  then ```bash meant as "close and open", the command and `</invoke>` (#139).
+ *  Without that end marker it may be a truncated reply, and
  *  unreadableToolFence reports it. */
 function unclosedToolCall(
   scan: FenceScan,
@@ -1413,11 +1488,14 @@ function unclosedToolCall(
   textLength: number,
 ): { start: number; end: number; spec: FencedToolSpec; inner: string } | null {
   const u = scan.unclosed;
-  const spec = u && resolveSpec(specs, u.info);
-  if (!u || !spec) return null;
-  const inner = stripNativeCloser(u.inner, spec.name, u.info);
+  if (!u) return null;
+  const top = resolveSpec(specs, u.info);
+  const fence = top ? u : u.nested;
+  const spec = top ?? (fence && resolveSpec(specs, fence.info));
+  if (!fence || !spec) return null;
+  const inner = stripNativeCloser(fence.inner, spec.name, fence.info);
   if (inner === null) return null;
-  return { start: u.start, end: textLength, spec, inner };
+  return { start: fence.start, end: textLength, spec, inner };
 }
 
 function makeCall(name: string, args: Record<string, unknown>): ParsedToolCall {
@@ -1865,8 +1943,14 @@ export function findFirstToolFence(
  *  guessing; this names the ones it can't, so the caller can ask the model to
  *  send the call again instead: a tool fence never closed (a reply that stopped
  *  mid-call, or a closer with text after it), an edit fence without its
- *  SEARCH/REPLACE markers, and a reply that is nothing but a one-line fence
- *  ("```bash ls -la```" — inline code anywhere else). */
+ *  SEARCH/REPLACE markers, a tool fence inside another block that never
+ *  closed (#139: ```python, then ```bash meant as "close and open", the
+ *  command and ```), and a reply that is nothing but a one-line fence
+ *  ("```bash ls -la```" — inline code anywhere else). A tool fence inside a
+ *  block that did close is an example in a document, and stays prose; so is
+ *  one inside a ```markdown document that never closed, whose fences are its
+ *  examples (asked about, the client got the answer to that, not the
+ *  document). */
 export function unreadableToolFence(
   text: string,
   specs: Map<string, FencedToolSpec>,
@@ -1882,8 +1966,11 @@ export function unreadableToolFence(
   }
   const open = unclosedToolCall(scan, specs, text.length);
   if (open && parseFencedInner(open.spec, open.inner)) return null;
-  if (scan.unclosed && resolveSpec(specs, scan.unclosed.info)) {
-    found ??= { name: scan.unclosed.info, reason: "its closing ``` never came on a line of its own" };
+  const u = scan.unclosed;
+  if (u && resolveSpec(specs, u.info)) {
+    found ??= { name: u.info, reason: "its closing ``` never came on a line of its own" };
+  } else if (u?.toolInside && !/^(?:markdown|md)$/i.test(u.info)) {
+    found ??= { name: u.toolInside, reason: `it was inside a ${u.fence}${u.info} block that was never closed` };
   }
   const oneLine = /^`{3,}([A-Za-z0-9_.-]+)[ \t]+[^`\n]+?`{3,}$/.exec(text.trim());
   if (oneLine && resolveSpec(specs, oneLine[1])) found ??= { name: oneLine[1], reason: "it was written on one line" };
