@@ -1244,6 +1244,13 @@ function fenceLine(line: string): FenceLine | null {
   return { indent: indent.length, char: run[0], len: run.length, info: after.split(/[ \t]/)[0], bare: after === "" };
 }
 
+/** Scans after which a longer opener no longer nests (scanFences). A scan can
+ *  push a longer opener that the scan before read as body: without a limit, a
+ *  reply took one scan per repeat of a 6-line unit of tilde and backtick fences
+ *  (1,000 repeats took 1.6 s to parse, and 3,000 at times exceeded the call
+ *  stack). No real reply took a second scan (§67 F189). */
+const MAX_RESCANS = 8;
+
 interface OpenFence extends FenceLine {
   start: number;
   bodyStart: number;
@@ -1298,7 +1305,9 @@ interface FenceScan {
  *  Not one that names a tool inside a block that isn't one (the call after a
  *  ```python block never closed, #139), nor one whose run inside a tool block
  *  holds a closer and an opener: ``````write_file is a closer glued to the
- *  next call's opener.
+ *  next call's opener. After MAX_RESCANS such scans a longer opener no longer
+ *  nests (main's rule): a scan can push an opener that the scan before read
+ *  as body, and without a limit a reply took a scan per repeated unit.
  *  Only depth-0 blocks are returned, their body without the opener's
  *  indentation (a block in a list item). Inner fences stay part of their
  *  parent's body, which also lets a write_file carry a body containing
@@ -1316,7 +1325,7 @@ interface FenceScan {
  *  and the first tool fence opened anywhere in its body (`toolInside`): a
  *  native-call closer may end it or its nested tool fence (unclosedToolCall),
  *  and otherwise unreadableToolFence reports it. */
-function scanFences(text: string, isTool: (info: string) => boolean, from = 0, asBody: ReadonlySet<number> = new Set()): FenceScan {
+function scanFences(text: string, isTool: (info: string) => boolean, from = 0, asBody: ReadonlySet<number> = new Set(), rescans = 0): FenceScan {
   const blocks: FenceBlock[] = [];
   const stack: OpenFence[] = [];
   let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
@@ -1371,7 +1380,8 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
           }
         }
         if (f && !f.bare && isTool(f.info)) toolInside ??= f.info;
-        if (f && f.char === top.char && !f.bare && f.len >= top.len && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
+        const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
+        if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
       }
     }
     offset = lineEnd + 1;
@@ -1383,7 +1393,9 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   // opener stays open inside a block that isn't a tool (the call after a block
   // never closed, #139), and inside a tool block when its run holds a closer and
   // an opener (``````write_file is a closer glued to the next call's opener).
-  // Each scan adds a line that later scans don't push, so this ends.
+  // Each scan adds a line that later scans don't push, so this ends. A scan can
+  // also push an opener that the scan before read as body, so after MAX_RESCANS
+  // scans a longer opener no longer nests (main's rule): MAX_RESCANS + 1 at most.
   const unmatched: number[] = [];
   let outer = stack[0];
   for (const s of stack.slice(1)) {
@@ -1391,10 +1403,10 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
     if (s.len > outer.len && !call) unmatched.push(s.start);
     else outer = s;
   }
-  if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]));
+  if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]), rescans + 1);
   if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
     blocks.push({ info: open.info, inner: body(open.bodyStart, glued.bodyEnd, open.indent), start: open.start, end: glued.end });
-    const rest = scanFences(text, isTool, glued.next, asBody);
+    const rest = scanFences(text, isTool, glued.next, asBody, rescans);
     return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
   }
   if (!open) return { blocks, unclosed: null };

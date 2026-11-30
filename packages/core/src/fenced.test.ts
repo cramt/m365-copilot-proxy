@@ -383,6 +383,13 @@ describe("fence shapes the models write", () => {
     expect(cmds(Array(3000).fill("```bash\n````x\n```").join("\n"))).toHaveLength(3000);
   });
 
+  it("stops nesting a longer opener after 8 scans, however the openers are arranged", () => {
+    // Each scan here pushed one opener that the scan before read as body, one scan per repeat: 1,000 repeats took
+    // 1.6 s to parse, and 3,000 at times exceeded the call stack.
+    const unit = ["``````x", "````", "~~~~", "````````bash", "~~~~", "````bash"];
+    expect(cmds(["````bash", ...Array(3000).fill(unit).flat()].join("\n"))).toHaveLength(3000);
+  });
+
   it("reads a call ended by a native closer inside a block that never closed (#139)", () => {
     const text = "Fixing it:\n```python\n# comment\nx=1\n```bash\nsed -i s/a/b/ file && pytest\n</invoke>";
     const { calls, leftover } = parseFencedToolCalls(text, specs);

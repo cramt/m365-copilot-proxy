@@ -8126,6 +8126,8 @@ main's cut, which the replay shows for each of those calls.
 | 10. a ```` ```write_file ```` call whose closer is glued to the next call's opener (```` ``````write_file ````) | wrote the fence text into the file | wrote the fence text into the file | asked again |
 | 11. a document in a ```` ```text ```` block, or a ```` ```python ```` file cut short, that never closed, holding a closed ```` ```bash ```` example, then more text | prose | prose | asked again; the client receives the reply to the re-ask |
 | 12. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes, and after the call an info-less four-backtick block | ran | ran | ran, with the text after the call, up to that block's last line, in the command or the file |
+| 13. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a tool opener at least three backticks longer than the call's fence (```` ``````bash ````) that never closes | ran | ran | asked again; the reason, that the call's closing ```` ``` ```` never came on a line of its own, doesn't fit |
+| 14. a ```` ```python ```` block holding a ````` ````bash ````` opener that never closes, the block's ```` ``` ````, then a ```` ```bash ```` call | ran | ran | asked again: "it was inside a ```` ```python ```` block that was never closed" |
 
 **Fix** (`scanFences`, `unclosedToolCall`, `unreadableToolFence` in `fenced.ts`):
 - Inside an open fence, an opener with an info string, the same character and at least the length of the
@@ -8136,13 +8138,19 @@ main's cut, which the replay shows for each of those calls.
   block that held the call (shape 2), ran the example after it (shape 5), or cut the file (shape 6). A
   longer opener whose closer never comes is read as body after all, as CommonMark reads it (shape 9):
   nested, it left the call around it open, and the re-ask's reason, that the call's closing ```` ``` ````
-  never came on a line of its own, was wrong. All such openers are read as body in one more scan: one scan
-  each made a reply that repeats such a line take a scan per line, and 10,000 such lines used up node's heap.
+  never came on a line of its own, was wrong. Every such opener still open at the end is read as body in one
+  more scan: one scan each made a reply that repeats such a line take a scan per line, and 10,000 such lines
+  used up node's heap. A scan can still push an opener that the scan before read as body: a 6-line unit of
+  tilde and backtick fences took a scan per repeat (1,000 repeats took 1.6 s to parse, and 3,000 at times
+  exceeded the call stack), so after 8 scans a longer opener no longer nests, as on main. No reply in the
+  replay below takes a second scan.
   Not one that names a tool inside a block that isn't a tool, which is the call after that block (shape 1
   with ````` ````bash `````), nor one whose run inside a tool block holds a closer and an opener:
   ```` ``````write_file ```` is a closer glued to the next call's opener, and read as body it wrote the
   fence text into the file (shape 10). An info-less block of that length after the call does close the
-  opener, and the call then ends at that block's last line (shape 12).
+  opener, and the call then ends at that block's last line (shape 12). The two exceptions also keep open a
+  lone ```` ``````bash ```` line in a heredoc (shape 13), and a ````` ````bash ````` line in a python block
+  that the model then closed with ```` ``` ```` (shape 14). Main ran both; now both are asked about.
 - A tool fence still open at the end of the reply inside a block that isn't a tool is the call when its body
   ends in a native-call closer (F57's end marker), as before #71 (shape 1).
 - When the reply ends inside a block that isn't a tool and a tool fence opens in that block's body,
