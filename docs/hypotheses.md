@@ -163,8 +163,9 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
 - §68 — what the client gets when the answer to a re-ask has no call (#172): no live re-ask on disk, and 5
   of 10,362 logged replies flagged by today's check; on the real path each of 17 answers had no call and
   replied to the note, and the client got it in place of the document; the client now gets the first reply
-  (F190); a fence in a blockquote or indented four spaces (H68a, #174), a different call in the answer (H68b,
-  #175), and a note whose answer could go out (H68c), open; a short document's example run as a call (#176)
+  and none of the answer's chain of thought (F190); a fence in a blockquote or indented four spaces (H68a,
+  #174), a different call in the answer (H68b, #175), and a note whose answer could go out (H68c), open; a
+  short document's example run as a call (#176)
 
 ---
 
@@ -8265,20 +8266,43 @@ earlier version. 37 of the 38 reply to a note the client never saw, and the 38th
 the client gets the first reply in every case, as #172 proposed, rather than by a rule that would pick some
 of these answers (H68c asks about a note whose answer could go out).
 
+**The answer's chain of thought.** The handler sends every turn's chain of thought to the client as
+`reasoning_content` (§50), and it sent the answer's too. On the real path 14 of the 17 answers came with one
+(`claude-auto` 9 of 9, `claude-opus-4.8` 3 of 3, `gpt-5.5-think-deeper` 2 of 3, `gpt-5.6-think-deeper` 0 of
+2), and each is about the note: "I'm checking whether the bash block was a real tool call, and it wasn't;
+the harness note in the user turn says I never meant to run it." (`claude-auto`), "I'm noting that the
+user's message claims my last reply contained a bash block that couldn't be read." (`claude-opus-4.8`),
+"Clarifying the handling of text as originally requested; ensuring no tool is involved and reviewing the
+need for the closing fence." (`gpt-5.5-think-deeper`). So the chain of thought of an answer that isn't
+passed on is left out as well.
+
 **Fix.** When the answer to the re-ask has no call, the handler passes on the first reply, as it would have
-without the re-ask, and logs the answer ("Answer to the re-ask: …"). An answer with a call runs as before.
-With the fix's build, in echo mode: on `gpt-5.5-think-deeper` (a non-premium account, 04:11Z) the setup
-instructions were asked about 3 of 3 times, the answer was "I didn't mean to run it." each time, and the
-client got the instructions each time; on `claude-auto` (a premium account, 04:19Z) the README and the
-script were asked about, each answer had no call ("I didn't mean to run anything…"), and the client got the
-document each time.
+without the re-ask, and logs the answer ("Answer to the re-ask: …"). It holds the answer's chain of thought
+until the answer has been read: with a call from the answer it goes out, and with an answer that isn't
+passed on it is left out. An answer with a call runs as before. Live, in echo mode, first with a build that
+passed on the first reply and still sent every chain of thought (Nov 30): on `gpt-5.5-think-deeper` (a
+non-premium account, 04:11Z) the setup instructions were asked about 3 of 3 times, the answer was "I didn't
+mean to run it." each time, and the client got the instructions each time; on `claude-auto` (a premium
+account, 04:19Z) the README and the script were asked about, each answer had no call ("I didn't mean to run
+anything…"), and the client got the document each time. The debug log holds a chain of thought for 4 of
+those 5 answers, and the probe didn't record what the client got of it. Then with the chain of thought held
+(Dec 1 17:45–17:46Z; the probe now records `reasoning_content`): on `claude-auto` (a premium account;
+StreamHub, the paid scenario, agent-less) the three documents were asked about, each answer had no call and
+came with a chain of thought ("I'm noting that the harness flagged the bash block as a tool call
+attempt…"), and the client got the document and no chain of thought, the first replies having none; on
+`gpt-5.5-think-deeper` (a non-premium account; Chathub's included scenario, with the tool agent) the setup
+instructions were asked about 3 of 3 times, 2 of the answers came with a chain of thought, and the client
+got the instructions with the first reply's chain of thought (204, 170 and 151 characters, as logged for
+that turn) and none of the answer's.
 
 **Not covered:** the re-ask's effect in live use is still not A/B'd (§51), and none of the probe's first
 replies is a call the model meant: when it means one, does an answer without a call ever say more to the
 user than the first reply did? An answer with a call, after a first reply that wasn't one, still runs
-(H68b). A re-ask whose turn fails (a throttled turn, or an empty one after its retries) still fails the
-request, though the handler holds the first reply; none failed in these runs. The echo-mode documents
-that the models changed into a call are F154's case (§53, #176), not the re-ask's.
+(H68b). No answer on the real path had a call, so only the unit tests show an answer's chain of thought
+going out with its call, in one piece once the answer's turn has ended. A re-ask whose turn fails (a
+throttled turn, or an empty one after its retries) still fails the request, though the handler holds the
+first reply; none failed in these runs. The echo-mode documents that the models changed into a call are
+F154's case (§53, #176), not the re-ask's.
 
 ### H68a — should a fence in a blockquote, or indented four spaces or more, never be a call? (#174) 🔴
 The check flagged two `claude-opus-4.8` replies that kept the setup block inert on purpose ("Here's the same

@@ -16,7 +16,9 @@
 // One JSON line per request on stdout: what the proxy's debug log says (the tone, scenario and
 // transport of the request's first turn and whether the tool agent was attached; the first
 // reply, whether the proxy asked, whether the answer had a call, the answer or the prose beside
-// its call) and what the client received.
+// its call, the answer's chain of thought) and what the client received (text, chain of
+// thought, calls). The log keeps the first 1,000 characters of a reply and the first 400 of a
+// chain of thought, and all of both under M365_TRACE=1.
 //
 //   M365_DEBUG=1 M365_LOG_FILE=/abs/reask.log M365_NO_CONFAB_RETRY=1 node packages/proxy/bin/m365-proxy.mjs 4151
 //   node scripts/reask-probe.mjs 4151 /abs/reask.log gpt-5.5-think-deeper,claude-sonnet 3 > out.ndjson
@@ -86,14 +88,22 @@ function logEntriesSince(offset) {
   return text.split(/^(?=\[\d{4}-\d\d-\d\dT[^\]]*\] \[[A-Z]+\] \[)/m).map((entry) => entry.replace(/^\[[^\]]*\] \[[A-Z]+\] \[[^\]]*\] /, "").replace(/\n$/, ""));
 }
 
+const ASKED = /^A ```(\S+) call couldn't be read \((.*)\) — asking for it again$/s;
+
 function fromLog(entries) {
   const after = (prefix) => entries.find((e) => e.startsWith(prefix))?.slice(prefix.length) ?? null;
-  const asked = entries.map((e) => /^A ```(\S+) call couldn't be read \((.*)\) — asking for it again$/s.exec(e)).find(Boolean);
-  const answered = entries.map((e) => /^After asking again: hasToolCalls=(\w+)/.exec(e)).find(Boolean);
+  const first = (re, from = 0) => entries.slice(from).map((e) => re.exec(e)).find(Boolean);
+  const askedAt = entries.findIndex((e) => ASKED.test(e));
+  const asked = askedAt < 0 ? null : ASKED.exec(entries[askedAt]);
+  const answered = first(/^After asking again: hasToolCalls=(\w+)/);
   // The request's first turn. The proxy's M365_TRANSPORT, M365_SCENARIO and M365_FORCE_AGENT
   // change these without a change to the probe.
-  const routing = entries.map((e) => /^Routing: tone=([^,]+), scenario=([^,]+), licenseType=[^,]+, transport=(\S+)$/.exec(e)).find(Boolean);
-  const run = entries.map((e) => /^run: model=[^,]+, agent=([^,]+),/.exec(e)).find(Boolean);
+  const routing = first(/^Routing: tone=([^,]+), scenario=([^,]+), licenseType=[^,]+, transport=(\S+)$/);
+  const run = first(/^run: model=[^,]+, agent=([^,]+),/);
+  // The chain of thought of the answer's turn, logged as a JSON string.
+  const thought = askedAt < 0 ? null : first(/^Chain of thought \(\d+ chars\): (".*")$/s, askedAt);
+  let answerThought = null;
+  try { if (thought) answerThought = JSON.parse(thought[1]); } catch { /* not the log's format: leave it null */ }
   return {
     tone: routing?.[1] ?? null,
     scenario: routing?.[2] ?? null,
@@ -105,6 +115,8 @@ function fromLog(entries) {
     answerHasCall: answered ? answered[1] === "true" : null,
     // Logged by builds since #172; on main the client receives the answer itself.
     answer: after("Answer to the re-ask: "),
+    // The client receives it only with a call from the answer (client.reasoning).
+    answerThought,
     proseBesideCall: after("Stripped text: "),
   };
 }
@@ -121,7 +133,7 @@ async function request(model, shape) {
       messages: messagesFor(shape),
     }),
   });
-  let content = "", buf = "", error = null;
+  let content = "", reasoning = "", buf = "", error = null;
   const calls = [];
   if (res.status !== 200) {
     error = (await res.text()).slice(0, 300);
@@ -140,6 +152,7 @@ async function request(model, shape) {
         if (ev.error) error = JSON.stringify(ev.error).slice(0, 300);
         const delta = ev.choices?.[0]?.delta ?? {};
         if (delta.content) content += delta.content;
+        if (delta.reasoning_content) reasoning += delta.reasoning_content;
         for (const tc of delta.tool_calls ?? []) {
           if (tc.id) calls.push({ name: tc.function?.name ?? "", arguments: "" });
           if (tc.function?.arguments && calls.length) calls[calls.length - 1].arguments += tc.function.arguments;
@@ -147,7 +160,7 @@ async function request(model, shape) {
       }
     }
   }
-  return { status: res.status, secs: +((Date.now() - t0) / 1000).toFixed(1), error, content, calls };
+  return { status: res.status, secs: +((Date.now() - t0) / 1000).toFixed(1), error, content, reasoning, calls };
 }
 
 const models = modelsArg.split(",");
@@ -170,7 +183,7 @@ for (let r = 0; r < repeats; r++) {
       };
       console.log(JSON.stringify(row));
       const got = client.calls.length ? `call ${client.calls[0].name} ${client.calls[0].arguments.slice(0, 80)}` : `text ${client.content.replace(/\s+/g, " ").slice(0, 100)}`;
-      console.error(`${model} ${shape}: reasked=${log.reasked} answerHasCall=${log.answerHasCall} ${client.secs}s | ${got}`);
+      console.error(`${model} ${shape}: reasked=${log.reasked} answerHasCall=${log.answerHasCall} thought=${client.reasoning.length} ${client.secs}s | ${got}`);
       await new Promise((done) => setTimeout(done, 8000));
     }
   }

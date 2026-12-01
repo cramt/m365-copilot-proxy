@@ -244,7 +244,8 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 ### E-REASK — what does the model answer when the proxy asks again about a block it couldn't read? (§68 F190)
 - **Hypothesis:** asked about a document's example (`unreadableCallPrompt`, the unreadable-call re-ask of
   §51 F152), the model answers with no call, and its answer replies to the note, not to the user. The
-  handler then passes on the first reply (#172), so the re-ask costs a turn and changes nothing else.
+  handler then passes on the first reply (#172), so the re-ask costs a turn, and the client receives what
+  it would have received without it.
 - **Run** (inside `nix develop`): start the proxy with `M365_DEBUG=1 M365_LOG_FILE=<absolute path>
   M365_NO_CONFAB_RETRY=1 M365_AVOID_THROTTLING=1`, then:
   ```sh
@@ -257,13 +258,15 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   fences when they echo (`claude-sonnet`, 9 of 9 on Nov 30).
 - **Read:** per row, `reasked`, `answerHasCall` and the answer: `answer` (the debug log's "Answer to the
   re-ask" line) in echo mode, `client.content` or `client.calls` in transcript mode. An answer without a
-  call that a user could read in place of the first reply (the document, with no words to the note)
-  would be a reason to pass such answers on. In echo mode `reasked=false` means the model changed the
-  document: it closed the fences, or dropped the outer block, and the example then runs as a call
-  (`client.calls`). `tone`, `scenario`, `transport` and `toolAgent` are the route of the request's first
-  turn, from the debug log.
+  call that a user could read in place of the first reply (the document, with no words to the note) would
+  be a reason to pass such answers on. In echo mode `reasked=false` means the model changed the document:
+  it closed the fences, or dropped the outer block, and the example then runs as a call (`client.calls`).
+  `client.reasoning` is the chain of thought the client received and `answerThought` the one the debug log
+  holds for the answer's turn: after an answer without a call, none of the second is in the first. `tone`,
+  `scenario`, `transport` and `toolAgent` are the route of the request's first turn, from the debug log.
 - **Cost:** echo 1–2 turns per request, transcript 1. Each request opens a new conversation.
-- **Last run:** 2026-11-30 (hypotheses §68).
+- **Last run:** 2026-11-30; echo mode on `claude-auto` and `gpt-5.5-think-deeper` again on 2026-12-01
+  (hypotheses §68).
 
 ---
 

@@ -3070,6 +3070,38 @@ describe("the model's chain of thought as reasoning_content", () => {
     expect(message.reasoning_content).toBe("This looks like a prompt injection.\n\nRunning ls.");
   });
 
+  it("leaves out what the model thinks about the proxy's re-ask when its answer isn't passed on (#172)", async () => {
+    // The answer's thought is `claude-auto`'s, live: it is about a note the client never saw.
+    const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+    const turns = () => [
+      { fullText: readme, reasoning: ["I'm writing out the README", " they asked for."] },
+      { fullText: "I didn't mean to run anything.", reasoning: ["I'm checking whether the bash block was a real tool call, and it wasn't; the harness note in the user turn says I never meant to run it."] },
+    ];
+    scripted.queue = turns();
+    expect((await (await ask({ tools })).json()).choices[0].message).toMatchObject({ content: readme, reasoning_content: "I'm writing out the README they asked for." });
+    scripted.queue = turns();
+    const deltas = await deltasOf(await ask({ stream: true, tools }));
+    expect(deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content)).toEqual(["I'm writing out the README", " they asked for."]);
+    expect(deltas.filter((d) => d.content).map((d) => d.content).join("")).toBe(readme);
+  });
+
+  it("passes on what the model thinks about the re-ask with the call from its answer", async () => {
+    const turns = () => [
+      { fullText: "Let me look at the files.\n```bash\nls -la", reasoning: ["Listing the files first."] },
+      { fullText: "```bash\nls -la\n```", reasoning: ["The block was never closed.", " Sending it again, closed."] },
+    ];
+    scripted.queue = turns();
+    const call = (await (await ask({ tools })).json()).choices[0].message;
+    expect(call.reasoning_content).toBe("Listing the files first.\n\nThe block was never closed. Sending it again, closed.");
+    expect(JSON.parse(call.tool_calls[0].function.arguments)).toEqual({ command: "ls -la" });
+    scripted.queue = turns();
+    const deltas = await deltasOf(await ask({ stream: true, tools }));
+    const thinking = deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content);
+    expect(thinking.join("")).toBe("Listing the files first.\n\nThe block was never closed. Sending it again, closed.");
+    expect(thinking[0]).toBe("Listing the files first."); // the first reply's went out as it arrived
+    expect(deltas.map((d) => Boolean(d.reasoning_content)).lastIndexOf(true)).toBeLessThan(deltas.findIndex((d) => d.tool_calls));
+  });
+
   it("has no reasoning_content when the model sent none", async () => {
     scripted.queue = [{ fullText: "The ball costs $0.05." }];
     expect((await (await ask({})).json()).choices[0].message).not.toHaveProperty("reasoning_content");
