@@ -340,10 +340,25 @@ describe("a tool call the proxy can't read", () => {
     expect(msg.content).toBe("Let me look at the files.");
   });
 
-  it("asks once: a second unreadable reply goes out as text", async () => {
-    const msg = await ask([UNCLOSED, UNCLOSED, "```bash\nls\n```"]);
+  it("asks once: when the answer can't be read either, the first reply goes out as text", async () => {
+    const msg = await ask([UNCLOSED, "Sorry, here it is:\n```bash\nls -la", "```bash\nls\n```"]);
     expect(msg.tool_calls).toBeUndefined();
     expect(scripted.texts).toHaveLength(2);
+    expect(msg.content).toBe(UNCLOSED);
+  });
+
+  it("passes on the first reply when the answer to the re-ask has no call (#172)", async () => {
+    // `claude-auto`'s live answer. Before #172 the client got it in place of the README.
+    const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+    const msg = await ask([readme, "That `bash` block was part of the README text you asked me to send back, not a command for you to run. Nothing needed to run, and the task is done."]);
+    expect(scripted.texts).toHaveLength(2);
+    expect(msg.tool_calls).toBeUndefined();
+    expect(msg.content).toBe(readme);
+    // Instructions that end in an example whose closer never came: the same.
+    const setup = "To set up the project, install its dependencies and then run the tests:\n\n```bash\nnpm install\nnpm test\n";
+    const again = await ask([setup, "I didn't mean to run anything. That reply was the text you asked for, so there's nothing to run."]);
+    expect(scripted.texts).toHaveLength(2);
+    expect(again.content).toBe(setup);
   });
 
   it("doesn't force a call after asking again, whatever the answer to that was", async () => {
@@ -365,7 +380,7 @@ describe("a tool call the proxy can't read", () => {
   });
 
   it("passes on a Markdown document that never closed, not the answer to a question about its example", async () => {
-    // Asked about its ```bash example, the client got the model's reply to that instead of the document.
+    // Its ```bash example isn't asked about: that spends a turn, and before #172 the client got the model's reply to it instead of the document.
     const readme = "Here is the README:\n```markdown\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
     const msg = await ask([readme, "That block was an example in the README, not a command to run."]);
     expect(scripted.texts).toHaveLength(1);
@@ -3053,6 +3068,37 @@ describe("the model's chain of thought as reasoning_content", () => {
     ];
     const message = (await (await ask({ tools })).json()).choices[0].message;
     expect(message.reasoning_content).toBe("This looks like a prompt injection.\n\nRunning ls.");
+  });
+
+  it("leaves out what the model thinks about the proxy's re-ask when its answer isn't passed on (#172)", async () => {
+    // The answer's thought is `claude-auto`'s, live: it is about a note the client never saw.
+    const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+    const turns = () => [
+      { fullText: readme, reasoning: ["I'm writing out the README", " they asked for."] },
+      { fullText: "I didn't mean to run anything.", reasoning: ["I'm checking whether the bash block was a real tool call, and it wasn't; the harness note in the user turn says I never meant to run it."] },
+    ];
+    scripted.queue = turns();
+    expect((await (await ask({ tools })).json()).choices[0].message).toMatchObject({ content: readme, reasoning_content: "I'm writing out the README they asked for." });
+    scripted.queue = turns();
+    const deltas = await deltasOf(await ask({ stream: true, tools }));
+    expect(deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content)).toEqual(["I'm writing out the README", " they asked for."]);
+    expect(deltas.filter((d) => d.content).map((d) => d.content).join("")).toBe(readme);
+  });
+
+  it("passes on what the model thinks about the re-ask with the call from its answer", async () => {
+    const turns = () => [
+      { fullText: "Let me look at the files.\n```bash\nls -la", reasoning: ["Listing", " the files first."] },
+      { fullText: "```bash\nls -la\n```", reasoning: ["The block was never closed.", " Sending it again, closed."] },
+    ];
+    scripted.queue = turns();
+    const call = (await (await ask({ tools })).json()).choices[0].message;
+    expect(call.reasoning_content).toBe("Listing the files first.\n\nThe block was never closed. Sending it again, closed.");
+    expect(JSON.parse(call.tool_calls[0].function.arguments)).toEqual({ command: "ls -la" });
+    scripted.queue = turns();
+    const deltas = await deltasOf(await ask({ stream: true, tools }));
+    // The first reply's goes out as it arrives, and the answer's in one piece once its turn has ended.
+    expect(deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content)).toEqual(["Listing", " the files first.", "\n\nThe block was never closed. Sending it again, closed."]);
+    expect(deltas.map((d) => Boolean(d.reasoning_content)).lastIndexOf(true)).toBeLessThan(deltas.findIndex((d) => d.tool_calls));
   });
 
   it("has no reasoning_content when the model sent none", async () => {

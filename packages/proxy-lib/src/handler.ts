@@ -874,18 +874,37 @@ export async function handleChatCompletion(
   // turn's parts are only acknowledged, so not theirs). The streaming render
   // sets `liveReasoning` to send each piece as it arrives, tool turns included,
   // whose text is held back. M365_NO_REASONING=1 leaves it out.
+  // The re-ask of an unreadable call (produce) is the exception: its turns'
+  // chains of thought aren't sent as they arrive. While `heldReasoning` is set,
+  // each turn's goes there as one entry, a retry's included, and
+  // `releaseReasoning` passes them on with a call from the answer, or drops
+  // them with an answer that isn't passed on (§68 F190).
   let reasoning = "";
   let liveReasoning: ((delta: string) => void) | null = null;
+  let heldReasoning: string[] | null = null;
+  const passOnReasoning = (delta: string) => {
+    reasoning += delta;
+    liveReasoning?.(delta);
+  };
   const reasoningSink = (): ((delta: string) => void) | undefined => {
     if (process.env.M365_NO_REASONING) return undefined;
+    const held = heldReasoning;
+    if (held) {
+      const turn = held.push("") - 1;
+      return (delta: string) => { held[turn] += delta; };
+    }
     let first = true;
     return (delta: string) => {
       if (!delta) return;
-      if (first && reasoning) delta = `\n\n${delta}`;
+      passOnReasoning(first && reasoning ? `\n\n${delta}` : delta);
       first = false;
-      reasoning += delta;
-      liveReasoning?.(delta);
     };
+  };
+  const releaseReasoning = (passOn: boolean) => {
+    const held = heldReasoning ?? [];
+    heldReasoning = null;
+    if (!passOn) return;
+    for (const turn of held) if (turn) passOnReasoning(reasoning ? `\n\n${turn}` : turn);
   };
   // M365_AVOID_THROTTLING=1: wait until the account's turn bucket can afford a
   // turn (turn-budget.ts, hypotheses §37). A pi session is one long thread, but
@@ -1573,12 +1592,32 @@ export async function handleChatCompletion(
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
       text = unreadableCallPrompt(unreadable);
+      // The answer's chain of thought is held until the answer has been read (below).
+      heldReasoning = [];
       const retry = await runBuffered(undefined, { forcing: true });
-      if ("error" in retry) return failedRequest(retry.error);
+      if ("error" in retry) {
+        releaseReasoning(false);
+        return failedRequest(retry.error);
+      }
       conv.sentMessageCount = body.messages.length;
-      fullText = stopAtFabricatedResult(retry.fullText);
-      ({ parsed, judged } = parseReply(fullText, body.tools));
-      log.info(`After asking again: hasToolCalls=${parsed.hasToolCalls}, count=${parsed.toolCalls.length}`);
+      const firstCut = cutFabricated;
+      const answer = stopAtFabricatedResult(retry.fullText);
+      const reread = parseReply(answer, body.tools);
+      log.info(`After asking again: hasToolCalls=${reread.parsed.hasToolCalls}, count=${reread.parsed.toolCalls.length}`);
+      log.debug("Answer to the re-ask:", trunc(answer, 1000));
+      releaseReasoning(reread.parsed.hasToolCalls);
+      if (reread.parsed.hasToolCalls) {
+        fullText = answer;
+        ({ parsed, judged } = reread);
+      } else {
+        // An answer without a call replies to the note ("That `bash` block was part
+        // of the README text…"), which the client never saw, and its chain of
+        // thought is about the note too ("the harness note in the user turn says…"):
+        // the client gets the first reply and neither of them, as it would have
+        // without the re-ask (§68 F190).
+        cutFabricated = firstCut;
+        log.info("The answer to the re-ask has no call — passing on the first reply");
+      }
     }
 
     // Salvage stochastic turn-1 confabulation: M365's chat model sometimes claims it

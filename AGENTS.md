@@ -412,13 +412,17 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   reply had a tool block the parser couldn't read (a fence never closed, an edit without its markers, a
   tool fence inside another block that never closed; `unreadableToolFence` in `fenced.ts`), the proxy
   asks once, in the same conversation, saying what was wrong and that the model may reply without it
-  (`M365_NO_FENCE_RETRY=1` off; hyp §51 F152, §67 F189). Otherwise the give-up / confabulation forcing
-  retry (`M365_NO_CONFAB_RETRY=1` off, `M365_CONFAB_RETRIES`). Each costs a turn from the F58 bucket, and
-  on Opus a priority-access unit. Transport/filter retries (Bing-overflow and `Apology` / `Disengaged` in
-  `runBuffered`) run before the re-ask; the forcing retry never follows a re-ask (it would force the call
-  the model was just told it could skip), while `strippedTypeMember` runs after and still guards any
-  PowerShell call the re-ask returns. The re-ask's evidence is a scripted-model run and a 900-reply
-  parser replay, not a live A/B.
+  (`M365_NO_FENCE_RETRY=1` off; hyp §51 F152, §67 F189). When the answer has no call, the client gets
+  the first reply, and neither the answer nor its chain of thought (`reasoning_content`): both are about
+  the note, which the client never saw ("That `bash` block was part of the README text…"; 17 of 17
+  answers to the handler's own re-ask, §68 F190). Otherwise the give-up / confabulation forcing retry
+  (`M365_NO_CONFAB_RETRY=1` off, `M365_CONFAB_RETRIES`). Each costs a turn from the F58 bucket, and on
+  Opus a priority-access unit. Transport/filter retries (Bing-overflow and `Apology` / `Disengaged` in
+  `runBuffered`) run before the re-ask; the forcing retry never follows a re-ask (it would force the
+  call the model was just told it could skip), while `strippedTypeMember` runs after and still guards
+  any PowerShell call the re-ask returns. The re-ask's evidence is a scripted-model run, a 900-reply
+  parser replay and a probe of what the models answer to the note (`scripts/reask-probe.mjs`, §68), not
+  a live A/B.
 - **The fence scanner nests fences, which CommonMark doesn't; keep that.** Inside an open fence, an
   opener with an info string and at least that fence's length nests, and a bare line at least as long
   closes the innermost (`scanFences`). Same-length nesting keeps a document's ```` ```bash ```` examples

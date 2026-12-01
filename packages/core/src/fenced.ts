@@ -1949,8 +1949,8 @@ export function findFirstToolFence(
  *  ("```bash ls -la```" — inline code anywhere else). A tool fence inside a
  *  block that did close is an example in a document, and stays prose; so is
  *  one inside a ```markdown document that never closed, whose fences are its
- *  examples (asked about, the client got the answer to that, not the
- *  document). */
+ *  examples (asking about one spends a turn, and an answer without a call
+ *  isn't passed on; hypotheses §68). */
 export function unreadableToolFence(
   text: string,
   specs: Map<string, FencedToolSpec>,

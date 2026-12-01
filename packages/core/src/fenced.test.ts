@@ -442,13 +442,13 @@ describe("unreadableToolFence", () => {
   });
 
   it("is null for an example inside a markdown document that never closed", () => {
-    // The fences in a Markdown document are its examples; asked about, the client got the answer to that, not the document.
+    // The fences in a Markdown document are its examples: asking about one spends a turn, and an answer without a call isn't passed on (§68).
     expect(why("Here is the README:\n```markdown\n# Project\n```bash\nnpm install\n```\nThen run npm test.\n")).toBeNull();
     expect(why("```md\n# Notes\n```bash\nls")).toBeNull();
   });
 
   it("names a tool fence in a document that never closed in a block other than markdown (§67 F189, shape 11)", () => {
-    // Only a ```markdown or ```md document's fences count as its examples. Asked about, the client gets the reply to the re-ask.
+    // Only a ```markdown or ```md document's fences count as its examples. Asked about, the client gets the document when the answer has no call (§68 F190).
     expect(why("Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n")).toEqual({
       name: "bash",
       reason: "it was inside a ```text block that was never closed",
