@@ -348,7 +348,7 @@ describe("a tool call the proxy can't read", () => {
   });
 
   it("passes on the first reply when the answer to the re-ask has no call (#172)", async () => {
-    // Claude Opus 5.5 (claude-auto), live: the README never reached the client, only this answer.
+    // `claude-auto`, live: the README never reached the client, only this answer.
     const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
     const msg = await ask([readme, "That `bash` block was part of the README text you asked me to send back, not a command for you to run. Nothing needed to run, and the task is done."]);
     expect(scripted.texts).toHaveLength(2);
@@ -380,7 +380,7 @@ describe("a tool call the proxy can't read", () => {
   });
 
   it("passes on a Markdown document that never closed, not the answer to a question about its example", async () => {
-    // Asked about its ```bash example, the client got the model's reply to that instead of the document.
+    // Its ```bash example isn't asked about: that spends a turn, and before #172 the client got the model's reply to it instead of the document.
     const readme = "Here is the README:\n```markdown\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
     const msg = await ask([readme, "That block was an example in the README, not a command to run."]);
     expect(scripted.texts).toHaveLength(1);

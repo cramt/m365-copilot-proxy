@@ -257,9 +257,11 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   fences when they echo (`claude-sonnet`, 9 of 9 on Nov 30).
 - **Read:** per row, `reasked`, `answerHasCall` and the answer: `answer` (the debug log's "Answer to the
   re-ask" line) in echo mode, `client.content` or `client.calls` in transcript mode. An answer without a
-  call that a user could read in place of the first reply (the document, with no words to the note) would
-  argue for passing such answers on. In echo mode `reasked=false` means the model changed the document:
-  it closed the fences, or dropped the outer block, and the example then runs as a call (`client.calls`).
+  call that a user could read in place of the first reply (the document, with no words to the note)
+  would be a reason to pass such answers on. In echo mode `reasked=false` means the model changed the
+  document: it closed the fences, or dropped the outer block, and the example then runs as a call
+  (`client.calls`). `tone`, `scenario`, `transport` and `toolAgent` are the route of the request's first
+  turn, from the debug log.
 - **Cost:** echo 1–2 turns per request, transcript 1. Each request opens a new conversation.
 - **Last run:** 2026-11-30 (hypotheses §68).
 

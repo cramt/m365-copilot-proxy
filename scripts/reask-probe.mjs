@@ -13,9 +13,10 @@
 //   the assistant's reply, and the handler's note as the next user message, so the model's
 //   reply is its answer to the note. 1 turn. For models that close the fences when they echo.
 //
-// One JSON line per request on stdout: what the proxy's debug log says (the first reply,
-// whether it asked, whether the answer had a call, the answer or the prose beside its call)
-// and what the client received.
+// One JSON line per request on stdout: what the proxy's debug log says (the tone, scenario and
+// transport of the request's first turn and whether the tool agent was attached; the first
+// reply, whether the proxy asked, whether the answer had a call, the answer or the prose beside
+// its call) and what the client received.
 //
 //   M365_DEBUG=1 M365_LOG_FILE=/abs/reask.log M365_NO_CONFAB_RETRY=1 node packages/proxy/bin/m365-proxy.mjs 4151
 //   node scripts/reask-probe.mjs 4151 /abs/reask.log gpt-5.5-think-deeper,claude-sonnet 3 > out.ndjson
@@ -89,7 +90,15 @@ function fromLog(entries) {
   const after = (prefix) => entries.find((e) => e.startsWith(prefix))?.slice(prefix.length) ?? null;
   const asked = entries.map((e) => /^A ```(\S+) call couldn't be read \((.*)\) — asking for it again$/s.exec(e)).find(Boolean);
   const answered = entries.map((e) => /^After asking again: hasToolCalls=(\w+)/.exec(e)).find(Boolean);
+  // The request's first turn. The proxy's M365_TRANSPORT, M365_SCENARIO and M365_FORCE_AGENT
+  // change these without a change to the probe.
+  const routing = entries.map((e) => /^Routing: tone=([^,]+), scenario=([^,]+), licenseType=[^,]+, transport=(\S+)$/.exec(e)).find(Boolean);
+  const run = entries.map((e) => /^run: model=[^,]+, agent=([^,]+),/.exec(e)).find(Boolean);
   return {
+    tone: routing?.[1] ?? null,
+    scenario: routing?.[2] ?? null,
+    transport: routing?.[3] ?? null,
+    toolAgent: run ? run[1] !== "none" : null,
     firstReply: after("Raw response (tool mode): "),
     reasked: Boolean(asked),
     reason: asked?.[2] ?? null,

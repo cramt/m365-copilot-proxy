@@ -161,7 +161,7 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   real-pi calls that wrote a four-backtick block now run whole, 1 of 11,114 old replies changed, none newly
   asked about, and #71's scanner on Claude output (F189)
 - §68 — what the client gets when the answer to a re-ask has no call (#172): no live re-ask on disk, and 5
-  of 11,730 logged replies flagged by today's check; on the real path each of 17 answers had no call and
+  of 10,362 logged replies flagged by today's check; on the real path each of 17 answers had no call and
   replied to the note, and the client got it in place of the document; the client now gets the first reply
   (F190); a fence in a blockquote or indented four spaces (H68a, #174), a different call in the answer (H68b,
   #175), and a note whose answer could go out (H68c), open; a short document's example run as a call (#176)
@@ -8201,7 +8201,7 @@ client in place of the first reply, and how often a live re-ask's answer has non
 ### F190 — each answer without a call replied to the note, and the client got it in place of the document 🟢
 **On disk.** No live re-ask is in the proxy's data on disk: the note's text, and the handler's "asking for it
 again" and "After asking again" lines, are in no debug log, frame dump or sweep archive. Today's
-`unreadableToolCall`, with a toolset of the harnesses' tool names, flags 5 of the 11,730 distinct tool-mode
+`unreadableToolCall`, with a toolset of the harnesses' tool names, flags 5 of the 10,362 distinct tool-mode
 replies that the debug logs keep whole (under 1,000 characters; Sep 28 – Nov 29):
 - three calls the model meant, with a fence the parser can't read: a `claude-sonnet-5` ```` ```write_file ````
   call whose closer is the next call's ```` ```bash ```` opener (Sep 28, `Claude_Sonnet` on the paid
@@ -8213,11 +8213,13 @@ replies that the debug logs keep whole (under 1,000 characters; Sep 28 – Nov 2
   commands for the user.
 
 **The probe** (`scripts/reask-probe.mjs`; Nov 30 04:00–04:16Z; main's build, `fb80ac5`; Chathub's included
-scenario, except `claude-auto`, which goes over StreamHub on the paid scenario; pi 1.7's system prompt and
-four tools; `M365_NO_CONFAB_RETRY=1`; the GPT arms each on a non-premium account, the Claude arms on a
-premium account; rows and debug logs in each account's `~/.config/opencode-m365/sweeps/reask-172-*`). Three
-documents, each with a ```` ```bash ```` block the parser can't read: a README in a ```` ```text ```` block
-that never closed, holding a closed ```` ```bash ```` example (#172's first row, F189 shape 11); setup
+scenario, except `claude-auto`, which goes over StreamHub on the paid scenario; with the tool agent for
+`claude-opus-4.8`, `gpt-5.5-think-deeper` and `gpt-5.6-think-deeper`, agent-less for `claude-auto` and
+`claude-sonnet`; pi 1.7's system prompt and four tools; `M365_NO_CONFAB_RETRY=1`; `gpt-5.5-think-deeper` and
+`gpt-5.6-think-deeper` each on a non-premium account, `claude-auto`, `claude-opus-4.8` and `claude-sonnet`
+on a premium account; rows and debug logs in each account's `~/.config/opencode-m365/sweeps/reask-172-*`).
+Three documents, each with a ```` ```bash ```` block the parser can't read: a README in a ```` ```text ````
+block that never closed, holding a closed ```` ```bash ```` example (#172's first row, F189 shape 11); setup
 instructions that end in a ```` ```bash ```` example whose closer never came (#172's second row); and
 a ```` ```python ```` script cut short, with a ```` ```bash ```` example in its docstring (shape 11's other
 form). In echo mode the request asks the model to send the document back exactly as it is, and when it
@@ -8274,8 +8276,9 @@ document each time.
 **Not covered:** the re-ask's effect in live use is still not A/B'd (§51), and none of the probe's first
 replies is a call the model meant: when it means one, does an answer without a call ever say more to the
 user than the first reply did? An answer with a call, after a first reply that wasn't one, still runs
-(H68b). The echo-mode documents that the models changed into a call are F154's case (§53, #176), not
-the re-ask's.
+(H68b). A re-ask whose turn fails (a throttled turn, or an empty one after its retries) still fails the
+request, though the handler holds the first reply; none failed in these runs. The echo-mode documents
+that the models changed into a call are F154's case (§53, #176), not the re-ask's.
 
 ### H68a — should a fence in a blockquote, or indented four spaces or more, never be a call? (#174) 🔴
 The check flagged two `claude-opus-4.8` replies that kept the setup block inert on purpose ("Here's the same
@@ -8291,12 +8294,13 @@ call written in a blockquote, or indented four spaces or more (a list item's blo
 **Probe:** F189's replay with the change.
 
 ### H68b — after a reply that wasn't a call, should a different call in the answer run? (#175) 🔴
-In transcript mode `gpt-5.6-think-deeper` answered the note after the README with `read package.json`, and
-after the script by printing it through the shell. Those aren't the block the note named. The handler runs
-a call in the answer as before, so the harness's turn goes on where the first reply had ended it. Is the
-client better off with the first reply when the answer's call isn't the block the note named? **Probe:**
-real pi with the probe's tasks, counting turns and what the user is shown at the end, with and without
-such calls run.
+In transcript mode `gpt-5.6-think-deeper` answered the note after the README with `read package.json`,
+and after the script by printing it through the shell. Those aren't the block the note named. The handler
+runs a call in the answer as before, so the harness's turn goes on where the first reply had ended it,
+and the client never gets the document: beside the call it gets the first reply's lead-in (§64 F181),
+"Here is the README:" before `cat package.json` in a scripted run through the handler. Should the client
+get the first reply when the answer's call isn't the block the note named? **Probe:** real pi with the
+probe's tasks, counting turns and what the user is shown at the end, with and without such calls run.
 
 ### H68c — could the note ask for the reply again, so that an answer without a call can go out? 🔴
 F190's answers that send the document again open with words to the note, and some rewrite the document. If
