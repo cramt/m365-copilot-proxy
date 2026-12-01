@@ -874,10 +874,11 @@ export async function handleChatCompletion(
   // turn's parts are only acknowledged, so not theirs). The streaming render
   // sets `liveReasoning` to send each piece as it arrives, tool turns included,
   // whose text is held back. M365_NO_REASONING=1 leaves it out.
-  // One turn's is not sent as it arrives: the answer to the re-ask of an
-  // unreadable call (produce). While `heldReasoning` is set a turn's goes there,
-  // one entry per turn, and `releaseReasoning` passes it on with a call from the
-  // answer, or drops it with an answer that isn't passed on (§68 F190).
+  // The re-ask of an unreadable call (produce) is the exception: its turns'
+  // chains of thought aren't sent as they arrive. While `heldReasoning` is set,
+  // each turn's goes there as one entry, a retry's included, and
+  // `releaseReasoning` passes them on with a call from the answer, or drops
+  // them with an answer that isn't passed on (§68 F190).
   let reasoning = "";
   let liveReasoning: ((delta: string) => void) | null = null;
   let heldReasoning: string[] | null = null;

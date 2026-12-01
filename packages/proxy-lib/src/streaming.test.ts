@@ -348,7 +348,7 @@ describe("a tool call the proxy can't read", () => {
   });
 
   it("passes on the first reply when the answer to the re-ask has no call (#172)", async () => {
-    // `claude-auto`, live: the README never reached the client, only this answer.
+    // `claude-auto`'s live answer. Before #172 the client got it in place of the README.
     const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
     const msg = await ask([readme, "That `bash` block was part of the README text you asked me to send back, not a command for you to run. Nothing needed to run, and the task is done."]);
     expect(scripted.texts).toHaveLength(2);
@@ -3087,7 +3087,7 @@ describe("the model's chain of thought as reasoning_content", () => {
 
   it("passes on what the model thinks about the re-ask with the call from its answer", async () => {
     const turns = () => [
-      { fullText: "Let me look at the files.\n```bash\nls -la", reasoning: ["Listing the files first."] },
+      { fullText: "Let me look at the files.\n```bash\nls -la", reasoning: ["Listing", " the files first."] },
       { fullText: "```bash\nls -la\n```", reasoning: ["The block was never closed.", " Sending it again, closed."] },
     ];
     scripted.queue = turns();
@@ -3096,9 +3096,8 @@ describe("the model's chain of thought as reasoning_content", () => {
     expect(JSON.parse(call.tool_calls[0].function.arguments)).toEqual({ command: "ls -la" });
     scripted.queue = turns();
     const deltas = await deltasOf(await ask({ stream: true, tools }));
-    const thinking = deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content);
-    expect(thinking.join("")).toBe("Listing the files first.\n\nThe block was never closed. Sending it again, closed.");
-    expect(thinking[0]).toBe("Listing the files first."); // the first reply's went out as it arrived
+    // The first reply's goes out as it arrives, and the answer's in one piece once its turn has ended.
+    expect(deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content)).toEqual(["Listing", " the files first.", "\n\nThe block was never closed. Sending it again, closed."]);
     expect(deltas.map((d) => Boolean(d.reasoning_content)).lastIndexOf(true)).toBeLessThan(deltas.findIndex((d) => d.tool_calls));
   });
 

@@ -53,7 +53,9 @@ easy step usually has none. The proxy returns it as `reasoning_content`. A strea
 `delta.reasoning_content` chunks as it arrives, ahead of the answer, on tool turns too, while their text
 is held back to be parsed. An unstreamed reply has it in `message.reasoning_content`. pi and opencode show
 it as thinking with no configuration. It never goes back to M365: pi sends it back on its assistant
-messages, and the proxy drops it there. `M365_NO_REASONING=1` leaves it out.
+messages, and the proxy drops it there. `M365_NO_REASONING=1` leaves it out. When the proxy asks the model
+again about a tool block it couldn't read (`M365_NO_FENCE_RETRY`), the chain of thought of the model's
+answer goes out only with a call from that answer, once that answer's turn has ended.
 
 ## Packages
 

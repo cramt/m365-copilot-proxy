@@ -7004,6 +7004,9 @@ text. The handler streams each piece as `delta.reasoning_content` as it arrives,
 puts the request's whole chain of thought in `message.reasoning_content` when unstreamed. Every turn of the
 request adds its own, a retry's and a forcing turn's included, a blank line apart; a long turn's parts don't.
 `M365_NO_REASONING=1` leaves it out. The debug log records each turn's (`Chain of thought (N chars): …`).
+*(Since Dec 1 2026 (§68 F190), the unreadable-call re-ask's turns are the exception: their chain of thought
+is held until the answer has been read, goes out with a call from the answer once the answer's turn has
+ended, and is left out otherwise.)*
 The other `Progress` messages stay out (EarlyProgress's fixed list, the sandbox's "Coding and executing").
 
 ### H50a — does a request field make GPT-6.x send its chain of thought? 🔴
@@ -8199,7 +8202,7 @@ When the answer to the unreadable-call re-ask (§51 F152) had no call, the handl
 the first reply never reached the client. #172 asked whether any answer without a call should reach the
 client in place of the first reply, and how often a live re-ask's answer has none.
 
-### F190 — each answer without a call replied to the note, and the client got it in place of the document 🟢
+### F190 — on the real path each answer had no call and replied to the note, and the client got it in place of the document 🟢
 **On disk.** No live re-ask is in the proxy's data on disk: the note's text, and the handler's "asking for it
 again" and "After asking again" lines, are in no debug log, frame dump or sweep archive. Today's
 `unreadableToolCall`, with a toolset of the harnesses' tool names, flags 5 of the 10,362 distinct tool-mode

@@ -413,7 +413,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   tool fence inside another block that never closed; `unreadableToolFence` in `fenced.ts`), the proxy
   asks once, in the same conversation, saying what was wrong and that the model may reply without it
   (`M365_NO_FENCE_RETRY=1` off; hyp §51 F152, §67 F189). When the answer has no call, the client gets
-  the first reply, and the answer's chain of thought is left out of `reasoning_content`: both are about
+  the first reply, and neither the answer nor its chain of thought (`reasoning_content`): both are about
   the note, which the client never saw ("That `bash` block was part of the README text…"; 17 of 17
   answers to the handler's own re-ask, §68 F190). Otherwise the give-up / confabulation forcing retry
   (`M365_NO_CONFAB_RETRY=1` off, `M365_CONFAB_RETRIES`). Each costs a turn from the F58 bucket, and on
