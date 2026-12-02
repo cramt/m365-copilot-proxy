@@ -151,7 +151,7 @@ describe("M365_INJECT_REPLY_TOOL", () => {
   ];
   const userMsg = [{ role: "user" as const, content: "do a thing" }];
 
-  it("shares an injected schema without mutating tools or replacing a caller's reply", () => {
+  it("adds the tool to a copy of the list, and leaves a list that has one as it is", () => {
     vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
     const effective = effectiveToolDefinitions(sampleTools)!;
     expect(sampleTools.map(t => t.function.name)).toEqual(["bash"]);
@@ -173,10 +173,13 @@ describe("M365_INJECT_REPLY_TOOL", () => {
       type: "function",
       function: { name: "reply", description: "Post a reply in the thread", parameters: { type: "object", properties: { to: { type: "string" }, body: { type: "string" } } } },
     };
-    // The answer for a reply: its calls are read with the request's own list, and
-    // the list that the prompt shows says whether a ```reply block is the proxy's.
-    const answer = (text: string, own: ToolDef[] = sampleTools) =>
-      replyToolAnswer(text, parseToolCalls(text, own), own, effectiveToolDefinitions(own));
+    // The answer for a reply: its calls are read with the request's own list, in
+    // the reply without its ```reply blocks that closed, and the list that the
+    // prompt shows says whether a ```reply block is the proxy's.
+    const answer = (text: string, own: ToolDef[] = sampleTools) => {
+      const shown = effectiveToolDefinitions(own);
+      return replyToolAnswer(text, parseToolCalls(withoutReplyBlocks(text, own, shown), own), own, shown);
+    };
 
     it("is the text of its blocks, with the text around them and the code blocks inside them", () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
@@ -208,13 +211,13 @@ describe("M365_INJECT_REPLY_TOOL", () => {
       // Native markup in place of the closing fence, the JSON form, the ```tool_call form.
       for (const call of ["```bash\nls -la\n</invoke>", '{"tool":"bash","arguments":{"command":"ls -la"}}', '```tool_call\n{"tool":"bash","arguments":{"command":"ls -la"}}\n```']) {
         expect(answer(block + call)).toBeNull();
-        const calls = parseToolCalls(block + call, sampleTools).toolCalls;
+        const calls = parseToolCalls(withoutReplyBlocks(block + call, sampleTools), sampleTools).toolCalls;
         expect(calls.map((c) => c.function.name)).toEqual(["bash"]);
         expect(JSON.parse(calls[0].function.arguments).command).toBe("ls -la");
       }
     });
 
-    it("leaves a block that closed out of the text that can hold a call, and keeps one that never closed", () => {
+    it("leaves a block that closed out of the text that the parser reads, and keeps one that never closed as it was written", () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
       const outside = (text: string) => withoutReplyBlocks(text, sampleTools);
       // An example in the answer: nothing outside the block.
@@ -222,11 +225,40 @@ describe("M365_INJECT_REPLY_TOOL", () => {
       // A call that never closed after the block, with an example in the block or without one.
       expect(outside("```reply\nIt prints:\n```bash\nls\n```\n```\n```bash\ncat > a.txt <<'EOF'\nhello")).toBe("```bash\ncat > a.txt <<'EOF'\nhello");
       expect(outside("```reply\nI'll write the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello")).toBe("```bash\ncat > a.txt <<'EOF'\nhello");
-      // A block that never closed: where it ends is unknown, so its text stays.
-      expect(outside("```reply\nCreate it:\n```bash\npython3 -m venv .venv")).toBe("Create it:\n```bash\npython3 -m venv .venv");
+      // A block that never closed: where it ends is unknown, so it stays as it was written,
+      // and the parser reads the tool block in it as nested: no call (H69b).
+      const open = "```reply\nCreate it:\n```bash\npython3 -m venv .venv\n```";
+      expect(outside(open)).toBe(open);
+      expect(parseToolCalls(outside(open), sampleTools).toolCalls).toEqual([]);
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "");
       const text = "```reply\nHTTP 404 means Not Found.\n```";
       expect(outside(text)).toBe(text);
+    });
+
+    it("is the whole answer when a sample in the block holds a tool block, and the parser gets none of it (F194)", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // `claude-sonnet`, Dec 2 2026: the Markdown source of a code block, between two bare fences.
+      const sample = "To write one, wrap your code:\n\n```\n```bash\necho \"Hello, world!\"\n```\n```\n\nThat's the raw Markdown source.";
+      const text = "```reply\n" + sample + "\n```";
+      // Read with the block in place, the scanner ends it at the sample's opening fence and finds a call.
+      expect(parseToolCalls(text, sampleTools).toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+      expect(withoutReplyBlocks(text, sampleTools)).toBe("");
+      expect(answer(text)).toBe(sample);
+      // A call in the JSON form that the answer quotes is text too.
+      const quoted = 'The old format was {"tool": "bash", "arguments": {"command": "ls"}}.';
+      expect(parseToolCalls("```reply\n" + quoted + "\n```", sampleTools).toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+      expect(answer("```reply\n" + quoted + "\n```")).toBe(quoted);
+    });
+
+    it("keeps the words on a block's opening line (F194)", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect(answer("```reply HTTP 404 means Not Found.\nThe server found nothing at that URL.\n```"))
+        .toBe("HTTP 404 means Not Found.\nThe server found nothing at that URL.");
+      // With a call after the block there is no answer, and the parser gets the call alone.
+      const said = "```reply I'll list the files for you.\n```\n```bash\nls\n```";
+      expect(answer(said)).toBeNull();
+      expect(withoutReplyBlocks(said, sampleTools)).toBe("```bash\nls\n```");
+      expect(unwrapReplyBlocks(said, sampleTools)).toBe("I'll list the files for you.\n```bash\nls\n```");
     });
 
     it("is the JSON form's text, with the option on or off", () => {
@@ -1040,6 +1072,23 @@ describe("formatToolDefinitions", () => {
     expect(output).toContain("```read_file");
     expect(output).toContain("<tools>");
     expect(output).toContain("</tools>");
+  });
+});
+
+describe("truncateAtFabricatedToolResponse and an answer in a reply block (hyp §69 F194)", () => {
+  const bash: ToolDef = { type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } };
+
+  it("leaves a <tool_response> that the answer quotes after an example, and still cuts at one after a real call", async () => {
+    const { truncateAtFabricatedToolResponse } = await import("./tools.js");
+    // The sample between bare fences holds a tool block. Read with the block in place, the head before the tag had a call.
+    const answer = "```reply\nYou write:\n\n```\n```bash\nls\n```\n```\n\nand the result comes back as <tool_response tool=\"bash\">file.txt</tool_response>.\n```";
+    const real = "```reply\nI'll list the files.\n```\n\n```bash\nls\n```\n<tool_response tool=\"bash\">\na.txt\n</tool_response>";
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+    expect(truncateAtFabricatedToolResponse(answer, [bash])).toBe(answer);
+    expect(truncateAtFabricatedToolResponse(real, [bash])).toBe("```reply\nI'll list the files.\n```\n\n```bash\nls\n```");
+    // Without the option the block is a block like any other, as before.
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "");
+    expect(truncateAtFabricatedToolResponse(answer, [bash])).not.toBe(answer);
   });
 });
 

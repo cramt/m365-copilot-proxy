@@ -1494,17 +1494,67 @@ describe("unwrapToolTextBlocks (the synthetic reply tool's block, hyp §69 F191)
     expect(unwrap("```reply\nI'll list the files.\n```bash\nls -la\n```")).toBe("I'll list the files.\n```bash\nls -la\n```");
   });
 
-  it("with keep false, leaves out a block that closed and keeps the text of one that never closed", () => {
+  it("with keep false, leaves out a block that closed and keeps one that never closed as it was written", () => {
     const outside = (text: string) => unwrapToolTextBlocks(text, specs, "reply", false);
     expect(outside("```reply\nRun it like this:\n```bash\nls\n```\nThat is all.\n```")).toBe("");
     expect(outside("Before.\n```reply\nThe answer.\n```\nAfter.")).toBe("Before.\nAfter.");
     expect(outside("```reply\nPart one.\n```\n\n```reply\nPart two.\n```")).toBe("");
     expect(outside("Sure: ```reply\nYes.\n```")).toBe("Sure:");
     expect(outside("```reply\nI'll write the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello")).toBe("```bash\ncat > a.txt <<'EOF'\nhello");
-    // Never closed: its end is unknown, so its text stays.
-    expect(outside("```reply\nCreate it:\n```bash\npython3 -m venv .venv")).toBe("Create it:\n```bash\npython3 -m venv .venv");
+    // Never closed: its end is unknown, so it stays, opening line and all. The scanner reads a tool block in it as nested.
+    const open = "```reply\nCreate it:\n```bash\npython3 -m venv .venv";
+    expect(outside(open)).toBe(open);
     const none = "No block here.\n```python\nprint(1)\n```";
     expect(outside(none)).toBe(none);
+  });
+
+  it("with keep false, leaves the samples of a block that never closed out too (F194)", () => {
+    const outside = (text: string) => unwrapToolTextBlocks(text, specs, "reply", false);
+    // Two bare fences, so the block never closed: they hold a sample, and the scanner would end the block at the first of them.
+    expect(outside("```reply\nYou write:\n\n```\n```bash\necho hi\n```\n```\n\nThat is the source."))
+      .toBe("```reply\nYou write:\n\n\nThat is the source.");
+    // A tool block that stands in the block itself stays, nested for the scanner.
+    expect(outside("```reply\nSample:\n```\nfoo\n```\nThen:\n```bash\nls\n```")).toBe("```reply\nSample:\nThen:\n```bash\nls\n```");
+  });
+
+  it("takes the words after the name on the opening line as the block's first line (F194)", () => {
+    expect(unwrap("```reply HTTP 404 means Not Found.\nThe server found nothing at that URL.\n```"))
+      .toBe("HTTP 404 means Not Found.\nThe server found nothing at that URL.");
+    expect(unwrap("```reply Yes.\nSecond line.\n```")).toBe("Yes.\nSecond line.");
+    expect(unwrap("```reply HTTP 404 means Not Found.\nThe server found nothing at that URL."))
+      .toBe("HTTP 404 means Not Found.\nThe server found nothing at that URL.");
+    // For the parser, a block that never closed has those words on a line of their own: its opening line then reads as an opener.
+    expect(unwrapToolTextBlocks("```reply I'll list the files for you.\n```bash\nls -la\n```", specs, "reply", false))
+      .toBe("```reply\nI'll list the files for you.\n```bash\nls -la\n```");
+  });
+
+  it("counts a sample between bare fences that holds a tool block into the block (F194)", () => {
+    const outside = (text: string) => unwrapToolTextBlocks(text, specs, "reply", false);
+    // `claude-sonnet`, Dec 2 2026: the Markdown source of a code block. The sample's opening fence is followed by its first line directly.
+    const sample = "In Markdown you write it like this:\n\n```\n```bash\necho hi\n```\n```\n\nThat is the source.";
+    expect(unwrap("```reply\n" + sample + "\n```")).toBe(sample);
+    expect(outside("```reply\n" + sample + "\n```")).toBe("");
+    // `claude-opus-4.8`, the same day: bare fences of four backticks. One of them closes a block of three for the scanner.
+    const four = "The source:\n\n````\n```bash\necho hi\n```\n````\n\nDone.";
+    expect(unwrap("```reply\n" + four + "\n```")).toBe(four);
+    expect(outside("```reply\n" + four + "\n```")).toBe("");
+    // A ```markdown sample that holds a block opening with a bare fence, then a tool block after a blank line.
+    const readme = "A README:\n```markdown\n# T\n```\nout\n```\n\n```bash\nnpm test\n```\n```\nDone.";
+    expect(unwrap("```reply\n" + readme + "\n```")).toBe(readme);
+    expect(outside("```reply\n" + readme + "\n```")).toBe("");
+  });
+
+  it("ends a block that holds no block at its first bare fence when a blank line and a call follow (F194)", () => {
+    // A sentence, then a call, then text between bare fences: counted to its last bare fence, the block held the call.
+    const reply = "```reply\nI'll list the files.\n```\n\n```bash\nls\n```\nOutput:\n```\nfile1\n```";
+    expect(unwrap(reply)).toBe("I'll list the files.\n\n```bash\nls\n```\nOutput:\n```\nfile1\n```");
+    expect(unwrapToolTextBlocks(reply, specs, "reply", false)).toBe("\n```bash\nls\n```\nOutput:\n```\nfile1\n```");
+    // Not without the blank line: that is the form of a sample whose first line is a tool block's (H69c).
+    const tight = "```reply\nI'll list the files.\n```\n```bash\nls\n```\nOutput:\n```\nfile1\n```";
+    expect(unwrapToolTextBlocks(tight, specs, "reply", false)).toBe("");
+    // Not for a block of another language after the blank line: only a call ends the block early.
+    const python = "```reply\nIt prints:\n```\n\n```python\nprint(1)\n```\n```\nDone.\n```";
+    expect(unwrapToolTextBlocks(python, specs, "reply", false)).toBe("");
   });
 
   it("reads an opener as scanFences does", () => {

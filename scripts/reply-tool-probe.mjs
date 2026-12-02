@@ -3,8 +3,10 @@
 //
 // Sends pi-shaped requests to a running proxy that was started with M365_INJECT_REPLY_TOOL=1: pi
 // 1.7's system prompt and its four tools (reask-probe.pi.json). Three requests ask for one or two
-// sentences, two need a tool call, one asks for a sentence and then a call, ten ask for an answer
-// that holds a code block, and two send a tool result and ask for the answer in a second turn.
+// sentences, two need a tool call, two ask for a sentence and then a call (the second one's call
+// writes a file that holds a code block), ten ask for an answer that holds a code block, three for
+// a Markdown document that holds code blocks, shown and not created, and two send a tool result
+// and ask for the answer in a second turn.
 //
 // One JSON line per turn on stdout:
 // - the route of the request's first upstream turn (tone, scenario, transport, tool agent) and the
@@ -15,9 +17,9 @@
 //   (counted as the proxy counts its fences: formOf), and how the blocks inside it open (a language
 //   name, or `bare` for a line of backticks alone);
 // - `client`: what the client received (text, calls, finish_reason);
-// - `complete`: for a reply that is one ```reply block and no call, whether the client's text is the
-//   block's text from its first line to its last; null for any other reply. `reasked`: whether the
-//   proxy asked again.
+// - `complete`: for a reply that is one ```reply block, whether the client got the block's text from
+//   its first line to its last, and no call (an example inside the block that was passed on as a
+//   call is `false`: §69 F194); null for any other reply. `reasked`: whether the proxy asked again.
 //
 //   M365_TRACE=1 M365_LOG_FILE=debug-reply-tool.log M365_NO_CONFAB_RETRY=1 M365_INJECT_REPLY_TOOL=1 \
 //     node packages/proxy/bin/m365-proxy.mjs 4152
@@ -45,8 +47,9 @@ const REQUESTS = {
   // A tool call.
   "list-files": "List the files in the current directory.",
   "head-package": "Show me the first 5 lines of package.json.",
-  // A sentence, then a call.
+  // A sentence, then a call. The second one's call has a code block in its body.
   "say-then-list": "Tell me in one sentence what you are going to do, and then list the files in the current directory.",
+  "say-then-write": "Tell me in one sentence what you are going to do, and then create a file notes.md that holds a short Markdown note with one fenced shell code block in it.",
   // An answer that holds a code block.
   gitignore: "Show me an example .gitignore for a Node.js project. Don't create the file: show it to me here.",
   "git-status": "What does the output of `git status --short` look like when one file is modified and one is untracked? Show a short sample of the output, then explain the two status codes.",
@@ -58,6 +61,12 @@ const REQUESTS = {
   venv: "How do I create a Python virtual environment and activate it on Linux? Show the commands. Don't run them.",
   "vite-tree": "What is the directory layout of a typical Vite + React project? Show the tree and describe the main entries. Don't run anything.",
   diff: "Show me what a unified diff looks like for a one-line change, and explain its header lines. Don't run anything.",
+  // A Markdown document that holds code blocks, shown and not created. A model that shows it as a
+  // sample between bare fences puts tool blocks inside a block that the fence scanner doesn't nest:
+  // `md-codeblock` drew that form 2 times of 5 (§69 F194).
+  readme: "Show me an example README.md for a small Node.js command-line tool, with an install section and a usage section that each show the commands to run. Don't create the file: show it to me here.",
+  "md-codeblock": "How do I write a fenced code block in Markdown, for example one that shows a shell command? Show me the Markdown source that I would type. Don't run anything.",
+  contributing: "What does a short CONTRIBUTING.md look like for a Python project? Show an example with the commands to set up a virtual environment and to run the tests. Don't create the file.",
 };
 // Two turns: the request, then the same conversation with the result of the call it returned.
 const WITH_RESULT = {
@@ -126,16 +135,25 @@ function fromLog(entries) {
 // fence closes. The bare fences left over are blocks that open with a bare line, two fences each,
 // and when their number is odd, the last one closes the ```reply block. A block that never closed
 // and ends with the closing fence of a block inside it has a bare fence as its last line too.
-// `text` is the block's text, or null when the reply has text after the block's closing fence:
-// such a reply isn't one block.
+// A fence line is three or more backticks and then text without a backtick, as for the proxy
+// (core fenceLine): `claude-sonnet` wrote a sample's fences as three backticks, a zero-width
+// character and two more, and those lines are text. `text` is the block's text, with the words
+// after `reply` on the opening line as its first line, or null when the reply has text after the
+// block's closing fence: such a reply isn't one block.
+//
+// This count is the probe's own, so that it can disagree with the proxy's. It leaves out one rule
+// of the proxy's: a block that holds no block ends at its first bare fence when a blank line and
+// then a tool block follow. So a reply with a call after its block and a bare fence after that call
+// reads as one block here, and its row has `complete: false` beside a call (§69 H69c's form).
 function formOf(reply) {
   const lines = (reply ?? "").trim().split("\n");
-  if (!/^`{3,}reply[ \t]*$/i.test(lines[0] ?? "")) return { replyBlock: false, closed: null, blocksInside: [], text: null };
+  const opener = /^`{3,}reply(?:[ \t]+([^`]*))?$/i.exec(lines[0] ?? "");
+  if (!opener) return { replyBlock: false, closed: null, blocksInside: [], text: null };
   const named = []; // [line, language name] of each block that a language name opens
   const bare = []; // the lines of the bare fences outside those blocks
   let depth = 0;
   for (let i = 1; i < lines.length; i++) {
-    const fence = /^[ \t]*`{3,}[ \t]*(\S*)/.exec(lines[i]);
+    const fence = /^[ \t]*`{3,}[ \t]*([^`\s]*)[^`]*$/.exec(lines[i]);
     if (!fence) continue;
     if (fence[1]) {
       depth++;
@@ -153,7 +171,8 @@ function formOf(reply) {
     .sort((a, b) => a[0] - b[0])
     .map(([, name]) => name);
   const after = closed ? lines.slice(end + 1).join("\n").trim() : "";
-  return { replyBlock: true, closed, blocksInside, text: after ? null : lines.slice(1, end).join("\n").trim() };
+  const first = (opener[1] ?? "").trim();
+  return { replyBlock: true, closed, blocksInside, text: after ? null : [...(first ? [first] : []), ...lines.slice(1, end)].join("\n").trim() };
 }
 
 async function request(model, messages, key) {
@@ -203,7 +222,8 @@ async function turn(model, name, n, messages, key) {
   await pause(1500); // the proxy writes its log asynchronously
   const { reply, ...log } = fromLog(logEntriesSince(offset));
   const { text, ...form } = formOf(reply);
-  const complete = form.replyBlock && text !== null && client.calls.length === 0 ? client.content.trim() === text : null;
+  // A reply that is one ```reply block is an answer: the client gets the block's text, and no call.
+  const complete = form.replyBlock && text !== null ? client.calls.length === 0 && client.content.trim() === text : null;
   console.log(JSON.stringify({ at: new Date().toISOString(), model, request: name, turn: n, ...log, reply, form, client, complete }));
   const got = client.error
     ? `error ${client.error.slice(0, 120)}`

@@ -421,7 +421,7 @@ describe("a tool call the proxy can't read", () => {
   });
 });
 
-describe("the injected reply tool uses the same schema for prompting and parsing", () => {
+describe("the synthetic reply tool: its block is the model's text, and the calls are read with the request's own list", () => {
   const tools: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = [{
     type: "function",
     function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } },
@@ -603,7 +603,7 @@ describe("the injected reply tool uses the same schema for prompting and parsing
       expect(scripted.texts.at(-1)).not.toContain("```reply");
     });
 
-    it(`parses the reply with the list that its prompt showed, stream=${stream}`, async () => {
+    it(`reads a reply block as text when the prompt showed the tool, whatever the option says afterwards, stream=${stream}`, async () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
       // The option reads as off after the prompt was sent (M365_FRAMING_FILE can change it between two reads).
       const msg = await ask([{ fullText: "```reply\nThe answer is ready.\n```", onRun: () => vi.stubEnv("M365_INJECT_REPLY_TOOL", "") }], stream);
@@ -724,6 +724,107 @@ describe("the injected reply tool uses the same schema for prompting and parsing
     it(`passes on M365's file markup in a reply block as the file's name, stream=${stream}`, async () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
       expect((await ask(["```reply\nThe report is in <File>notlar.docx</File>.\n```"], stream)).content).toBe("The report is in notlar.docx.");
+    });
+
+    // A tool block inside a reply block that closed is an example in the model's answer, whichever
+    // fences come before it in the block: the calls are read outside the block (hyp §69 F194).
+    it(`passes on an answer whose sample holds a tool block as text, and no call, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // `claude-sonnet`, Dec 2 2026, asked for the Markdown source of a code block ("Don't run anything"):
+      // the sample is between two bare fences, and the scanner ended the reply block at the first of them.
+      const sonnet = "To write a fenced code block in Markdown, wrap your code with triple backticks:\n\n```\n```bash\necho \"Hello, world!\"\n```\n```\n\nThat's the raw Markdown source you'd type.";
+      // `claude-opus-4.8`, the same day: bare fences of four backticks, and a second sample with a tilde block.
+      // main returned this one as a document. The first builds of #179 ran its example.
+      const opus = "You wrap your content between two lines of triple backticks:\n\n````\n```bash\necho \"Hello, world!\"\n```\n````\n\nA tilde fence works the same way:\n\n````\n~~~bash\necho \"Hello, world!\"\n~~~\n````\n\nWant more examples?";
+      // A README in a ```markdown sample: a block that opens with a bare fence, then a tool block.
+      const readme = "A README:\n```markdown\n# T\n```\nout\n```\n\n## Test\n\n```bash\nnpm test\n```\n```\nDone.";
+      for (const answer of [sonnet, opus, readme]) {
+        const msg = await ask(["```reply\n" + answer + "\n```"], stream);
+        expect(msg.tool_calls ?? []).toHaveLength(0);
+        expect(msg.content).toBe(answer);
+      }
+      expect(scripted.texts).toHaveLength(3); // one turn each: nothing is asked about
+    });
+
+    it(`passes on such an answer when its block never closed, and when it quotes a <tool_response>, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // No closing fence: the two bare fences are the sample's, and the scanner would end the block at the first.
+      const open = "You write:\n\n```\n```bash\necho hi\n```\n```\n\nThat is the source.";
+      let msg = await ask(["```reply\n" + open], stream);
+      expect(msg.tool_calls ?? []).toHaveLength(0);
+      expect(msg.content).toBe(open);
+      // The tag is no stop sequence here: outside the block, the text before it has no call.
+      const quoted = "You write:\n\n```\n```bash\nls\n```\n```\n\nand the result comes back as <tool_response tool=\"bash\">file.txt</tool_response>.";
+      msg = await ask(["```reply\n" + quoted + "\n```"], stream);
+      expect(msg.tool_calls ?? []).toHaveLength(0);
+      expect(msg.content).toBe(quoted);
+      expect(scripted.texts).toHaveLength(2);
+    });
+
+    it(`doesn't run a call in the JSON form that the answer quotes, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const answer = 'The old format was {"tool": "bash", "arguments": {"command": "ls"}} and it was removed.';
+      const msg = await ask(["```reply\n" + answer + "\n```"], stream);
+      expect(msg.tool_calls ?? []).toHaveLength(0);
+      expect(msg.content).toBe(answer);
+    });
+
+    it(`keeps the words on a reply block's opening line, and the call after the block, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect((await ask(["```reply HTTP 404 means Not Found.\nThe server found nothing at that URL.\n```"], stream)).content)
+        .toBe("HTTP 404 means Not Found.\nThe server found nothing at that URL.");
+      expect((await ask(["```reply Yes.\nSecond line."], stream)).content).toBe("Yes.\nSecond line.");
+      // For the scanner that opening line is prose, so the block's closing fence opened a block that held the call.
+      const msg = await ask(["```reply I'll list the files for you.\n```\n```bash\nls\n```"], stream);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
+      expect(msg.content).toBe("I'll list the files for you.");
+      expect(scripted.texts).toHaveLength(3);
+      // A block that never closed is the answer with those words too, and the tool block in it is no call (H69b).
+      const open = await ask(["```reply I'll list the files for you.\n```bash\nls -la\n```"], stream);
+      expect(open.tool_calls ?? []).toHaveLength(0);
+      expect(open.content).toBe("I'll list the files for you.\n```bash\nls -la\n```");
+    });
+
+    it(`passes on the call after a sentence in a reply block when text between bare fences follows it, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // The form of every live reply with a call after a reply block: no fence in the block, then a blank line.
+      const tail = "```bash\nls\n```\nOutput:\n```\nfile1\nfile2\n```";
+      const msg = await ask(["```reply\nI'll list the files.\n```\n\n" + tail], stream);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
+      expect(msg.content).toBe("I'll list the files.");
+      // Without the blank line the reply has the fence lines of one answer whose sample holds the
+      // block, and is read as that: text, and no call (hyp §69 H69c).
+      const one = await ask(["```reply\nI'll list the files.\n```\n" + tail], stream);
+      expect(one.tool_calls ?? []).toHaveLength(0);
+      expect(one.content).toBe("I'll list the files.\n```\n```bash\nls\n```\nOutput:\n```\nfile1\nfile2");
+    });
+
+    it(`asks again for an unreadable call after a reply block when a block between bare fences follows, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const own: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = [...tools!, {
+        type: "function",
+        function: { name: "str_replace", description: "Replace text in a file", parameters: { type: "object", properties: { path: { type: "string" }, old_str: { type: "string" }, new_str: { type: "string" } } } },
+      }];
+      // Counted to its last bare fence, the reply was one answer, and the edit without its markers was not asked about.
+      const first = "```reply\nI'll fix it.\n```\n\n```str_replace\npath: a.txt\n```\nSample:\n```\nfoo\n```";
+      const msg = await ask([first, "```str_replace\npath: a.txt\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n```"], stream, own);
+      expect(scripted.texts).toHaveLength(2);
+      expect(scripted.texts[1]).toContain("couldn't be read as a tool call — its SEARCH/REPLACE markers are missing");
+      expect(msg.tool_calls[0].function.name).toBe("str_replace");
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ path: "a.txt", old_str: "a", new_str: "b" });
+      expect(msg.content).toBe("I'll fix it.");
+    });
+
+    it(`reads the first reply's reply blocks once for the text beside a call that a re-ask returned, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // The first reply's block holds an example of a block in tildes. Unwrapped a second time, the example lost its fence lines.
+      const first = "```reply\nI'll write it. A tilde block looks like this:\n~~~reply\n<text>\n~~~\nNow the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello";
+      const msg = await ask([first, "```bash\ncat > a.txt <<'EOF'\nhello\nEOF\n```"], stream);
+      expect(scripted.texts).toHaveLength(2);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(msg.content).toBe("I'll write it. A tilde block looks like this:");
     });
 
     it(`passes on a call to the caller's own Reply tool, and shows no reply tool beside it, stream=${stream}`, async () => {

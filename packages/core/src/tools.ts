@@ -222,9 +222,9 @@ function maybeInjectReplyTool(tools: ToolDef[]): ToolDef[] {
  * `reply` tool added when that option is on. The handler builds it once per
  * request, for the prompt and to know that the model was shown the tool: only
  * then is a ```reply block the model's text (unwrapReplyBlocks). Calls are
- * still read with the request's own list (replyToolAnswer says why). A request
- * with no tools, or an empty list, gets none added: the handler doesn't parse
- * that request's reply.
+ * still read with the request's own list, in the reply without its ```reply
+ * blocks that closed (replyToolAnswer says why). A request with no tools, or an
+ * empty list, gets none added: the handler doesn't parse that request's reply.
  */
 export function effectiveToolDefinitions(tools?: ToolDef[]): ToolDef[] | undefined {
   return tools && tools.length > 0 ? maybeInjectReplyTool(tools) : tools;
@@ -245,9 +245,9 @@ export function isSyntheticReply(call: ParsedToolCall, tools?: ToolDef[]): boole
 }
 
 /** `text` with its ```reply blocks read as the model's text (fenced.ts,
- *  unwrapToolTextBlocks), when the synthetic tool is in `shown`, the list that
- *  the prompt showed; otherwise `text` as it is. `tools` is the request's own
- *  list. */
+ *  unwrapToolTextBlocks): replaced by that text (`keep`), or left out. Only
+ *  when the synthetic tool is in `shown`, the list that the prompt showed;
+ *  otherwise `text` as it is. `tools` is the request's own list. */
 function readReplyBlocks(text: string, tools: ToolDef[] | undefined, shown: ToolDef[] | undefined, keep: boolean): string {
   if (!replyIsSynthetic(tools) || !shown?.some((t) => t.function.name === REPLY_TOOL)) return text;
   return unwrapToolTextBlocks(text, buildSpecMap(shown), REPLY_TOOL, keep);
@@ -265,10 +265,15 @@ export function unwrapReplyBlocks(
 }
 
 /** `text` without its ```reply blocks that closed, and the text they hold, under
- *  the same condition: the part of a reply where a tool block can be a call. A
- *  tool block inside a ```reply block that closed is an example in the model's
- *  answer, so one there that can't be read is not a call to ask for again. The
- *  text of a block that never closed stays: where that block ends is unknown. */
+ *  the same condition: the part of a reply in which a tool block can be a call.
+ *  The parser reads the calls in this text. A tool block inside a ```reply
+ *  block that closed is an example in the model's answer: it is not a call, and
+ *  one that can't be read is not a call to ask for again. Read with the block
+ *  in place, the fence scanner ended it at the bare fence that opens a sample
+ *  inside it, and the tool block in that sample was run (hypotheses §69 F194).
+ *  A block that never closed stays as it was written: where it ends is unknown,
+ *  and the scanner reads a tool block inside it as nested (H69b). Only the
+ *  blocks between bare fences that it holds are left out: its samples. */
 export function withoutReplyBlocks(
   text: string,
   tools?: ToolDef[],
@@ -293,7 +298,8 @@ function replyCallText(call: ParsedToolCall): string | null {
  * written with the proxy's own `reply`, or null: a reply with a real call, a
  * reply without the tool, or a request that has its own `reply` tool.
  *
- * `parsed` is the reply parsed with the request's own list, as without the
+ * `parsed` is the reply without its ```reply blocks that closed
+ * (withoutReplyBlocks), parsed with the request's own list, as without the
  * option. A ```reply block is not a call there, and the parser reads the calls
  * beside it as it reads them beside any text. Parsed with the list that the
  * prompt showed, the block counted as a call, and what the parser does only
@@ -603,19 +609,24 @@ const ANY_FENCE = /```[A-Za-z0-9_.-]+[ \t]*\r?\n[\s\S]*?```/;
  * Everything from the invented tag onward is fabricated, so cut there and keep
  * the head — but only when the head holds a real call to one of `tools` (any
  * fence, if no tools are given): a tag after prose or a ```python illustration
- * is not a model predicting ITS OWN call's result.
+ * is not a model predicting ITS OWN call's result. Nor is a tag inside a
+ * ```reply block of the synthetic tool, after an example in that block: the
+ * head is read as the handler reads a reply, without its ```reply blocks
+ * (withoutReplyBlocks; `shown` is the tool list that the prompt showed).
  */
-export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[]): string {
-  const i = fabricatedToolResponseAt(text, tools);
+export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[], shown?: ToolDef[]): string {
+  const i = fabricatedToolResponseAt(text, tools, shown);
   return i < 0 ? text : text.slice(0, i).trimEnd();
 }
 
 /** Where the stop sequence starts in `text` (see truncateAtFabricatedToolResponse), or -1. */
-export function fabricatedToolResponseAt(text: string, tools?: ToolDef[]): number {
+export function fabricatedToolResponseAt(text: string, tools?: ToolDef[], shown?: ToolDef[]): number {
   const i = text.search(SELF_WRITTEN_RESULT);
   if (i < 0) return -1;
   const head = text.slice(0, i);
-  const acted = tools && tools.length > 0 ? parseToolCalls(head, tools).hasToolCalls : ANY_FENCE.test(head);
+  const acted = tools && tools.length > 0
+    ? parseToolCalls(withoutReplyBlocks(head, tools, shown), tools).hasToolCalls
+    : ANY_FENCE.test(head);
   return acted ? i : -1;
 }
 
