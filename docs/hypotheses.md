@@ -8542,9 +8542,9 @@ block, which pi printed whole (229 characters), and `python3 check.py` printed O
 **Not covered.** None of the first seven rows' forms is among the live replies: each is a form that a model
 wrote without the option, and that the parser reads for that reason. The answer's JSON form
 (`{"tool":"reply","arguments":{"text":…}}`) still gives the text of its calls and leaves out text beside
-them, and beside a fenced call the JSON object goes out as `content`, as on main: none of the live replies
-used it. A call in the JSON form inside a ```` ```reply ```` block is read as a call, as one anywhere in a
-reply's text is on main. A block that never closed, then a tool block, is H69b.
+them, and beside a fenced call the JSON object goes out as `content`, as on main (#180): none of the live
+replies used it. A call in the JSON form inside a ```` ```reply ```` block is read as a call, as one
+anywhere in a reply's text is on main. A block that never closed, then a tool block, is H69b.
 
 ### H69a — with the fenced format, is the `reply` tool still wanted? (#177) 🔴
 
