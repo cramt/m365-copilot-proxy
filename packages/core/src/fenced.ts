@@ -1976,3 +1976,171 @@ export function unreadableToolFence(
   if (oneLine && resolveSpec(specs, oneLine[1])) found ??= { name: oneLine[1], reason: "it was written on one line" };
   return found;
 }
+
+/** `text` with each block of the tool `name` replaced by the text it holds: for
+ *  a tool whose block is the model's own text, the synthetic `reply` tool
+ *  (tools.ts). The text around a block is kept. Words that follow the name on a
+ *  block's opening line are the block's first line: left out, the client lost
+ *  them, and the scanner, for which that line is prose, lost the call after the
+ *  block (§69 F194).
+ *
+ *  scanFences isn't used for this: it ends a block at the first bare fence line
+ *  inside it. A model writes its answer's code blocks inside the ```reply block
+ *  and opens some of them with a bare line: read that way, 8 of the 13 answers
+ *  with a code block from `claude-sonnet` and `claude-opus-4.8` reached the
+ *  client truncated at that line, and 1 of the 17 answers never closed its
+ *  ```reply block (docs/hypotheses.md §69 F191). So the end of a block is
+ *  counted here, over the lines up to the next ```name opener at its own level,
+ *  or else to the end of the text. Inside the block, an opener with an info
+ *  string opens a block that the next bare fence closes, nested as in
+ *  scanFences. Of the bare fences left over, the last one closes the ```name
+ *  block when their number is odd: the ones before it are pairs, blocks that
+ *  open with a bare line. When their number is even they are all such pairs,
+ *  the ```name block never closed, and it holds the rest of those lines.
+ *
+ *  One rule keeps a call that follows the block out of it. A block that holds
+ *  no block of its own ends at its first bare fence when a blank line and then
+ *  a block of another tool follow that fence: a sentence, then a call. Without
+ *  the rule, a bare fence later in the reply (in the call's body, or after the
+ *  call) moves the counted end past the call. Every live reply with a call
+ *  after a ```reply block has that form, and none of the answers whose sample
+ *  holds a tool block has it: there the tool block's opening line follows the
+ *  sample's opening fence directly (F194). A call after a block that the rule
+ *  doesn't fit is read as part of the block when a bare fence follows it
+ *  (H69c).
+ *
+ *  What scanFences reads as a top-level opener is read so here too: one after
+ *  prose on its line ("Sure: ```reply"), and not a fence line whose text reads
+ *  as prose, unless its first word is a tool's name. Another top-level block is
+ *  copied as it is, with any ```name line in it. A ```name block that never
+ *  closed loses a closer glued to its last line ("…the answer.```").
+ *
+ *  One form reads two ways: a ```name block, then text that holds a block
+ *  between bare fences has the same fence lines as a ```name block that holds
+ *  such a block. It is read the second way, as every live answer of that form
+ *  was meant, except where the rule above applies. Read either way, no text is
+ *  left out of the result.
+ *
+ *  With `keep` false the result is the text in which a tool block can be a
+ *  call, for the parser. A block that closed is left out of it, with its text:
+ *  that text is the model's answer, and a tool block inside it is an example.
+ *  Read with the block in place, the scanner ended the block at a sample's bare
+ *  fence and ran the tool block in that sample (2 of 14 live answers, F194). A
+ *  block that never closed stays as it was written, because its end is unknown:
+ *  the scanner reads a tool block inside it as nested, and as a call only when
+ *  native markup ends it (§69 H69b). It stays without the blocks between bare
+ *  fences that it holds, though: those are its samples, and the scanner would
+ *  end the block at the first of them too.
+ *
+ *  The scan for a block's end runs to the end of the text when a longer opener
+ *  inside the block never closes, so a reply that repeats such a block takes
+ *  time quadratic in its length: 2,000 repeats of a six-line unit (74,000
+ *  characters) took 64 ms, and 20,000 took 5.6 s. The longest replies on record
+ *  are 45,000 to 69,000 characters (§34), so the scans have no limit here, as
+ *  MAX_RESCANS gives scanFences one. */
+export function unwrapToolTextBlocks(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+  name: string,
+  keep = true,
+): string {
+  const lines = text.split("\n");
+  const noCr = (line: string): string => (line.endsWith("\r") ? line.slice(0, -1) : line);
+  const fences = lines.map((line) => fenceLine(noCr(line)));
+  const isTool = (info: string): boolean => resolveSpec(specs, info) !== undefined;
+  const isNamed = (info: string): boolean => resolveSpec(specs, info)?.name === name;
+  // Whether a blank line, and then a block of another tool, follow line `j`.
+  const callFollows = (j: number): boolean => {
+    let k = j + 1;
+    while (k < lines.length && lines[k].trim() === "") k++;
+    const f = k > j + 1 ? fences[k] : null;
+    return !!f && !f.bare && isTool(f.info) && !isNamed(f.info);
+  };
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = noCr(lines[i]);
+    let open = fences[i];
+    if (open && !open.bare && !isTool(open.info) && looksLikeProse(line.slice(open.indent + open.len))) open = null;
+    let lead = "";
+    if (!open) {
+      const mid = fences[i] ? null : FENCE_OPEN_MIDLINE.exec(line);
+      if (!mid) {
+        out.push(lines[i++]);
+        continue;
+      }
+      open = { indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false };
+      lead = line.slice(0, mid.index).trimEnd();
+    }
+    const named = !open.bare && isNamed(open.info);
+    // The blocks open inside this one (their fence lengths), the bare fences
+    // outside them, and where the next ```name opener at this block's level is.
+    const inner: number[] = [];
+    const closers: number[] = [];
+    let next = lines.length;
+    let plain = true; // no block has opened inside this one
+    for (let j = i + 1; j < lines.length; j++) {
+      const f = fences[j];
+      if (!f || f.char !== open.char || f.len < (inner.length ? inner[inner.length - 1] : open.len)) continue;
+      if (!f.bare) {
+        if (named && inner.length === 0 && isNamed(f.info)) {
+          next = j;
+          break;
+        }
+        inner.push(f.len);
+        plain = false;
+      } else if (inner.length) {
+        inner.pop();
+      } else {
+        closers.push(j);
+        // Another block ends at its first closer. So does a ```name block that
+        // holds no block, when a blank line and then a call follow that closer.
+        if (!named || (plain && closers.length === 1 && callFollows(j))) break;
+      }
+    }
+    if (!named) {
+      const end = closers.length ? closers[0] : lines.length - 1;
+      out.push(...lines.slice(i, end + 1));
+      i = end + 1;
+      continue;
+    }
+    const closed = closers.length % 2 === 1;
+    const end = closed ? closers[closers.length - 1] : next;
+    // The opening line up to the name, and the words after it: the block's first line.
+    const head = fences[i] ? line.slice(0, line.indexOf(open.info, open.indent + open.len) + open.info.length) : line;
+    const first = line.slice(head.length).trim();
+    if (!keep) {
+      // For the parser: nothing of a block that closed. A block that never
+      // closed as it was written, with its first words on a line of their own,
+      // so that its opening line reads as an opener, and without its samples:
+      // its bare fences come in pairs, and each pair holds one.
+      if (closed) {
+        if (lead) out.push(lead);
+      } else {
+        out.push(...(first ? [head, " ".repeat(open.indent) + first] : [lines[i]]));
+        let from = i + 1;
+        for (let k = 0; k + 1 < closers.length; k += 2) {
+          out.push(...lines.slice(from, closers[k]));
+          from = closers[k + 1] + 1;
+        }
+        out.push(...lines.slice(from, end));
+      }
+      i = closed ? end + 1 : end;
+      continue;
+    }
+    const body = lines.slice(i + 1, end);
+    if (!closed && open.char === "`") {
+      // "…the answer.```": the closer glued to the block's last line.
+      let last = body.length - 1;
+      while (last >= 0 && body[last].trim() === "") last--;
+      const glued = last >= 0 ? FENCE_CLOSE_GLUED.exec(noCr(body[last])) : null;
+      if (glued && glued[1].length >= open.len) body[last] = noCr(body[last]).trimEnd().slice(0, -glued[1].length);
+    }
+    const dent = open.indent ? new RegExp(`^[ \\t]{0,${open.indent}}`) : null;
+    if (lead) out.push(lead);
+    if (first) out.push(first);
+    out.push(...(dent ? body.map((l) => l.replace(dent, "")) : body));
+    i = closed ? end + 1 : end;
+  }
+  return out.join("\n");
+}

@@ -268,6 +268,44 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Last run:** 2026-11-30; echo mode on `claude-auto` and `gpt-5.5-think-deeper` again on 2026-12-01
   (hypotheses §68).
 
+### E-REPLY — how do the models write an answer with the synthetic `reply` tool, and does the client get all of it? (§69 F191, F194)
+- **Hypothesis:** with `M365_INJECT_REPLY_TOOL=1`, a model that uses the tool writes its prose answer in a
+  ```` ```reply ```` block, with the answer's code blocks inside it, and the client receives the block's
+  text from its first line to its last, whichever fences the block holds, and no call for a block inside it.
+- **Run** (inside `nix develop`): start the proxy with `M365_TRACE=1 M365_LOG_FILE=debug-reply-tool.log
+  M365_NO_CONFAB_RETRY=1 M365_INJECT_REPLY_TOOL=1 M365_AVOID_THROTTLING=1`, then:
+  ```sh
+  node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet,claude-opus-4.8 > rows.ndjson
+  REPLY_REQUESTS=git-status,venv node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log gpt-5.5-think-deeper
+  REPLY_REQUESTS=say-then-list,say-then-list,say-then-list,say-then-list node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet
+  REPLY_REQUESTS=md-codeblock,md-codeblock,md-codeblock,readme,contributing,say-then-write node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet,claude-opus-4.8
+  ```
+  The requests are pi's (its system prompt and four tools): three for one or two sentences, two for a
+  call, two for a sentence and then a call (`say-then-list`, and `say-then-write`, whose call writes a file
+  that holds a code block), ten for an answer that holds a code block, three for a Markdown document that
+  holds code blocks, shown and not created (`readme`, `md-codeblock`, `contributing`), and two that send a
+  tool result and ask for the answer in a second turn. A request named more than once is sent that many
+  times, each time in a new conversation: the third command is H69b's probe (does the model close its
+  block before the call?), and the fourth is F194's (is an example inside the block passed on as a call?)
+  and H69c's. `M365_TRACE=1` keeps each reply whole in the debug log, which otherwise holds its first
+  1,000 characters.
+- **Read:** per row, `form` (whether the reply opens with a ```` ```reply ```` block, whether the block has
+  its closing fence, counted as the proxy counts the fences, and how each block inside it opens: a language
+  name, or `bare`), `complete` (for a reply that is one ```` ```reply ```` block: the client's text is the
+  block's text, and the client got no call; null for a reply with anything after its block) and `reasked`.
+  `complete=false` is an answer that the client didn't get: text that didn't reach it, or an example from
+  the answer that reached it as a call (F194: 2 of 14 answers at `3d03407`). `reasked=true` on a reply that
+  opens with a ```` ```reply ```` block is a re-ask about an example in the answer. A model whose prose
+  answers have `form.replyBlock=false` doesn't use the tool. For H69b, a `say-then-list` or `say-then-write`
+  row with `form.closed=false`, a tool's name in `form.blocksInside` and no call for the client is a call
+  that the model wrote inside a block it didn't close. For H69c, look at the `say-then-list` and
+  `say-then-write` rows whose `reply` has a bare fence after its call: with `complete=false` the client got
+  the call (the probe's own count has no rule for a call after the block), and with no call for the client
+  the proxy read the reply as one answer.
+- **Cost:** 1 turn per request, 2 for `head-then-kind` and `list-then-config`: 24 turns per model for all
+  22 requests. Each request opens a new conversation.
+- **Last run:** 2026-12-02 (hypotheses §69).
+
 ---
 
 ## E. Claude Sonnet 5 (paid scenario — §21)
