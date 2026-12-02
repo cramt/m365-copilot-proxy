@@ -421,6 +421,51 @@ describe("a tool call the proxy can't read", () => {
   });
 });
 
+describe("the injected reply tool uses the same schema for prompting and parsing", () => {
+  const tools = [{
+    type: "function",
+    function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } },
+  }];
+
+  afterEach(() => { delete process.env.M365_INJECT_REPLY_TOOL; scripted.queue = []; });
+
+  it("converts an advertised fenced reply into ordinary assistant text", async () => {
+    process.env.M365_INJECT_REPLY_TOOL = "1";
+    scripted.queue = [{ fullText: "```reply\nThe answer is ready.\n```" }];
+    const body = ChatCompletionRequest.parse({
+      model: "gpt-5.6-think-deeper",
+      stream: false,
+      tools,
+      messages: [{ role: "user", content: "give me the answer" }],
+    });
+
+    const response = await handleChatCompletion(body, new SessionPool());
+    expect(response.status).toBe(200);
+    const message = (await response.json()).choices[0].message;
+    expect(message.content).toBe("The answer is ready.");
+    expect(message.tool_calls).toBeUndefined();
+    expect(scripted.texts.at(-1)).toContain("```reply");
+  });
+
+  it("keeps reply narration when a reply block is followed by a real tool call", async () => {
+    process.env.M365_INJECT_REPLY_TOOL = "1";
+    scripted.queue = [{ fullText: "```reply\nI will inspect the files first.\n```\n```bash\nls -la\n```" }];
+    const body = ChatCompletionRequest.parse({
+      model: "gpt-5.6-think-deeper",
+      stream: false,
+      tools,
+      messages: [{ role: "user", content: "list files" }],
+    });
+
+    const response = await handleChatCompletion(body, new SessionPool());
+    expect(response.status).toBe(200);
+    const message = (await response.json()).choices[0].message;
+    expect(message.content).toBe("I will inspect the files first.");
+    expect(message.tool_calls).toHaveLength(1);
+    expect(message.tool_calls[0].function.name).toBe("bash");
+  });
+});
+
 describe("the only-the-first-call-ran note", () => {
   const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
   const NOTE = "(Note: only the first tool call in your previous reply was actually run.";

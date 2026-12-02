@@ -185,6 +185,7 @@ export {
   unreadableToolCall,
   isProseDocument,
   formatToolResponse,
+  effectiveToolDefinitions,
   type Message,
   type ToolDef,
   type ToolFunction,

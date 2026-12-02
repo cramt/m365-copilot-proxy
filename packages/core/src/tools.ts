@@ -207,6 +207,16 @@ function maybeInjectReplyTool(tools: ToolDef[]): ToolDef[] {
 }
 
 /**
+ * Return the exact tool specifications used in the prompt. The proxy parser
+ * must use this same view when an opt-in synthetic reply tool is enabled;
+ * otherwise a fenced `reply` block is advertised to the model but discarded
+ * as prose on the way back to the client.
+ */
+export function effectiveToolDefinitions(tools?: ToolDef[]): ToolDef[] | undefined {
+  return tools ? maybeInjectReplyTool(tools) : tools;
+}
+
+/**
  * Render a request as one prompt. `history` is the whole conversation when
  * `messages` is a slice of it (a history sent in parts): a tool result is named
  * for the call that produced it, which can sit outside the slice.
@@ -225,7 +235,7 @@ export function formatMessages(
     parts.push(`<conversation_id>${conversationId}</conversation_id>`);
   }
 
-  const effectiveTools = tools ? maybeInjectReplyTool(tools) : tools;
+  const effectiveTools = effectiveToolDefinitions(tools);
   const specMap = effectiveTools ? buildSpecMap(effectiveTools) : null;
   // The wrapper tags follow the framing variant: most keep the historical
   // `<system>` tags, but Claude Sonnet reads a `<system>` block inside a user

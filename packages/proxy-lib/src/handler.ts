@@ -36,6 +36,7 @@ import {
   secondsUntilReset,
   type PriorityAccessExhaustion,
   formatMessages,
+  effectiveToolDefinitions,
   attachmentUrls,
   parseToolCalls,
   looksLikeConfabulation,
@@ -596,8 +597,9 @@ const MAX_PARTS_SENDS = 2;
  *  is document content ("if you can't access the API…") that must not trip a
  *  forcing retry. */
 function parseReply(text: string, tools: Parameters<typeof parseToolCalls>[1]): { parsed: ParseResult; judged: string | null } {
-  const parsed = parseToolCalls(text, tools);
-  if (isProseDocument(parsed, text, tools, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
+  const effectiveTools = effectiveToolDefinitions(tools);
+  const parsed = parseToolCalls(text, effectiveTools);
+  if (isProseDocument(parsed, text, effectiveTools, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
     log.info(`Response is a prose document (${parsed.toolCalls.length} embedded fences), returning as text instead of executing`);
     const opening = text.split("```")[0].trim().split(/\n\s*\n/)[0];
     return { parsed: { hasToolCalls: false, toolCalls: [], textContent: text }, judged: opening };
@@ -1541,6 +1543,7 @@ export async function handleChatCompletion(
   // caller). Tool mode ignores it: the raw text is parsed for tool-call fences and
   // can't be shown verbatim, so it stays fully buffered.
   async function produce(onDelta?: (delta: string) => void): Promise<Produced> {
+  const effectiveTools = effectiveToolDefinitions(body.tools);
   if (run) {
     // M365 never saw the write; the next delta starts at the run's result.
     conv.sentMessageCount = body.messages.length;
@@ -1720,8 +1723,18 @@ export async function handleChatCompletion(
     }
 
     // Handle "reply" tool calls — convert to plain text
+    const replyCall = parsed.toolCalls.find(tc => tc.function.name === "reply");
+    const replyText = (call: typeof replyCall): string | null => {
+      if (!call) return null;
+      try {
+        const args = JSON.parse(call.function.arguments);
+        const value = args.text || args.message || args.content;
+        return typeof value === "string" ? value : null;
+      } catch {
+        return null;
+      }
+    };
     if (parsed.hasToolCalls) {
-      const replyCall = parsed.toolCalls.find(tc => tc.function.name === "reply");
       const realToolCalls = parsed.toolCalls.filter(tc => tc.function.name !== "reply");
 
       if (replyCall && realToolCalls.length === 0) {
@@ -1781,7 +1794,9 @@ export async function handleChatCompletion(
       if (fixed.some((c, i) => c !== parsed.toolCalls[i])) log.info("A millisecond argument under 1000 read as seconds (e.g. Bash timeout: 30)");
       // What the model said it's doing goes beside the call, as Codex shows its own
       // models' commentary; the text after the call stays stripped (above).
-      const narration = process.env.M365_NO_NARRATION ? null : toolTurnNarration(fullText, body.tools, saidIn);
+      const narration = process.env.M365_NO_NARRATION
+        ? null
+        : replyText(replyCall) ?? toolTurnNarration(fullText, effectiveTools, saidIn);
       return { kind: "tools", toolCalls: fixed, narration };
     }
     return { kind: "text", text: plainFileNames(fullText) };
