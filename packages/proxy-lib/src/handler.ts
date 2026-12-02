@@ -40,6 +40,7 @@ import {
   isSyntheticReply,
   replyToolAnswer,
   unwrapReplyBlocks,
+  withoutReplyBlocks,
   attachmentUrls,
   parseToolCalls,
   looksLikeConfabulation,
@@ -191,9 +192,10 @@ type ParsedMessage = ChatBody["messages"][number];
 
 /** A request's own tool list, and the list that its prompt shows the model: the
  *  same tools, plus the synthetic `reply` tool when that option is on (core
- *  effectiveToolDefinitions). The second is built once per request and both the
- *  prompt and the parser get it, so the reply is parsed with the list that the
- *  prompt showed. Everything that concerns the client's tools reads the first. */
+ *  effectiveToolDefinitions). The second is built once per request, for the
+ *  prompt and for reading the reply: a ```reply block is the model's text only
+ *  when the prompt showed the tool. Calls are read with the first, and so is
+ *  everything else that concerns the client's tools. */
 interface RequestTools {
   own: Parameters<typeof parseToolCalls>[1];
   shown: Parameters<typeof parseToolCalls>[1];
@@ -611,26 +613,51 @@ const MAX_PARTS_SENDS = 2;
  *  forcing retry.
  *
  *  `text` is the reply as the handler reads it after this call. It is the reply
- *  itself, except for an answer written with the synthetic `reply` tool
- *  (M365_INJECT_REPLY_TOOL): a reply that calls nothing else is the model's
- *  answer in text, so it comes back as that text and without a call. Every
- *  check on a reply without a call then reads it: the re-ask for an unreadable
- *  call, #172's rule for the answer to that re-ask, the forcing retry, the
- *  remote-artifact check, plainFileNames. Parsed as a call and converted
- *  afterwards, such an answer skipped all of them (#177, hypotheses §69). */
-function parseReply(text: string, tools: RequestTools): { parsed: ParseResult; judged: string | null; text: string } {
-  const parsed = parseToolCalls(text, tools.shown);
-  const answer = replyToolAnswer(text, parsed, tools.own, tools.shown);
+ *  itself, except where the model used the synthetic `reply` tool
+ *  (M365_INJECT_REPLY_TOOL). A ```reply block is the model's text and not a
+ *  call, so the calls are read with the request's own list, as without the
+ *  option (core replyToolAnswer says what goes wrong otherwise). A reply that
+ *  then has no call is the model's answer: it comes back as that text, each
+ *  ```reply block replaced by what it holds. Every check on a reply without a
+ *  call then reads it: the re-ask for an unreadable call, #172's rule for the
+ *  answer to that re-ask, the forcing retry, the remote-artifact check,
+ *  plainFileNames. Converted after those checks, such an answer skipped all of
+ *  them (#177, hypotheses §69).
+ *
+ *  `outside` is the text that one more check reads: the one that looks for a
+ *  call the model meant and the parser couldn't read (unreadableToolCall). For
+ *  an answer it is the reply without its ```reply blocks that closed: a tool
+ *  block inside one is an example in the answer.
+ *
+ *  The document guard counts the request's own calls, and reads the tool list
+ *  that the prompt showed only to find where the reply's first tool block is:
+ *  a reply that opens with a ```reply block and then calls a tool is an action,
+ *  as one that opens with the call is. A document goes out with its ```reply
+ *  blocks replaced by their text too. */
+function parseReply(text: string, tools: RequestTools): { parsed: ParseResult; judged: string | null; text: string; outside: string } {
+  const read = parseToolCalls(text, tools.own);
+  const answer = replyToolAnswer(text, read, tools.own, tools.shown);
   if (answer !== null) {
     log.info("Reply tool detected, converting to text response");
-    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: answer }, judged: answer, text: answer };
+    const outside = withoutReplyBlocks(text, tools.own, tools.shown);
+    return {
+      parsed: { hasToolCalls: false, toolCalls: [], textContent: answer },
+      judged: answer,
+      text: answer,
+      // The JSON form has no block: the check reads the answer, as it reads any reply without a call.
+      outside: outside === text ? answer : outside,
+    };
   }
-  if (isProseDocument(parsed, text, tools.shown, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
-    log.info(`Response is a prose document (${parsed.toolCalls.length} embedded fences), returning as text instead of executing`);
+  if (isProseDocument(read, text, tools.shown, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
+    log.info(`Response is a prose document (${read.toolCalls.length} embedded fences), returning as text instead of executing`);
     const opening = text.split("```")[0].trim().split(/\n\s*\n/)[0];
-    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: text }, judged: opening, text };
+    const whole = unwrapReplyBlocks(text, tools.own, tools.shown);
+    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: whole }, judged: opening, text: whole, outside: text };
   }
-  return { parsed, judged: parsed.textContent, text };
+  // Beside a real call, the JSON form of the synthetic call isn't a call for the client.
+  const calls = read.toolCalls.filter((c) => !isSyntheticReply(c, tools.own));
+  const parsed = calls.length === read.toolCalls.length ? read : { ...read, toolCalls: calls };
+  return { parsed, judged: read.textContent, text, outside: text };
 }
 
 /** M365's web client renders `<File>notlar.docx</File>` as a file chip, and its
@@ -1604,7 +1631,7 @@ export async function handleChatCompletion(
     conv.sentMessageCount = body.messages.length;
     const raw = stopAtFabricatedResult(result.fullText);
     log.debug("Raw response (tool mode):", trunc(raw, 1000));
-    let { parsed, judged, text: fullText } = parseReply(raw, tools);
+    let { parsed, judged, text: fullText, outside } = parseReply(raw, tools);
     // The reply that answered the client, for what the model says beside its call
     // (toolTurnNarration): a re-ask's answer talks to the proxy, not the user.
     let saidIn = fullText;
@@ -1616,7 +1643,7 @@ export async function handleChatCompletion(
     // inside runBuffered above; the forcing retry below is skipped after this
     // re-ask, while strippedTypeMember still guards any PowerShell call it
     // returns. Off with M365_NO_FENCE_RETRY=1.
-    const unreadable = parsed.hasToolCalls || process.env.M365_NO_FENCE_RETRY ? null : unreadableToolCall(fullText, body.tools);
+    const unreadable = parsed.hasToolCalls || process.env.M365_NO_FENCE_RETRY ? null : unreadableToolCall(outside, body.tools);
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
       text = unreadableCallPrompt(unreadable);
@@ -1708,8 +1735,7 @@ export async function handleChatCompletion(
     // file 4 times in 4 that way (§40 F111). Don't run such a command: ask once,
     // in the same conversation, for it with full type names. If it comes back
     // damaged again, fail closed.
-    const firstRealCall = parsed.toolCalls.find(tc => !isSyntheticReply(tc, body.tools));
-    const damaged = firstRealCall ? strippedTypeMember(firstRealCall, body.tools) : null;
+    const damaged = parsed.hasToolCalls ? strippedTypeMember(parsed.toolCalls[0], body.tools) : null;
     if (damaged) {
       log.info(`PowerShell command lost a [Type]: before ${damaged} to M365's post-processing — not running it, asking for it again`);
       text = strippedTypeMemberPrompt(damaged);
@@ -1717,8 +1743,7 @@ export async function handleChatCompletion(
       if ("error" in retry) return { kind: "error", resp: retry.error };
       conv.sentMessageCount = body.messages.length;
       ({ parsed, judged, text: fullText } = parseReply(stopAtFabricatedResult(retry.fullText), tools));
-      const retriedCall = parsed.toolCalls.find(tc => !isSyntheticReply(tc, body.tools));
-      const still = retriedCall ? strippedTypeMember(retriedCall, body.tools) : null;
+      const still = parsed.hasToolCalls ? strippedTypeMember(parsed.toolCalls[0], body.tools) : null;
       log.info(`After the damaged-command retry: hasToolCalls=${parsed.hasToolCalls}, damaged=${still ?? "no"}`);
       if (still) {
         return {
@@ -1746,16 +1771,10 @@ export async function handleChatCompletion(
       }
     }
 
-    // Beside a real call, the synthetic `reply` blocks aren't calls for the
-    // client: their text before the call is sent with it (below). A reply made
-    // of them alone is text by now (parseReply). A request's own `reply` tool is
-    // a real call.
+    // The calls here are the client's own: a ```reply block of the synthetic
+    // tool is text (parseReply), and the text of one ahead of the call is sent
+    // with it (below).
     if (parsed.hasToolCalls) {
-      const realToolCalls = parsed.toolCalls.filter(tc => !isSyntheticReply(tc, body.tools));
-      if (realToolCalls.length > 0) {
-        parsed.toolCalls = realToolCalls;
-      }
-
       // Enforce one tool call per turn unless explicitly opted out. M365 — the
       // reasoning tones especially — batches its whole plan into a single
       // response. Executing a batch runs later steps on guessed state and lets a

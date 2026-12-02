@@ -189,6 +189,7 @@ export {
   isSyntheticReply,
   replyToolAnswer,
   unwrapReplyBlocks,
+  withoutReplyBlocks,
   type Message,
   type ToolDef,
   type ToolFunction,

@@ -2003,12 +2003,25 @@ export function unreadableToolFence(
  *
  *  One form reads two ways: a ```name block, a sentence, then a separate block
  *  that opens with a bare line has the same fence lines as a ```name block that
- *  holds such a block. It is read the second way, as each of the 15 live answers
- *  of that form was meant. Read either way, no text is left out. */
+ *  holds such a block. It is read the second way, as each of the 20 live answers
+ *  of that form was meant. Read either way, no text is left out.
+ *
+ *  With `keep` false a block that closed is left out instead, with its text. A
+ *  tool block inside it is an example in the model's answer: the model closed
+ *  the block after it. A tool block in the rest of the text can be a call. That
+ *  rest includes the text of a block that never closed, whose end is unknown.
+ *
+ *  The scan for a block's end runs to the end of the text when a longer opener
+ *  inside the block never closes, so a reply that repeats such a block takes
+ *  time quadratic in its length: 2,000 repeats of a six-line unit (74,000
+ *  characters) took 64 ms, and 20,000 took 5.6 s. The longest replies on record
+ *  are 45,000 to 69,000 characters (§34), so the scans have no limit here, as
+ *  MAX_RESCANS gives scanFences one. */
 export function unwrapToolTextBlocks(
   text: string,
   specs: Map<string, FencedToolSpec>,
   name: string,
+  keep = true,
 ): string {
   const lines = text.split("\n");
   const noCr = (line: string): string => (line.endsWith("\r") ? line.slice(0, -1) : line);
@@ -2071,7 +2084,7 @@ export function unwrapToolTextBlocks(
     }
     const dent = open.indent ? new RegExp(`^[ \\t]{0,${open.indent}}`) : null;
     if (lead) out.push(lead);
-    out.push(...(dent ? body.map((l) => l.replace(dent, "")) : body));
+    if (keep || !closed) out.push(...(dent ? body.map((l) => l.replace(dent, "")) : body));
     i = closed ? end + 1 : end;
   }
   return out.join("\n");

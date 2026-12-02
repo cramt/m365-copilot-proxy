@@ -277,16 +277,22 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   ```sh
   node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet,claude-opus-4.8 > rows.ndjson
   REPLY_REQUESTS=git-status,venv node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log gpt-5.5-think-deeper
+  REPLY_REQUESTS=say-then-list,say-then-list,say-then-list,say-then-list node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet
   ```
   The requests are pi's (its system prompt and four tools): three for one or two sentences, two for a
   call, one for a sentence and then a call, ten for an answer that holds a code block, and two that send
-  a tool result and ask for the answer in a second turn. `M365_TRACE=1` keeps each reply whole in the
-  debug log, which otherwise holds its first 1,000 characters.
+  a tool result and ask for the answer in a second turn. A request named more than once is sent that many
+  times, each time in a new conversation: the third command is H69b's probe (does the model close its
+  block before the call?). `M365_TRACE=1` keeps each reply whole in the debug log, which otherwise holds
+  its first 1,000 characters.
 - **Read:** per row, `form` (whether the reply opens with a ```` ```reply ```` block, whether the block has
-  its closing fence, and how each block inside it opens: a language name, or `bare`), `complete` (the
-  client's text is the block's text) and `reasked`. `complete=false` is text that didn't reach the client.
+  its closing fence, counted as the proxy counts the fences, and how each block inside it opens: a language
+  name, or `bare`), `complete` (the client's text is the block's text; null for a reply with a call, or
+  with text after its block) and `reasked`. `complete=false` is text that didn't reach the client.
   `reasked=true` on a reply that opens with a ```` ```reply ```` block is a re-ask about an example in the
-  answer. A model whose prose answers have `form.replyBlock=false` doesn't use the tool.
+  answer. A model whose prose answers have `form.replyBlock=false` doesn't use the tool. For H69b, a
+  `say-then-list` row with `form.closed=false`, a tool's name in `form.blocksInside` and no call for the
+  client is a call that the model wrote inside a block it didn't close.
 - **Cost:** 1 turn per request, 2 for `head-then-kind` and `list-then-config`: 20 turns per model for all
   18 requests. Each request opens a new conversation.
 - **Last run:** 2026-12-02 (hypotheses §69).

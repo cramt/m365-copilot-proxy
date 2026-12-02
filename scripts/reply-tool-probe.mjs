@@ -11,16 +11,19 @@
 //   number of upstream turns, from the proxy's debug log;
 // - `reply`: the model's whole reply, from the log's "Raw response" line (start the proxy with
 //   M365_TRACE=1: without it the log keeps the first 1,000 characters);
-// - `form`: whether the reply opens with a ```reply block, whether that block has a closing fence,
-//   and how the blocks inside it open (a language name, or `bare` for a line of backticks alone);
+// - `form`: whether the reply opens with a ```reply block, whether that block has a closing fence
+//   (counted as the proxy counts its fences: formOf), and how the blocks inside it open (a language
+//   name, or `bare` for a line of backticks alone);
 // - `client`: what the client received (text, calls, finish_reason);
 // - `complete`: for a reply that is one ```reply block and no call, whether the client's text is the
-//   block's text from its first line to its last. `reasked`: whether the proxy asked again.
+//   block's text from its first line to its last; null for any other reply. `reasked`: whether the
+//   proxy asked again.
 //
 //   M365_TRACE=1 M365_LOG_FILE=debug-reply-tool.log M365_NO_CONFAB_RETRY=1 M365_INJECT_REPLY_TOOL=1 \
 //     node packages/proxy/bin/m365-proxy.mjs 4152
 //   node scripts/reply-tool-probe.mjs 4152 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet,claude-opus-4.8 > rows.ndjson
 //   REPLY_REQUESTS=git-status,venv   # a subset of the requests
+//   REPLY_REQUESTS=say-then-list,say-then-list,say-then-list   # one request, three times (H69b)
 //
 // Sequential, 8 s apart. Each request opens a new conversation: it sends a prompt_cache_key of its
 // own, so a request that an earlier run sent doesn't continue that run's conversation.
@@ -117,27 +120,40 @@ function fromLog(entries) {
   };
 }
 
-// How the model wrote its reply: in a ```reply block or not, and the fences inside that block.
+// How the model wrote its reply: in a ```reply block or not, whether that block has its closing
+// fence, and how the blocks inside it open. Counted as the proxy counts (core unwrapToolTextBlocks),
+// and not by the reply's last line: a fence with a language name opens a block that the next bare
+// fence closes. The bare fences left over are blocks that open with a bare line, two fences each,
+// and when their number is odd, the last one closes the ```reply block. A block that never closed
+// and ends with the closing fence of a block inside it has a bare fence as its last line too.
+// `text` is the block's text, or null when the reply has text after the block's closing fence:
+// such a reply isn't one block.
 function formOf(reply) {
-  const text = (reply ?? "").trim();
-  const lines = text.split("\n");
+  const lines = (reply ?? "").trim().split("\n");
   if (!/^`{3,}reply[ \t]*$/i.test(lines[0] ?? "")) return { replyBlock: false, closed: null, blocksInside: [], text: null };
-  const closed = lines.length > 1 && /^`{3,}[ \t]*$/.test(lines[lines.length - 1]);
-  const body = lines.slice(1, closed ? -1 : undefined);
-  // The blocks inside, by how they open: a fence that follows an open block's opener closes it.
-  const blocksInside = [];
-  let open = false;
-  for (const line of body) {
-    const fence = /^[ \t]*`{3,}[ \t]*(\S*)/.exec(line);
+  const named = []; // [line, language name] of each block that a language name opens
+  const bare = []; // the lines of the bare fences outside those blocks
+  let depth = 0;
+  for (let i = 1; i < lines.length; i++) {
+    const fence = /^[ \t]*`{3,}[ \t]*(\S*)/.exec(lines[i]);
     if (!fence) continue;
-    if (!open) {
-      open = true;
-      blocksInside.push(fence[1] || "bare");
-    } else if (fence[1] === "") {
-      open = false;
+    if (fence[1]) {
+      depth++;
+      named.push([i, fence[1]]);
+    } else if (depth) {
+      depth--;
+    } else {
+      bare.push(i);
     }
   }
-  return { replyBlock: true, closed, blocksInside, text: body.join("\n").trim() };
+  const closed = bare.length % 2 === 1;
+  const end = closed ? bare[bare.length - 1] : lines.length;
+  const pairs = closed ? bare.slice(0, -1) : bare;
+  const blocksInside = [...named.filter(([i]) => i < end), ...pairs.filter((_, k) => k % 2 === 0).map((i) => [i, "bare"])]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, name]) => name);
+  const after = closed ? lines.slice(end + 1).join("\n").trim() : "";
+  return { replyBlock: true, closed, blocksInside, text: after ? null : lines.slice(1, end).join("\n").trim() };
 }
 
 async function request(model, messages, key) {
@@ -187,7 +203,7 @@ async function turn(model, name, n, messages, key) {
   await pause(1500); // the proxy writes its log asynchronously
   const { reply, ...log } = fromLog(logEntriesSince(offset));
   const { text, ...form } = formOf(reply);
-  const complete = form.replyBlock && client.calls.length === 0 ? client.content.trim() === text : null;
+  const complete = form.replyBlock && text !== null && client.calls.length === 0 ? client.content.trim() === text : null;
   console.log(JSON.stringify({ at: new Date().toISOString(), model, request: name, turn: n, ...log, reply, form, client, complete }));
   const got = client.error
     ? `error ${client.error.slice(0, 120)}`

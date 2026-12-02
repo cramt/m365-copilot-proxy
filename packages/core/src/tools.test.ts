@@ -1,6 +1,14 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
-import { parseToolCalls, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions, isSyntheticReply, replyToolAnswer, unwrapReplyBlocks } from "./tools.js";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { parseToolCalls, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions, isSyntheticReply, replyToolAnswer, unwrapReplyBlocks, withoutReplyBlocks } from "./tools.js";
 import type { ToolDef } from "./tools.js";
+
+// The synthetic reply tool is off unless a test turns it on, whatever the shell that runs
+// vitest exports: with it on, every prompt in this file has one more tool in it.
+beforeEach(() => {
+  vi.stubEnv("M365_INJECT_REPLY_TOOL", "");
+  vi.stubEnv("M365_FRAMING_VARIANT", "");
+});
+afterEach(() => vi.unstubAllEnvs());
 
 describe("parseToolCalls", () => {
   it("should parse a clean tool call with no extra text", () => {
@@ -165,11 +173,10 @@ describe("M365_INJECT_REPLY_TOOL", () => {
       type: "function",
       function: { name: "reply", description: "Post a reply in the thread", parameters: { type: "object", properties: { to: { type: "string" }, body: { type: "string" } } } },
     };
-    // The answer for a reply, parsed with the list that the prompt shows.
-    const answer = (text: string, own: ToolDef[] = sampleTools) => {
-      const shown = effectiveToolDefinitions(own);
-      return replyToolAnswer(text, parseToolCalls(text, shown), own, shown);
-    };
+    // The answer for a reply: its calls are read with the request's own list, and
+    // the list that the prompt shows says whether a ```reply block is the proxy's.
+    const answer = (text: string, own: ToolDef[] = sampleTools) =>
+      replyToolAnswer(text, parseToolCalls(text, own), own, effectiveToolDefinitions(own));
 
     it("is the text of its blocks, with the text around them and the code blocks inside them", () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
@@ -189,9 +196,37 @@ describe("M365_INJECT_REPLY_TOOL", () => {
       expect(answer("HTTP 404 means Not Found.")).toBeNull();
     });
 
-    it("is the reply as it is when its only block is empty, and never a call for the client", () => {
+    it("is null for an empty block: the reply goes on as it is, and never as a call for the client", () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
-      expect(answer("```reply\n```")).toBe("```reply\n```");
+      expect(answer("```reply\n```")).toBeNull();
+      expect(parseToolCalls("```reply\n```", sampleTools).toolCalls).toEqual([]);
+    });
+
+    it("is null when a call stands beside the block in a form that the parser reads only without another call (F193)", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const block = "```reply\nI'll list the files.\n```\n\n";
+      // Native markup in place of the closing fence, the JSON form, the ```tool_call form.
+      for (const call of ["```bash\nls -la\n</invoke>", '{"tool":"bash","arguments":{"command":"ls -la"}}', '```tool_call\n{"tool":"bash","arguments":{"command":"ls -la"}}\n```']) {
+        expect(answer(block + call)).toBeNull();
+        const calls = parseToolCalls(block + call, sampleTools).toolCalls;
+        expect(calls.map((c) => c.function.name)).toEqual(["bash"]);
+        expect(JSON.parse(calls[0].function.arguments).command).toBe("ls -la");
+      }
+    });
+
+    it("leaves a block that closed out of the text that can hold a call, and keeps one that never closed", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const outside = (text: string) => withoutReplyBlocks(text, sampleTools);
+      // An example in the answer: nothing outside the block.
+      expect(outside("```reply\nRun it like this:\n```bash\nls\n```\nThat is all.\n```")).toBe("");
+      // A call that never closed after the block, with an example in the block or without one.
+      expect(outside("```reply\nIt prints:\n```bash\nls\n```\n```\n```bash\ncat > a.txt <<'EOF'\nhello")).toBe("```bash\ncat > a.txt <<'EOF'\nhello");
+      expect(outside("```reply\nI'll write the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello")).toBe("```bash\ncat > a.txt <<'EOF'\nhello");
+      // A block that never closed: where it ends is unknown, so its text stays.
+      expect(outside("```reply\nCreate it:\n```bash\npython3 -m venv .venv")).toBe("Create it:\n```bash\npython3 -m venv .venv");
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "");
+      const text = "```reply\nHTTP 404 means Not Found.\n```";
+      expect(outside(text)).toBe(text);
     });
 
     it("is the JSON form's text, with the option on or off", () => {
@@ -221,6 +256,20 @@ describe("M365_INJECT_REPLY_TOOL", () => {
       const call = { id: "c", type: "function" as const, function: { name: "reply", arguments: "{}" } };
       expect(isSyntheticReply(call, sampleTools)).toBe(true);
       expect(isSyntheticReply({ ...call, function: { name: "bash", arguments: "{}" } }, sampleTools)).toBe(false);
+    });
+
+    it("leaves a request's own Reply tool to the request too: a fence's name resolves ignoring case", async () => {
+      const own = [...sampleTools, { ...callerReply, function: { ...callerReply.function, name: "Reply" } }];
+      const text = "```reply\nto: #deploys\n\nDeployed to staging.\n```";
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // No synthetic tool beside it: the prompt would show two tools that one fence line names.
+      expect(effectiveToolDefinitions(own)).toBe(own);
+      expect((await importFormat())(userMsg, own)).not.toContain("```reply\n<text>");
+      const parsed = parseToolCalls(text, own);
+      expect(parsed.toolCalls.map((c) => c.function.name)).toEqual(["Reply"]);
+      expect(answer(text, own)).toBeNull();
+      expect(unwrapReplyBlocks(text, own)).toBe(text);
+      expect(isSyntheticReply({ id: "c", type: "function", function: { name: "reply", arguments: "{}" } }, own)).toBe(false);
     });
   });
 

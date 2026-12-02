@@ -1489,6 +1489,24 @@ describe("unwrapToolTextBlocks (the synthetic reply tool's block, hyp §69 F191)
     expect(unwrap(heredoc)).toBe(heredoc);
   });
 
+  it("reads a block that never closed, then a tool block and one closing fence, as one block (H69b)", () => {
+    // The closing fence is the tool block's: the ```reply block holds all of it.
+    expect(unwrap("```reply\nI'll list the files.\n```bash\nls -la\n```")).toBe("I'll list the files.\n```bash\nls -la\n```");
+  });
+
+  it("with keep false, leaves out a block that closed and keeps the text of one that never closed", () => {
+    const outside = (text: string) => unwrapToolTextBlocks(text, specs, "reply", false);
+    expect(outside("```reply\nRun it like this:\n```bash\nls\n```\nThat is all.\n```")).toBe("");
+    expect(outside("Before.\n```reply\nThe answer.\n```\nAfter.")).toBe("Before.\nAfter.");
+    expect(outside("```reply\nPart one.\n```\n\n```reply\nPart two.\n```")).toBe("");
+    expect(outside("Sure: ```reply\nYes.\n```")).toBe("Sure:");
+    expect(outside("```reply\nI'll write the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello")).toBe("```bash\ncat > a.txt <<'EOF'\nhello");
+    // Never closed: its end is unknown, so its text stays.
+    expect(outside("```reply\nCreate it:\n```bash\npython3 -m venv .venv")).toBe("Create it:\n```bash\npython3 -m venv .venv");
+    const none = "No block here.\n```python\nprint(1)\n```";
+    expect(outside(none)).toBe(none);
+  });
+
   it("reads an opener as scanFences does", () => {
     expect(unwrap("```Reply\nYes.\n```")).toBe("Yes.");
     expect(unwrap("~~~reply\nYes.\n~~~")).toBe("Yes.");
