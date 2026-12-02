@@ -10,6 +10,7 @@ import {
   renderFencedCall,
   transcriptStyleForVariant,
   unwrapCodeModeShellScript,
+  unwrapToolTextBlocks,
 } from "./fenced.js";
 
 const log = createLogger("tools");
@@ -186,14 +187,16 @@ export function formatToolResponse(m: Message, history: Message[]): string {
  * Tradeoff: adds 1 tool to the prompt, which nudges the Disengaged-filter
  * threshold a tiny bit. Safe with lean toolsets (<= ~10 tools).
  */
+const REPLY_TOOL = "reply";
+
 function maybeInjectReplyTool(tools: ToolDef[]): ToolDef[] {
   const enabled = process.env.M365_INJECT_REPLY_TOOL || currentFramingVariant() === "reply_tool";
   if (!enabled) return tools;
-  if (tools.some((t) => t.function.name === "reply")) return tools;
+  if (tools.some((t) => t.function.name === REPLY_TOOL)) return tools;
   const replyTool: ToolDef = {
     type: "function",
     function: {
-      name: "reply",
+      name: REPLY_TOOL,
       description:
         "Send a plain-text answer to the user. Use this whenever you would otherwise reply in prose.",
       parameters: {
@@ -207,13 +210,85 @@ function maybeInjectReplyTool(tools: ToolDef[]): ToolDef[] {
 }
 
 /**
- * Return the exact tool specifications used in the prompt. The proxy parser
- * must use this same view when an opt-in synthetic reply tool is enabled;
- * otherwise a fenced `reply` block is advertised to the model but discarded
- * as prose on the way back to the client.
+ * The tool list that the prompt shows: the request's own, with the synthetic
+ * `reply` tool added when that option is on. The handler parses the model's
+ * reply with the same list. Parsed with the request's own list, a ```reply
+ * block read as no call, and the client received it as text with its fence
+ * lines (#177). A request with no tools, or an empty list, gets none added:
+ * the handler doesn't parse that request's reply.
  */
 export function effectiveToolDefinitions(tools?: ToolDef[]): ToolDef[] | undefined {
-  return tools ? maybeInjectReplyTool(tools) : tools;
+  return tools && tools.length > 0 ? maybeInjectReplyTool(tools) : tools;
+}
+
+/** Whether the name `reply` is the proxy's own for this request: the synthetic
+ *  tool, or its JSON form, which a model can write without being shown the
+ *  tool. A request that has a tool of that name owns the name: a call to it is
+ *  a call like any other, and goes to the client. */
+function replyIsSynthetic(tools?: ToolDef[]): boolean {
+  return !(tools ?? []).some((t) => t.function.name === REPLY_TOOL);
+}
+
+/** Whether a parsed call is the proxy's own `reply` and not a call for the
+ *  client. `tools` is the request's own list. */
+export function isSyntheticReply(call: ParsedToolCall, tools?: ToolDef[]): boolean {
+  return call.function.name === REPLY_TOOL && replyIsSynthetic(tools);
+}
+
+/** `text` with each ```reply block replaced by the text it holds (fenced.ts,
+ *  unwrapToolTextBlocks), when the synthetic tool is in `shown`, the list that
+ *  the prompt showed; otherwise `text` as it is. `tools` is the request's own
+ *  list. */
+export function unwrapReplyBlocks(
+  text: string,
+  tools?: ToolDef[],
+  shown: ToolDef[] | undefined = effectiveToolDefinitions(tools),
+): string {
+  if (!replyIsSynthetic(tools) || !shown?.some((t) => t.function.name === REPLY_TOOL)) return text;
+  return unwrapToolTextBlocks(text, buildSpecMap(shown), REPLY_TOOL);
+}
+
+/** The text that one `reply` call carries, or null. */
+function replyCallText(call: ParsedToolCall): string | null {
+  try {
+    const args = JSON.parse(call.function.arguments);
+    const value = args.text || args.message || args.content;
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The answer that a reply holds when the proxy's own `reply` is all it calls,
+ * or null: a reply with a real call (the caller leaves the `reply` calls out of
+ * the calls it passes on), a reply without the tool, or a request that has its
+ * own `reply` tool. `parsed` is the reply parsed with `shown`.
+ *
+ * Such a reply is the model's answer in text. The caller treats it as a reply
+ * without a call, so that every check on such a reply reads the answer: the
+ * re-ask for an unreadable call, the forcing retry, the remote-artifact check.
+ * The answer is the reply with its ```reply blocks replaced by their text
+ * (unwrapReplyBlocks), so text beside a block, a second block, and a code block
+ * inside one are all kept. A ```reply block that never closed parses to no call
+ * and is the answer too. The JSON form ({"tool":"reply","arguments":{"text":…}})
+ * gives the text of its calls.
+ */
+export function replyToolAnswer(
+  text: string,
+  parsed: ParseResult,
+  tools?: ToolDef[],
+  shown: ToolDef[] | undefined = effectiveToolDefinitions(tools),
+): string | null {
+  if (!replyIsSynthetic(tools)) return null;
+  if (parsed.toolCalls.some((c) => c.function.name !== REPLY_TOOL)) return null;
+  const unwrapped = unwrapReplyBlocks(text, tools, shown);
+  if (unwrapped !== text && unwrapped.trim()) return unwrapped.trim();
+  if (!parsed.hasToolCalls) return null;
+  const texts = parsed.toolCalls.map(replyCallText).filter((t): t is string => t !== null);
+  // Calls without text (an empty block): the reply as it is, and never a
+  // `reply` call for the client, which has no such tool.
+  return texts.length > 0 ? texts.join("\n\n") : text.trim() || null;
 }
 
 /**

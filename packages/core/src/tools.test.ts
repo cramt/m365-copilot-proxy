@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { parseToolCalls, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions } from "./tools.js";
+import { parseToolCalls, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions, isSyntheticReply, replyToolAnswer, unwrapReplyBlocks } from "./tools.js";
 import type { ToolDef } from "./tools.js";
 
 describe("parseToolCalls", () => {
@@ -151,6 +151,77 @@ describe("M365_INJECT_REPLY_TOOL", () => {
     expect(effectiveToolDefinitions(effective)).toBe(effective);
     expect(effectiveToolDefinitions(undefined)).toBeUndefined();
     expect(effective[1]).toBe(sampleTools[0]);
+  });
+
+  it("adds nothing to an empty list, whose request the handler doesn't parse", async () => {
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+    const none: ToolDef[] = [];
+    expect(effectiveToolDefinitions(none)).toBe(none);
+    expect((await importFormat())(userMsg, none)).not.toContain("```reply");
+  });
+
+  describe("an answer written with the tool (#177, hyp §69)", () => {
+    const callerReply: ToolDef = {
+      type: "function",
+      function: { name: "reply", description: "Post a reply in the thread", parameters: { type: "object", properties: { to: { type: "string" }, body: { type: "string" } } } },
+    };
+    // The answer for a reply, parsed with the list that the prompt shows.
+    const answer = (text: string, own: ToolDef[] = sampleTools) => {
+      const shown = effectiveToolDefinitions(own);
+      return replyToolAnswer(text, parseToolCalls(text, shown), own, shown);
+    };
+
+    it("is the text of its blocks, with the text around them and the code blocks inside them", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect(answer("```reply\nHTTP 404 means Not Found.\n```")).toBe("HTTP 404 means Not Found.");
+      expect(answer("The build failed.\n\n```reply\nShall I fix it?\n```")).toBe("The build failed.\n\nShall I fix it?");
+      expect(answer("```reply\nPart one.\n```\n\n```reply\nPart two.\n```")).toBe("Part one.\n\nPart two.");
+      const sample = "Sample:\n\n```\n M a.py\n?? b.txt\n```\n\nTwo codes.";
+      expect(answer("```reply\n" + sample + "\n```")).toBe(sample);
+      // A block that never closed parses to no call, and is the answer too.
+      expect(answer("```reply\n" + sample)).toBe(sample);
+    });
+
+    it("is null for a reply with a real call, or without the tool", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect(answer("```reply\nI'll list the files first.\n```\n```bash\nls -la\n```")).toBeNull();
+      expect(answer("```bash\nls -la\n```")).toBeNull();
+      expect(answer("HTTP 404 means Not Found.")).toBeNull();
+    });
+
+    it("is the reply as it is when its only block is empty, and never a call for the client", () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect(answer("```reply\n```")).toBe("```reply\n```");
+    });
+
+    it("is the JSON form's text, with the option on or off", () => {
+      const json = '{"tool":"reply","arguments":{"text":"HTTP 404 means Not Found."}}';
+      expect(answer(json)).toBe("HTTP 404 means Not Found.");
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect(answer(json)).toBe("HTTP 404 means Not Found.");
+    });
+
+    it("leaves a block alone with the option off", () => {
+      const text = "```reply\nHTTP 404 means Not Found.\n```";
+      expect(answer(text)).toBeNull();
+      expect(unwrapReplyBlocks(text, sampleTools)).toBe(text);
+    });
+
+    it("leaves a request's own reply tool to the request", () => {
+      const own = [...sampleTools, callerReply];
+      const text = "```reply\nto: #deploys\n\nDeployed to staging.\n```";
+      for (const option of ["", "1"]) {
+        vi.stubEnv("M365_INJECT_REPLY_TOOL", option);
+        const parsed = parseToolCalls(text, effectiveToolDefinitions(own));
+        expect(parsed.toolCalls.map((c) => c.function.name)).toEqual(["reply"]);
+        expect(isSyntheticReply(parsed.toolCalls[0], own)).toBe(false);
+        expect(answer(text, own)).toBeNull();
+        expect(unwrapReplyBlocks(text, own)).toBe(text);
+      }
+      const call = { id: "c", type: "function" as const, function: { name: "reply", arguments: "{}" } };
+      expect(isSyntheticReply(call, sampleTools)).toBe(true);
+      expect(isSyntheticReply({ ...call, function: { name: "bash", arguments: "{}" } }, sampleTools)).toBe(false);
+    });
   });
 
   it("does NOT inject the reply tool when the env var is unset", async () => {

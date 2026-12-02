@@ -1212,6 +1212,10 @@ prose prompts. If the prose→`reply()` route fails >10%, claim weakens.
 **Now available.** `M365_INJECT_REPLY_TOOL=1`. Code:
 `packages/core/src/tools.ts::maybeInjectReplyTool`.
 
+**Update (Dec 2 2026).** This was measured with the JSON format. With the fenced format (June 14) the
+handler did not convert a ```` ```reply ```` block until #179 (#177), and how often a model uses the
+block differs by model: see §69.
+
 ---
 
 ### F5 — No public REST endpoint exposes token usage 🟡
@@ -1478,7 +1482,7 @@ to nudge it further. **All results are n=1 per cell** unless re-run with
 
 | # | Hypothesis | Status | Probe |
 |---|---|---|---|
-| 1.1 | Injecting a synthetic `reply(text)` tool makes every turn a tool call, eliminating the "answered in prose, broke the loop" failure mode. | 🟢 **Confirmed** (June 9). 5/5 compliance, both prose Qs went through `reply()` cleanly. Gated by `M365_INJECT_REPLY_TOOL=1`. | `--variants with_reply,baseline` |
+| 1.1 | Injecting a synthetic `reply(text)` tool makes every turn a tool call, eliminating the "answered in prose, broke the loop" failure mode. | 🟢 **Confirmed** (June 9). 5/5 compliance, both prose Qs went through `reply()` cleanly. Gated by `M365_INJECT_REPLY_TOOL=1`. Measured with the JSON format; for the fenced format see §69. | `--variants with_reply,baseline` |
 | 1.2 | A softer (no ALL-CAPS) instruction set gets the same compliance. | 🟡 **Equivalent compliance** (5/5) but introduced stray text on 2/3 of tool calls. Not worth the swap. | done |
 | 1.3 | The few-shot helps for reasoning-derailed tones, but adds tokens to the prompt for everyone. Without it, baseline tones might already comply. | 🟢 **Disproved usefulness** (June 9). 5/5 compliance AND fastest variant (4.9s vs 5.4s baseline). **Few-shot removed from default path**, restore with `M365_KEEP_FEWSHOT=1`. | done |
 | 1.4 | If the agent enforces the format server-side, the per-request prompt only needs `<tools>` + the user message. The strict rules block is redundant noise (and Disengaged-risk). | 🟢 **Confirmed** (June 9). `minimal` got 5/5. The agent's server-side prompt is load-bearing; the rest is mostly hedge. We could go further on prompt simplification. | done |
@@ -8337,3 +8341,133 @@ and the client would get a document that renders whole. **Prediction:** with tha
 a call hold no words to the note and the first reply's text otherwise unchanged. **Falsified** if they still
 open with words to the note or rewrite the document. **Probe:** `reask-probe.mjs` in transcript mode with
 the note changed, against the current note, in one sweep (AGENTS.md principle 5).
+
+## 69. Dec 2 2026 — the synthetic `reply` tool with the fenced format (#177, #179)
+
+`M365_INJECT_REPLY_TOOL=1`, or the `reply_tool` framing variant, adds a synthetic `reply` tool to the tools
+that the prompt shows, so that the model writes a prose answer as a call, which the handler turns back into
+text (F4, §1.1: measured on June 9 with the JSON format). Since the fenced format (June 14, §9) the prompt
+shows the tool as a ```` ```reply ```` block. The handler parsed the reply with the request's own tool list,
+which doesn't hold the tool, so the block parsed to no call and the client got it as text with its fence
+lines (#177: Dec 1, main at `fb80ac5`, `claude-sonnet` 3 of 3 prose answers and `gpt-5.5-think-deeper` 1 of
+3). #179 parses the reply with the list that the prompt showed. Its review ran the models with that build.
+
+### F191 — `claude-sonnet` and `claude-opus-4.8` write nearly every prose answer in a ```` ```reply ```` block, with its code blocks inside, and the fence scanner ends such a block at the first bare fence 🟢
+
+**The runs** (`scripts/reply-tool-probe.mjs`, E-REPLY; Dec 2; Chathub's included scenario; pi 1.7's system
+prompt and four tools; streamed; `M365_INJECT_REPLY_TOOL=1`, `M365_NO_CONFAB_RETRY=1`,
+`M365_AVOID_THROTTLING=1`; one new conversation per request; `claude-sonnet` (`Claude_Sonnet`, agent-less)
+and `claude-opus-4.8` (`Claude_Opus`, with the tool agent) on a premium account, `gpt-5.5-think-deeper`
+(`Gpt_5_5_Reasoning`, with the tool agent) on a non-premium account; rows in
+`~/.config/opencode-m365/sweeps/reply-tool-177-*` of the account that ran `claude-sonnet` and
+`claude-opus-4.8`, with the debug logs of those runs; the debug log of the `gpt-5.5-think-deeper` run was
+not kept). The first run, 17:02–17:12Z, used #179's build at `6c272f1`: 20 requests to `claude-sonnet`, 3 to
+`claude-opus-4.8` and 10 to `gpt-5.5-think-deeper`. The second, 17:47–17:55Z, used the build with the fix of
+F192: 14 requests to `claude-sonnet` and 2 to `claude-opus-4.8`. Its last 3 requests were sent with the
+probe as it is in `scripts/`, and the others, like the first run's, with the two drafts of it that are
+archived with the rows. The requests: three for one or two sentences ("What does HTTP status code 404 mean?
+Answer in one sentence."), two that need a call, one for a sentence and then a call, ten for an answer that
+holds a code block (a sample of `git status --short` output, a bash one-liner with "Don't run it: I only
+want to read it", a Python `for` loop and what it prints, a sample of `ls -la` output, an example traceback,
+the commands for a virtual environment, a Vite + React directory tree, a `.gitignore`, a minimal
+package.json, a unified diff), and two that send a tool result and ask for the answer in a second turn.
+
+**How often the block is used.** Prose answers written in a ```` ```reply ```` block, of all prose answers:
+
+| model ID | Dec 1 (#177) | Dec 2, first run | Dec 2, second run | all |
+|---|---|---|---|---|
+| `claude-sonnet` | 3 of 3 | 14 of 15 | 11 of 11 | 28 of 29 |
+| `claude-opus-4.8` | — | 3 of 3 | 2 of 2 | 5 of 5 |
+| `gpt-5.5-think-deeper` | 1 of 3 | 0 of 4 | — | 1 of 7 |
+
+The one `claude-sonnet` answer outside a block followed a tool result (a table of the listed files). Asked
+for a sentence and then a call, `claude-sonnet` wrote the sentence in a ```` ```reply ```` block and the
+call after it, both times.
+
+**How the block is written** (Dec 2: the 30 answers in a block from `claude-sonnet` and `claude-opus-4.8`).
+24 hold one or more code blocks, and each of those is inside the ```` ```reply ```` block. In 9 of the 24
+every block inside opens with a language name (```` ```json ````, ```` ```bash ````, ```` ```diff ````). In
+15 a block inside opens with a bare ```` ``` ```` line: sample output, a directory tree, what a program
+prints. 29 of the 30 end with the block's closing fence, and one, with three ```` ```bash ```` blocks
+inside, has none.
+
+**What the scanner makes of it.** `scanFences` nests a block that opens with an info string, and closes the
+innermost open block at a bare fence (§51, §67). So a block that opens with a bare line inside a
+```` ```reply ```` block ends the ```` ```reply ```` block. #179's first build passed on the text of the
+first `reply` call. With it, the first run's 17 answers reached the client as follows. 8 were complete: 4
+with no code block, 4 with named blocks only. 8 were truncated at the first bare fence, with
+`finish_reason: "stop"`: `claude-sonnet`'s at 108 of 655 characters, 571 of 839, 125 of 446, 92 of 1,606,
+169 of 1,443 and 63 of 2,318, `claude-opus-4.8`'s at 108 of 1,016 and 234 of 417. One was replaced: the
+block that never closed parsed to no call, the handler asked about the ```` ```bash ```` block in it (§51
+F152: "inside a ```` ```reply ```` block that was never closed"), the model answered that note in a
+```` ```reply ```` block ("No commands were meant to be run — those were just for your reference…"), and the
+client got that answer in place of the 743 characters (F190's case). Sent through a scripted model, the same
+23 replies give on main (`edd13e8`) every character of the 17 answers, with the fence lines (for the one
+that never closed, after the same re-ask), and on `6c272f1` what the live client received, 23 of 23.
+
+**`gpt-5.5-think-deeper`** wrote no block in 10 replies: 4 prose answers and 6 calls. To "Give me a bash
+one-liner […] Don't run it: I only want to read it." it answered with a ```` ```bash ```` block followed by
+prose, and the proxy passed that block on as a `bash` call. `claude-sonnet` put the one-liner in a
+```` ```bash ```` block inside its ```` ```reply ```` block, in both runs, and nothing ran.
+
+### F192 — a reply that calls only `reply` has to be read as text before the handler's checks 🟢
+
+With #179's first build `parseReply` returned such a reply as a reply with a call, and the handler converted
+it to text after its checks on a reply without a call. Scripted, with the option on, on main (`edd13e8`), on
+`6c272f1` and with the fix:
+
+| the model's reply | main | `6c272f1` | with the fix |
+|---|---|---|---|
+| "I can't access the files in this session. Please paste the contents of package.json." in a block | the forcing retry, then the call | that text, 1 turn | as main |
+| "I've updated the README with the new section." in a block, no call earlier in the conversation | the forcing retry, then the call | that text, 1 turn | as main |
+| "Updated the plan. Download it: sandbox:/mnt/data/plan.md" in a block, twice | 502 `file_mutation_without_local_tool` | 200 with that text | as main |
+| a block ("I'll write the file."), then a ```` ```bash ```` block that never closed | the re-ask, then the call | "I'll write the file.", no re-ask | the re-ask, then the call with that sentence as `content` |
+| an unreadable block, then the re-ask answered in a ```` ```reply ```` block | the first reply (#172) | the answer to the note, with its chain of thought | as main |
+| a sentence, then a block; a block, then a sentence; two blocks | all of it, with the fence lines | the first block's text | all of it, without the fence lines |
+| `<File>notlar.docx</File>` in a block | the markup, with the fence lines | the markup | "notlar.docx" (`plainFileNames`) |
+
+**Fix.** The handler builds the list that the prompt shows once per request (`effectiveToolDefinitions`),
+for the prompt and for the parser. `parseReply` returns a reply that calls nothing but the synthetic `reply`
+as its text and without a call (`replyToolAnswer`, core `tools.ts`), so every check in the table reads it,
+and the handler's own conversion after the checks is removed. The text is the reply with each
+```` ```reply ```` block replaced by what it holds (`unwrapToolTextBlocks`, `fenced.ts`), so the text beside
+a block and a second block are kept. Where a block ends is counted over the lines up to the next
+```` ```reply ```` opener, or the end of the reply: an opener with an info string opens a block that the
+next bare fence closes, and of the bare fences left, the last one closes the ```` ```reply ```` block when
+their number is odd; when it is even the block never closed and holds the rest. Beside a real call the
+`reply` blocks are left out of the calls, and the text of the ones before the call is sent with it (§60
+F165), read the same way. `effectiveToolDefinitions` adds nothing to an empty tool list, whose request the
+handler doesn't parse: before, `tools: []` with the option on showed the model the tool and passed its block
+on with the fence lines. A request's own tool named `reply` is a real tool (`isSyntheticReply`): the handler
+turned a call to it into text, with the option on or off.
+
+**Live with the fix** (the second run). All 13 answers in a block reached the client complete, and no reply
+was asked about. 7 of them have a block inside that opens with a bare line: 762, 325, 1,720, 1,246, 2,090
+and 1,614 characters from `claude-sonnet`, 413 from `claude-opus-4.8`. The request for a sentence and then a
+call returned the `bash` call with the block's sentence as `content`. The first run's 17 answers, through a
+scripted model with the fix: 17 complete, the one that never closed in one turn. One real pi run with the
+fix (17:52Z; `claude-sonnet` on a premium account, agent-less, the proxy with the option on; the fix-bug
+task of `scripts/bench/pi-reliability.sh` with "show me the corrected function and the output of the check"
+added): three calls (`bash`, `edit`, `bash`), then the answer in a ```` ```reply ```` block, which pi
+printed whole (131 characters), and `python3 check.py` printed OK.
+
+**Not covered.** One form reads two ways: a ```` ```reply ```` block, a sentence, then a separate block that
+opens with a bare line has the fence lines of a ```` ```reply ```` block that holds such a block. It is read
+the second way, and none of the 30 answers was the first. No reply in these runs had text beside its block,
+two blocks, or a block that opens with a bare line inside a ```` ```reply ```` block before a call: the unit
+tests have those. Every `gpt-5.5-think-deeper` answer is from a non-premium account and every
+`claude-sonnet` and `claude-opus-4.8` answer from a premium one, all on Chathub's included scenario: no
+model was run on the paid scenario or over StreamHub.
+
+### H69a — with the fenced format, is the `reply` tool still wanted? (#177) 🔴
+
+It was added when the prompt asked for a JSON tool call on every turn, which a prose answer didn't follow.
+With the fenced format a prose answer ends the turn as text, with the tool or without it. What the block
+changes now, for a model that uses it: a code block in the answer is inside the ```` ```reply ```` block and
+is not run, where the same answer as prose with a ```` ```bash ```` block is passed on as a call (one
+request: `claude-sonnet` 2 of 2 not run, `gpt-5.5-think-deeper` 1 of 1 run, F191). What it costs: one more
+tool in the prompt, and a block whose end has to be counted. **Prediction:** on `claude-sonnet`, with the
+tool on, fewer answers have an example run as a call, at the same solve rate and the same turns per task.
+**Falsified** if the solve rate drops or the turns rise, or if as many examples run. **Probe:** E-REPLY's
+code-block requests with the option off and on, counting the answers passed on as a call, and a pi sweep
+with and without `M365_INJECT_REPLY_TOOL=1` (`scripts/bench/phase-sweep.sh`).

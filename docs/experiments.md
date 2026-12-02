@@ -268,6 +268,29 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Last run:** 2026-11-30; echo mode on `claude-auto` and `gpt-5.5-think-deeper` again on 2026-12-01
   (hypotheses §68).
 
+### E-REPLY — how do the models write an answer with the synthetic `reply` tool, and does the client get all of it? (§69 F191)
+- **Hypothesis:** with `M365_INJECT_REPLY_TOOL=1`, a model that uses the tool writes its prose answer in a
+  ```` ```reply ```` block, with the answer's code blocks inside it, and the client receives the block's
+  text from its first line to its last, whichever fences the block holds.
+- **Run** (inside `nix develop`): start the proxy with `M365_TRACE=1 M365_LOG_FILE=debug-reply-tool.log
+  M365_NO_CONFAB_RETRY=1 M365_INJECT_REPLY_TOOL=1 M365_AVOID_THROTTLING=1`, then:
+  ```sh
+  node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet,claude-opus-4.8 > rows.ndjson
+  REPLY_REQUESTS=git-status,venv node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log gpt-5.5-think-deeper
+  ```
+  The requests are pi's (its system prompt and four tools): three for one or two sentences, two for a
+  call, one for a sentence and then a call, ten for an answer that holds a code block, and two that send
+  a tool result and ask for the answer in a second turn. `M365_TRACE=1` keeps each reply whole in the
+  debug log, which otherwise holds its first 1,000 characters.
+- **Read:** per row, `form` (whether the reply opens with a ```` ```reply ```` block, whether the block has
+  its closing fence, and how each block inside it opens: a language name, or `bare`), `complete` (the
+  client's text is the block's text) and `reasked`. `complete=false` is text that didn't reach the client.
+  `reasked=true` on a reply that opens with a ```` ```reply ```` block is a re-ask about an example in the
+  answer. A model whose prose answers have `form.replyBlock=false` doesn't use the tool.
+- **Cost:** 1 turn per request, 2 for `head-then-kind` and `list-then-config`: 20 turns per model for all
+  18 requests. Each request opens a new conversation.
+- **Last run:** 2026-12-02 (hypotheses §69).
+
 ---
 
 ## E. Claude Sonnet 5 (paid scenario — §21)

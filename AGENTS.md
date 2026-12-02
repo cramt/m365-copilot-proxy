@@ -212,7 +212,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   M365's citation links are dropped from it, and after a re-ask for a damaged or unreadable call it is the
   first reply's text, not the re-ask's answer ("Resending with…", §64 F181). Text telling the user to run,
   paste or open a terminal themselves is dropped too (`tellsUserToRunIt`); `sentence` asks in the first
-  person, since "what you're about to do" drew it after a failed run (3 of 3, §64 F183).
+  person, since "what you're about to do" drew it after a failed run (3 of 3, §64 F183). With
+  `M365_INJECT_REPLY_TOOL=1` the text of a ```` ```reply ```` block before the call is that text too (§69).
 - **`claude-opus` is entitlement-gated and separately metered.** The WS `scenario` decides which
   model serves: `Claude_Opus` is Opus 5.5 on `OfficeWebPaidCopilot` and another model, Opus 4.8 (below), on
   `OfficeWebIncludedCopilot` (`getScenarioForModel`, derived per-turn from the model ID).
@@ -441,6 +442,23 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   call's opener). A tool fence inside a block that never closed is asked for again, or read when a
   native closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is
   an example and stays prose (hyp §67 F189).
+- **The synthetic `reply` tool's block is the model's answer in text: read it before the checks, and count
+  where it ends.** `M365_INJECT_REPLY_TOOL=1` (or the `reply_tool` framing variant) adds a `reply` tool to
+  the tools that the prompt shows, and `claude-sonnet` and `claude-opus-4.8` then write nearly every prose
+  answer in a ```` ```reply ```` block (28 of 29 and 5 of 5; `gpt-5.5-think-deeper` 1 of 7, §69 F191). The
+  handler builds the shown list once per request (`effectiveToolDefinitions`) for the prompt and for the
+  parser, and `parseReply` returns a reply that calls nothing else as its text, without a call
+  (`replyToolAnswer`). Keep that order. Converted after the checks, such an answer got no forcing retry and
+  no remote-artifact 502, a call that never closed after it was not asked for again, and the client got the
+  model's answer to the proxy's re-ask in place of its answer (#172's case, live). The models put the
+  answer's code blocks inside the block and open some with a bare ```` ``` ```` line, where `scanFences`
+  ends the block: read that way, 8 of 13 answers with a code block reached the client truncated.
+  `unwrapToolTextBlocks` (`fenced.ts`) counts instead: of the bare fences that close no block inside, the
+  last one closes the ```` ```reply ```` block when their number is odd, and an even number means it never
+  closed (1 of 30). It keeps the text beside a block and a second block, so don't pass on the first `reply`
+  call's text in its place. Nothing is added to an empty tool list, and a request's own tool named `reply`
+  is that request's, whose calls go to the client (`isSyntheticReply`). `scripts/reply-tool-probe.mjs`
+  repeats the runs. See docs/hypotheses.md §69.
 - **Array/object tool params come back in two shapes; the parser reads both.** The tools block shows
   `edits: <edits>`. Opus writes inline JSON (`edits: [{…}]`); Sonnet 4.6 writes a YAML block list under
   an empty `edits:`, which used to arrive as `edits: []` — 44 of its 47 pi `edit` calls, each a wasted

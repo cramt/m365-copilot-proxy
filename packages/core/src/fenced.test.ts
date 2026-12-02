@@ -21,6 +21,7 @@ import {
   transcriptStyleForVariant,
   codeModeShellScript,
   unwrapCodeModeShellScript,
+  unwrapToolTextBlocks,
 } from "./fenced.js";
 import type { ToolDef } from "./tools.js";
 
@@ -1422,5 +1423,81 @@ describe("the Windows PowerShell host note", () => {
   it("asks for full dotted .NET type names", () => {
     const note = hostPlatformNote({ type: "function", function: { name: "exec_command", description: "Runs a command.", parameters: { type: "object", properties: { cmd: { type: "string" } } } } }, "win32");
     expect(note).toContain("[System.Text.RegularExpressions.Regex]::Replace(...)");
+  });
+});
+
+describe("unwrapToolTextBlocks (the synthetic reply tool's block, hyp §69 F191)", () => {
+  const reply: ToolDef = {
+    type: "function",
+    function: { name: "reply", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
+  };
+  const specs = buildSpecMap([reply, bash]);
+  const unwrap = (text: string) => unwrapToolTextBlocks(text, specs, "reply");
+
+  it("replaces a block by its text and keeps the text around it", () => {
+    expect(unwrap("```reply\nHTTP 404 means Not Found.\n```")).toBe("HTTP 404 means Not Found.");
+    expect(unwrap("The build failed on the lint step.\n\n```reply\nShall I fix the lint errors?\n```"))
+      .toBe("The build failed on the lint step.\n\nShall I fix the lint errors?");
+    expect(unwrap("```reply\nHTTP 404 means Not Found.\n```\n\nThe server found no resource at that URL."))
+      .toBe("HTTP 404 means Not Found.\n\nThe server found no resource at that URL.");
+    expect(unwrap("```reply\nPart one.\n```\n\n```reply\nPart two.\n```")).toBe("Part one.\n\nPart two.");
+    const none = "No block here.\n```python\nprint(1)\n```";
+    expect(unwrap(none)).toBe(none);
+  });
+
+  it("ends a block at its last bare fence when blocks inside it open with a bare line", () => {
+    // `claude-sonnet`, Dec 2 2026: a ```python block, then the output in a block that opens with a bare line.
+    const answer = "Code:\n\n```python\nprint(1)\n```\n\nOutput:\n```\n1\n```\n\nDone.";
+    expect(unwrap("```reply\n" + answer + "\n```")).toBe(answer);
+    const sample = "Sample:\n\n```\n M a.py\n?? b.txt\n```\n\nTwo codes.";
+    expect(unwrap("```reply\n" + sample + "\n```")).toBe(sample);
+    const tree = "Layout:\n```\nsrc/\n```\nand:\n```\ndist/\n```\nThat is all.";
+    expect(unwrap("```reply\n" + tree + "\n```")).toBe(tree);
+  });
+
+  it("takes a block that never closed to the end of the text", () => {
+    expect(unwrap("```reply\nHTTP 404 means Not Found.")).toBe("HTTP 404 means Not Found.");
+    // `claude-sonnet`, Dec 2 2026: three ```bash blocks inside, and no closing fence.
+    const commands = "Create it:\n```bash\npython3 -m venv .venv\n```\n\nTip: name it .venv.";
+    expect(unwrap("```reply\n" + commands)).toBe(commands);
+    const sample = "Sample:\n```\nfoo\n```\nThat is all.";
+    expect(unwrap("```reply\n" + sample)).toBe(sample);
+    // A closer glued to the last line, as scanFences takes it.
+    expect(unwrap("```reply\nThe answer is 42.```")).toBe("The answer is 42.");
+  });
+
+  it("ends a block at the next reply opener", () => {
+    expect(unwrap("```reply\nA:\n```\nx\n```\nend A\n```\n\n```reply\nB:\n```\ny\n```\nend B\n```"))
+      .toBe("A:\n```\nx\n```\nend A\n\nB:\n```\ny\n```\nend B");
+    expect(unwrap("```reply\nA\n```reply\nB\n```")).toBe("A\nB");
+  });
+
+  it("leaves a call after the block as it is", () => {
+    expect(unwrap("```reply\nI'll list the files first.\n```\n\n```bash\nls -la\n```"))
+      .toBe("I'll list the files first.\n\n```bash\nls -la\n```");
+    expect(unwrap("```reply\nIt prints:\n```\nfoo\n```\nChecking it.\n```\n\n```bash\nls\n```"))
+      .toBe("It prints:\n```\nfoo\n```\nChecking it.\n\n```bash\nls\n```");
+    expect(unwrap("```reply\nI'll write the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello"))
+      .toBe("I'll write the file.\n```bash\ncat > a.txt <<'EOF'\nhello");
+    expect(unwrap("```bash\nls\n```\n```reply\nThe files are listed.\n```")).toBe("```bash\nls\n```\nThe files are listed.");
+  });
+
+  it("leaves a reply line inside another block as it is", () => {
+    const doc = "```markdown\nUse it like this:\n```reply\n<text>\n```\n```";
+    expect(unwrap(doc)).toBe(doc);
+    const heredoc = "```bash\ncat > README.md <<'EOF'\n```reply\n<text>\n```\nEOF\n```";
+    expect(unwrap(heredoc)).toBe(heredoc);
+  });
+
+  it("reads an opener as scanFences does", () => {
+    expect(unwrap("```Reply\nYes.\n```")).toBe("Yes.");
+    expect(unwrap("~~~reply\nYes.\n~~~")).toBe("Yes.");
+    // A longer fence: the three-backtick lines inside it are its text.
+    expect(unwrap("````reply\nUse:\n```\nfoo\n```\n````")).toBe("Use:\n```\nfoo\n```");
+    expect(unwrap("Sure: ```reply\nYes.\n```")).toBe("Sure:\nYes.");
+    expect(unwrap("- Answer:\n  ```reply\n  Yes.\n  ```")).toBe("- Answer:\nYes.");
+    // A fence line whose text reads as prose opens nothing.
+    const prose = "```Here is the plan for you\n```reply\nYes.\n```";
+    expect(unwrap(prose)).toBe("```Here is the plan for you\nYes.");
   });
 });

@@ -436,8 +436,8 @@ describe("the injected reply tool uses the same schema for prompting and parsing
   });
   afterEach(() => { vi.unstubAllEnvs(); scripted.queue = []; });
 
-  async function ask(replies: string[], stream: boolean, requestTools: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = tools) {
-    scripted.queue = replies.map(fullText => ({ fullText }));
+  async function ask(replies: Array<string | (typeof scripted.queue)[number]>, stream: boolean, requestTools: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = tools) {
+    scripted.queue = replies.map(reply => (typeof reply === "string" ? { fullText: reply } : reply));
     const response = await handleChatCompletion(ChatCompletionRequest.parse({
       model: "gpt-5.6-think-deeper", stream, tools: requestTools,
       messages: [{ role: "user", content: "inspect the files" }],
@@ -524,6 +524,100 @@ describe("the injected reply tool uses the same schema for prompting and parsing
         expect((await response.json()).error.type).toBe("damaged_tool_call");
       }
       expect(scripted.texts).toHaveLength(2);
+    });
+
+    it(`passes on an answer whole when its reply block holds a code block, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // `claude-sonnet`, Dec 2 2026: the sample's bare ``` line read as the end of the reply block.
+      const answer = "Here's a short sample:\n\n```\n M src/main.py\n?? notes.txt\n```\n\n` M` is a modified file and `??` an untracked one.";
+      expect((await ask(["```reply\n" + answer + "\n```"], stream)).content).toBe(answer);
+      // The same answer when the reply block's closing fence never came.
+      expect((await ask(["```reply\n" + answer], stream)).content).toBe(answer);
+      expect(scripted.texts).toHaveLength(2); // one turn each: no re-ask
+    });
+
+    it(`keeps the text beside a reply block, and every reply block, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect((await ask(["The build failed on the lint step.\n\n```reply\nShall I fix the lint errors?\n```"], stream)).content)
+        .toBe("The build failed on the lint step.\n\nShall I fix the lint errors?");
+      expect((await ask(["```reply\nPart one.\n```\n\n```reply\nPart two.\n```"], stream)).content).toBe("Part one.\n\nPart two.");
+    });
+
+    it(`forces a call after a give-up written in a reply block, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      vi.stubEnv("M365_NO_CONFAB_RETRY", "");
+      const msg = await ask(["```reply\nI can't access the files in this session. Please paste the contents of package.json.\n```", "```bash\ncat package.json\n```"], stream);
+      expect(scripted.texts).toHaveLength(2);
+      expect(scripted.texts[1]).toContain("ARE present on a real filesystem");
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("cat package.json");
+    });
+
+    it(`returns the 502 for a remote artifact named in a reply block, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      vi.stubEnv("M365_NO_CONFAB_RETRY", "");
+      const artifact = "```reply\nUpdated the plan. Download it: sandbox:/mnt/data/plan.md\n```";
+      scripted.queue = [{ fullText: artifact }, { fullText: artifact }];
+      const response = await handleChatCompletion(ChatCompletionRequest.parse({
+        model: "gpt-5.6-think-deeper", stream, tools,
+        messages: [{ role: "user", content: "update the plan" }],
+      }), new SessionPool());
+      const text = await response.text();
+      expect(text).toContain("file_mutation_without_local_tool");
+      if (!stream) expect(response.status).toBe(502);
+    });
+
+    it(`asks again for a call that never closed after a reply block, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const msg = await ask(["```reply\nI'll write the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello", "```bash\ncat > a.txt <<'EOF'\nhello\nEOF\n```"], stream);
+      expect(scripted.texts).toHaveLength(2);
+      expect(scripted.texts[1]).toContain("couldn't be read as a tool call");
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("cat > a.txt <<'EOF'\nhello\nEOF");
+      expect(msg.content).toBe("I'll write the file.");
+    });
+
+    it(`passes on the first reply when the re-ask is answered in a reply block (#172), stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const readme = "Here is the README:\n```text\n# Readme\n```bash\nnpm i\n```\nThen run npm test.\n";
+      const msg = await ask([readme, "```reply\nThat `bash` block was part of the README text you asked me to send back, not a command for you to run.\n```"], stream);
+      expect(scripted.texts).toHaveLength(2);
+      expect(msg.content).toBe(readme);
+    });
+
+    it(`passes on a call to the caller's own reply tool, stream=${stream}`, async () => {
+      const own: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = [...tools!, {
+        type: "function",
+        function: { name: "reply", description: "Post a reply in the thread", parameters: { type: "object", properties: { to: { type: "string" }, body: { type: "string" } } } },
+      }];
+      for (const option of ["", "1"]) {
+        vi.stubEnv("M365_INJECT_REPLY_TOOL", option);
+        const msg = await ask(["```reply\nto: #deploys\n\nDeployed to staging.\n```"], stream, own);
+        expect(msg.tool_calls).toHaveLength(1);
+        expect(msg.tool_calls[0].function.name).toBe("reply");
+        expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ to: "#deploys", body: "Deployed to staging." });
+      }
+    });
+
+    it(`doesn't show the reply tool to a request with an empty tool list, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      await ask(["HTTP 404 means Not Found."], stream, []);
+      expect(scripted.texts.at(-1)).not.toContain("```reply");
+    });
+
+    it(`parses the reply with the list that its prompt showed, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      // The option reads as off after the prompt was sent (M365_FRAMING_FILE can change it between two reads).
+      const msg = await ask([{ fullText: "```reply\nThe answer is ready.\n```", onRun: () => vi.stubEnv("M365_INJECT_REPLY_TOOL", "") }], stream);
+      expect(scripted.texts.at(-1)).toContain("```reply");
+      expect(msg.content).toBe("The answer is ready.");
+    });
+
+    it(`sends the text of a reply block before the call, and not the block after it, with a code block inside, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const msg = await ask(["```reply\nIt prints this:\n```\nfoo\n```\nChecking the files next.\n```\n\n```bash\nls\n```\n```reply\nThe files are listed.\n```"], stream);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
+      // The prose that leads into the call: what follows the example block (narration.ts).
+      expect(msg.content).toBe("Checking the files next.");
     });
   }
 

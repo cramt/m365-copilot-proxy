@@ -37,7 +37,9 @@ import {
   type PriorityAccessExhaustion,
   formatMessages,
   effectiveToolDefinitions,
-  firstToolCallSpan,
+  isSyntheticReply,
+  replyToolAnswer,
+  unwrapReplyBlocks,
   attachmentUrls,
   parseToolCalls,
   looksLikeConfabulation,
@@ -186,6 +188,16 @@ const UNSTREAMED_BUDGET_WAIT_LIMIT_MS = 2 * 60_000;
 
 type ChatBody = z.infer<typeof ChatCompletionRequest>;
 type ParsedMessage = ChatBody["messages"][number];
+
+/** A request's own tool list, and the list that its prompt shows the model: the
+ *  same tools, plus the synthetic `reply` tool when that option is on (core
+ *  effectiveToolDefinitions). The second is built once per request and both the
+ *  prompt and the parser get it, so the reply is parsed with the list that the
+ *  prompt showed. Everything that concerns the client's tools reads the first. */
+interface RequestTools {
+  own: Parameters<typeof parseToolCalls>[1];
+  shown: Parameters<typeof parseToolCalls>[1];
+}
 
 /** Adapt only existing recovery triggers, never infer a trigger from a tool name. */
 function recoveryPrompt(body: ChatBody, reason: "confab" | "remote" | "halluc", everActed: boolean): string {
@@ -596,16 +608,29 @@ const MAX_PARTS_SENDS = 2;
  *  `judged` is the text the give-up checks read. For a document it's only the
  *  opening paragraph: a give-up announces itself there, and everything after
  *  is document content ("if you can't access the API…") that must not trip a
- *  forcing retry. */
-function parseReply(text: string, tools: Parameters<typeof parseToolCalls>[1]): { parsed: ParseResult; judged: string | null } {
-  const effectiveTools = effectiveToolDefinitions(tools);
-  const parsed = parseToolCalls(text, effectiveTools);
-  if (isProseDocument(parsed, text, effectiveTools, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
+ *  forcing retry.
+ *
+ *  `text` is the reply as the handler reads it after this call. It is the reply
+ *  itself, except for an answer written with the synthetic `reply` tool
+ *  (M365_INJECT_REPLY_TOOL): a reply that calls nothing else is the model's
+ *  answer in text, so it comes back as that text and without a call. Every
+ *  check on a reply without a call then reads it: the re-ask for an unreadable
+ *  call, #172's rule for the answer to that re-ask, the forcing retry, the
+ *  remote-artifact check, plainFileNames. Parsed as a call and converted
+ *  afterwards, such an answer skipped all of them (#177, hypotheses §69). */
+function parseReply(text: string, tools: RequestTools): { parsed: ParseResult; judged: string | null; text: string } {
+  const parsed = parseToolCalls(text, tools.shown);
+  const answer = replyToolAnswer(text, parsed, tools.own, tools.shown);
+  if (answer !== null) {
+    log.info("Reply tool detected, converting to text response");
+    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: answer }, judged: answer, text: answer };
+  }
+  if (isProseDocument(parsed, text, tools.shown, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
     log.info(`Response is a prose document (${parsed.toolCalls.length} embedded fences), returning as text instead of executing`);
     const opening = text.split("```")[0].trim().split(/\n\s*\n/)[0];
-    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: text }, judged: opening };
+    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: text }, judged: opening, text };
   }
-  return { parsed, judged: parsed.textContent };
+  return { parsed, judged: parsed.textContent, text };
 }
 
 /** M365's web client renders `<File>notlar.docx</File>` as a file chip, and its
@@ -686,6 +711,7 @@ export async function handleChatCompletion(
     tools: promptMode === "lean" ? leanHarnessTools(request.tools) : request.tools,
   };
   if (promptMode !== "off") log.debug(`Harness prompt: ${promptMode}`);
+  const tools: RequestTools = { own: body.tools, shown: effectiveToolDefinitions(body.tools) };
   // The model ID names a backend: Chat, or the agent runtime's Cowork / Code (core backends.ts).
   const route = resolveModelRoute(request.model);
   if (route.error) {
@@ -800,7 +826,7 @@ export async function handleChatCompletion(
   // long for one turn (cut shorter once M365 has failed to keep a long opening
   // of this model's), with `then` after it.
   const formatWhole = (variant = framingVariant, then?: string | null): string => {
-    const plan = planFullPrompt(body.messages, body.tools, body.tool_choice, session.conversationId, variant, turnLimit(pool, model, chat));
+    const plan = planFullPrompt(body.messages, tools.shown, body.tool_choice, session.conversationId, variant, turnLimit(pool, model, chat));
     pendingParts = plan.parts;
     partsCarryHistory = plan.parts.length > 0;
     const prompt = then ? `${plan.final}\n\n${then}` : plan.final;
@@ -1544,7 +1570,6 @@ export async function handleChatCompletion(
   // caller). Tool mode ignores it: the raw text is parsed for tool-call fences and
   // can't be shown verbatim, so it stays fully buffered.
   async function produce(onDelta?: (delta: string) => void): Promise<Produced> {
-  const effectiveTools = effectiveToolDefinitions(body.tools);
   if (run) {
     // M365 never saw the write; the next delta starts at the run's result.
     conv.sentMessageCount = body.messages.length;
@@ -1577,13 +1602,12 @@ export async function handleChatCompletion(
     const result = await runBuffered();
     if ("error" in result) return failedRequest(result.error);
     conv.sentMessageCount = body.messages.length;
-    let fullText = stopAtFabricatedResult(result.fullText);
+    const raw = stopAtFabricatedResult(result.fullText);
+    log.debug("Raw response (tool mode):", trunc(raw, 1000));
+    let { parsed, judged, text: fullText } = parseReply(raw, tools);
     // The reply that answered the client, for what the model says beside its call
     // (toolTurnNarration): a re-ask's answer talks to the proxy, not the user.
     let saidIn = fullText;
-
-    log.debug("Raw response (tool mode):", trunc(fullText, 1000));
-    let { parsed, judged } = parseReply(fullText, body.tools);
     log.info(`Parse result: hasToolCalls=${parsed.hasToolCalls}, count=${parsed.toolCalls.length}`);
 
     // The reply tried to call a tool, but the call couldn't be read: ask for it
@@ -1606,13 +1630,12 @@ export async function handleChatCompletion(
       conv.sentMessageCount = body.messages.length;
       const firstCut = cutFabricated;
       const answer = stopAtFabricatedResult(retry.fullText);
-      const reread = parseReply(answer, body.tools);
+      const reread = parseReply(answer, tools);
       log.info(`After asking again: hasToolCalls=${reread.parsed.hasToolCalls}, count=${reread.parsed.toolCalls.length}`);
       log.debug("Answer to the re-ask:", trunc(answer, 1000));
       releaseReasoning(reread.parsed.hasToolCalls);
       if (reread.parsed.hasToolCalls) {
-        fullText = answer;
-        ({ parsed, judged } = reread);
+        ({ parsed, judged, text: fullText } = reread);
       } else {
         // An answer without a call replies to the note ("That `bash` block was part
         // of the README text…"), which the client never saw, and its chain of
@@ -1651,10 +1674,9 @@ export async function handleChatCompletion(
       const retry = await runBuffered(undefined, { forcing: true });
       if ("error" in retry) return { kind: "error", resp: retry.error };
       conv.sentMessageCount = body.messages.length;
-      fullText = stopAtFabricatedResult(retry.fullText);
+      ({ parsed, judged, text: fullText } = parseReply(stopAtFabricatedResult(retry.fullText), tools));
       // The first reply gave up, so what this one says is the model's to the user.
       saidIn = fullText;
-      ({ parsed, judged } = parseReply(fullText, body.tools));
       log.info(`After forcing retry: hasToolCalls=${parsed.hasToolCalls}, count=${parsed.toolCalls.length}`);
     }
 
@@ -1686,7 +1708,7 @@ export async function handleChatCompletion(
     // file 4 times in 4 that way (§40 F111). Don't run such a command: ask once,
     // in the same conversation, for it with full type names. If it comes back
     // damaged again, fail closed.
-    const firstRealCall = parsed.toolCalls.find(tc => tc.function.name !== "reply");
+    const firstRealCall = parsed.toolCalls.find(tc => !isSyntheticReply(tc, body.tools));
     const damaged = firstRealCall ? strippedTypeMember(firstRealCall, body.tools) : null;
     if (damaged) {
       log.info(`PowerShell command lost a [Type]: before ${damaged} to M365's post-processing — not running it, asking for it again`);
@@ -1694,9 +1716,8 @@ export async function handleChatCompletion(
       const retry = await runBuffered(undefined, { forcing: true });
       if ("error" in retry) return { kind: "error", resp: retry.error };
       conv.sentMessageCount = body.messages.length;
-      fullText = stopAtFabricatedResult(retry.fullText);
-      ({ parsed, judged } = parseReply(fullText, body.tools));
-      const retriedCall = parsed.toolCalls.find(tc => tc.function.name !== "reply");
+      ({ parsed, judged, text: fullText } = parseReply(stopAtFabricatedResult(retry.fullText), tools));
+      const retriedCall = parsed.toolCalls.find(tc => !isSyntheticReply(tc, body.tools));
       const still = retriedCall ? strippedTypeMember(retriedCall, body.tools) : null;
       log.info(`After the damaged-command retry: hasToolCalls=${parsed.hasToolCalls}, damaged=${still ?? "no"}`);
       if (still) {
@@ -1725,33 +1746,12 @@ export async function handleChatCompletion(
       }
     }
 
-    // Handle "reply" tool calls — convert to plain text
-    const replyCall = parsed.toolCalls.find(tc => tc.function.name === "reply");
-    const replyText = (call: typeof replyCall): string | null => {
-      if (!call) return null;
-      try {
-        const args = JSON.parse(call.function.arguments);
-        const value = args.text || args.message || args.content;
-        return typeof value === "string" ? value : null;
-      } catch {
-        return null;
-      }
-    };
+    // Beside a real call, the synthetic `reply` blocks aren't calls for the
+    // client: their text before the call is sent with it (below). A reply made
+    // of them alone is text by now (parseReply). A request's own `reply` tool is
+    // a real call.
     if (parsed.hasToolCalls) {
-      const realToolCalls = parsed.toolCalls.filter(tc => tc.function.name !== "reply");
-
-      if (replyCall && realToolCalls.length === 0) {
-        let replyText: string;
-        try {
-          const args = JSON.parse(replyCall.function.arguments);
-          replyText = args.text || args.message || args.content || fullText;
-        } catch {
-          replyText = fullText;
-        }
-        log.info("Reply tool detected, converting to text response");
-        return { kind: "text", text: replyText };
-      }
-
+      const realToolCalls = parsed.toolCalls.filter(tc => !isSyntheticReply(tc, body.tools));
       if (realToolCalls.length > 0) {
         parsed.toolCalls = realToolCalls;
       }
@@ -1797,17 +1797,13 @@ export async function handleChatCompletion(
       if (fixed.some((c, i) => c !== parsed.toolCalls[i])) log.info("A millisecond argument under 1000 read as seconds (e.g. Bash timeout: 30)");
       // What the model said it's doing goes beside the call, as Codex shows its own
       // models' commentary; the text after the call stays stripped (above).
-      // Unwrap only a leading reply fence in the original answer. The usual
-      // narration rules still discard post-call claims and re-ask commentary.
-      const saidCall = parseReply(saidIn, body.tools).parsed.toolCalls[0];
-      const saidReply = saidCall?.function.name === "reply" ? replyText(saidCall) : null;
-      const span = saidReply !== null ? firstToolCallSpan(saidIn, effectiveTools) : null;
-      const narrationSource = span
-        ? saidIn.slice(0, span.start) + saidReply + saidIn.slice(span.end)
-        : saidIn;
+      // With the synthetic `reply` tool the model writes that text in a ```reply
+      // block before the call, so the reply is read with those blocks replaced
+      // by their text. The usual rules still leave out what follows the call,
+      // the answer to a re-ask, and text that tells the user to run the block.
       const narration = process.env.M365_NO_NARRATION
         ? null
-        : toolTurnNarration(fullText, body.tools, narrationSource);
+        : toolTurnNarration(fullText, body.tools, unwrapReplyBlocks(saidIn, tools.own, tools.shown));
       return { kind: "tools", toolCalls: fixed, narration };
     }
     return { kind: "text", text: plainFileNames(fullText) };
@@ -1860,7 +1856,7 @@ export async function handleChatCompletion(
   const usage = (reply: string) => {
     const tokens = reportsUsage()
       ? {
-        prompt: (promptTokens ??= estimateTokens(formatMessages(body.messages, body.tools, body.tool_choice, undefined, framingVariant))),
+        prompt: (promptTokens ??= estimateTokens(formatMessages(body.messages, tools.shown, body.tool_choice, undefined, framingVariant))),
         completion: estimateTokens(reply),
       }
       : undefined;
