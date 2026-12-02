@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { parseToolCalls, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument } from "./tools.js";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { parseToolCalls, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions } from "./tools.js";
 import type { ToolDef } from "./tools.js";
 
 describe("parseToolCalls", () => {
@@ -124,6 +124,7 @@ describe("parseToolCalls", () => {
 });
 
 describe("M365_INJECT_REPLY_TOOL", () => {
+  afterEach(() => vi.unstubAllEnvs());
   // Lazily import formatMessages so we pick up the env var per test.
   async function importFormat() {
     const mod = await import("./tools.js");
@@ -141,6 +142,16 @@ describe("M365_INJECT_REPLY_TOOL", () => {
     },
   ];
   const userMsg = [{ role: "user" as const, content: "do a thing" }];
+
+  it("shares an injected schema without mutating tools or replacing a caller's reply", () => {
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+    const effective = effectiveToolDefinitions(sampleTools)!;
+    expect(sampleTools.map(t => t.function.name)).toEqual(["bash"]);
+    expect(effective.map(t => t.function.name)).toEqual(["reply", "bash"]);
+    expect(effectiveToolDefinitions(effective)).toBe(effective);
+    expect(effectiveToolDefinitions(undefined)).toBeUndefined();
+    expect(effective[1]).toBe(sampleTools[0]);
+  });
 
   it("does NOT inject the reply tool when the env var is unset", async () => {
     delete process.env.M365_INJECT_REPLY_TOOL;

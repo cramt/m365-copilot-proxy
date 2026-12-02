@@ -422,48 +422,111 @@ describe("a tool call the proxy can't read", () => {
 });
 
 describe("the injected reply tool uses the same schema for prompting and parsing", () => {
-  const tools = [{
+  const tools: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = [{
     type: "function",
     function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } },
   }];
 
-  afterEach(() => { delete process.env.M365_INJECT_REPLY_TOOL; scripted.queue = []; });
+  beforeEach(() => {
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "");
+    vi.stubEnv("M365_FRAMING_VARIANT", "baseline");
+    vi.stubEnv("M365_NO_CONFAB_RETRY", "1");
+    scripted.texts = [];
+    scripted.result = null;
+  });
+  afterEach(() => { vi.unstubAllEnvs(); scripted.queue = []; });
 
-  it("converts an advertised fenced reply into ordinary assistant text", async () => {
-    process.env.M365_INJECT_REPLY_TOOL = "1";
-    scripted.queue = [{ fullText: "```reply\nThe answer is ready.\n```" }];
-    const body = ChatCompletionRequest.parse({
-      model: "gpt-5.6-think-deeper",
-      stream: false,
-      tools,
-      messages: [{ role: "user", content: "give me the answer" }],
+  async function ask(replies: string[], stream: boolean, requestTools: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = tools) {
+    scripted.queue = replies.map(fullText => ({ fullText }));
+    const response = await handleChatCompletion(ChatCompletionRequest.parse({
+      model: "gpt-5.6-think-deeper", stream, tools: requestTools,
+      messages: [{ role: "user", content: "inspect the files" }],
+    }), new SessionPool());
+    expect(response.status).toBe(200);
+    if (!stream) return (await response.json()).choices[0].message;
+    const chunks = (await response.text()).split("\n")
+      .filter(line => line.startsWith("data: ") && line !== "data: [DONE]")
+      .map(line => JSON.parse(line.slice(6)));
+    expect(chunks.some(chunk => chunk.error)).toBe(false);
+    const deltas = chunks.map(chunk => chunk.choices?.[0]?.delta).filter(Boolean);
+    return {
+      content: deltas.map(delta => delta.content ?? "").join("") || null,
+      tool_calls: deltas.flatMap(delta => delta.tool_calls ?? []),
+    };
+  }
+
+  for (const stream of [false, true]) {
+    for (const setting of ["flag", "variant"]) {
+      it(`handles reply-only and mixed fences with ${setting}, stream=${stream}`, async () => {
+        vi.stubEnv(setting === "flag" ? "M365_INJECT_REPLY_TOOL" : "M365_FRAMING_VARIANT", setting === "flag" ? "1" : "reply_tool");
+        const reply = "```reply\nI will inspect the files first.\n```";
+        const only = await ask([reply], stream);
+        expect(only.content).toBe("I will inspect the files first.");
+        expect(only.tool_calls ?? []).toHaveLength(0);
+        expect(scripted.texts.at(-1)).toContain("```reply");
+        const mixed = await ask([`${reply}\n\`\`\`bash\nls -la\n\`\`\``], stream);
+        expect(mixed.content).toBe("I will inspect the files first.");
+        expect(mixed.tool_calls).toHaveLength(1);
+        expect(mixed.tool_calls[0].function.name).toBe("bash");
+        expect(JSON.parse(mixed.tool_calls[0].function.arguments).command).toBe("ls -la");
+      });
+    }
+
+    it(`keeps disabled fences literal and the JSON tolerance fallback, stream=${stream}`, async () => {
+      const literal = "```reply\nThe answer is ready.\n```";
+      expect((await ask([literal], stream)).content).toBe(literal);
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      expect((await ask(['{"tool":"reply","arguments":{"text":"The answer is ready."}}'], stream)).content).toBe("The answer is ready.");
     });
 
-    const response = await handleChatCompletion(body, new SessionPool());
-    expect(response.status).toBe(200);
-    const message = (await response.json()).choices[0].message;
-    expect(message.content).toBe("The answer is ready.");
-    expect(message.tool_calls).toBeUndefined();
-    expect(scripted.texts.at(-1)).toContain("```reply");
-  });
-
-  it("keeps reply narration when a reply block is followed by a real tool call", async () => {
-    process.env.M365_INJECT_REPLY_TOOL = "1";
-    scripted.queue = [{ fullText: "```reply\nI will inspect the files first.\n```\n```bash\nls -la\n```" }];
-    const body = ChatCompletionRequest.parse({
-      model: "gpt-5.6-think-deeper",
-      stream: false,
-      tools,
-      messages: [{ role: "user", content: "list files" }],
+    it(`does not narrate a reply after the real call, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const msg = await ask(["```bash\nls\n```\n```reply\nThe files have been listed.\n```"], stream);
+      expect(msg.content).toBeNull();
+      expect(msg.tool_calls).toHaveLength(1);
     });
 
-    const response = await handleChatCompletion(body, new SessionPool());
-    expect(response.status).toBe(200);
-    const message = (await response.json()).choices[0].message;
-    expect(message.content).toBe("I will inspect the files first.");
-    expect(message.tool_calls).toHaveLength(1);
-    expect(message.tool_calls[0].function.name).toBe("bash");
-  });
+    it(`keeps narration filtering and its opt-out, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const reply = "```reply\nRun this to list the files.\n```\n```bash\nls\n```";
+      expect((await ask([reply], stream)).content).toBeNull();
+      vi.stubEnv("M365_NO_NARRATION", "1");
+      expect((await ask(["```reply\nI will inspect the files.\n```\n```bash\nls\n```"], stream)).content).toBeNull();
+    });
+
+    it(`guards a damaged PowerShell call after reply and retains original narration, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const psTools: ReturnType<typeof ChatCompletionRequest.parse>["tools"] = [{ type: "function", function: { name: "exec_command", description: "Runs a PowerShell command", parameters: { type: "object", properties: { cmd: { type: "string" } } } } }];
+      const first = "```reply\nI will update the port.\n```\n```powershell\n$u = :Replace($c, '1', '2')\nSet-Content a.txt $u\n```";
+      const again = "```reply\nResending with the full type name.\n```\n```powershell\n$u = [System.Text.RegularExpressions.Regex]::Replace($c, '1', '2')\nSet-Content a.txt $u\n```";
+      const msg = await ask([first, again], stream, psTools);
+      expect(scripted.texts).toHaveLength(2);
+      expect(scripted.texts[1]).toContain("didn't run your last command");
+      expect(msg.content).toBe("I will update the port.");
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).cmd).toContain("[System.Text.RegularExpressions.Regex]::Replace(");
+    });
+
+    it(`fails closed when reply precedes a damaged retry too, stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const damaged = "```reply\nI will update the port.\n```\n```powershell\n$u = :Replace($c, '1', '2')\nSet-Content a.txt $u\n```";
+      scripted.queue = [{ fullText: damaged }, { fullText: damaged }];
+      const response = await handleChatCompletion(ChatCompletionRequest.parse({
+        model: "gpt-6.1-sol", stream,
+        tools: [{ type: "function", function: { name: "exec_command", description: "Runs a PowerShell command", parameters: { type: "object", properties: { cmd: { type: "string" } } } } }],
+        messages: [{ role: "user", content: "update the port" }],
+      }), new SessionPool());
+      if (stream) {
+        const text = await response.text();
+        expect(text).toContain('"type":"damaged_tool_call"');
+        expect(text).not.toContain('"tool_calls"');
+      } else {
+        expect(response.status).toBe(502);
+        expect((await response.json()).error.type).toBe("damaged_tool_call");
+      }
+      expect(scripted.texts).toHaveLength(2);
+    });
+  }
+
 });
 
 describe("the only-the-first-call-ran note", () => {

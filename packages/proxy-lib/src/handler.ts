@@ -37,6 +37,7 @@ import {
   type PriorityAccessExhaustion,
   formatMessages,
   effectiveToolDefinitions,
+  firstToolCallSpan,
   attachmentUrls,
   parseToolCalls,
   looksLikeConfabulation,
@@ -1685,7 +1686,8 @@ export async function handleChatCompletion(
     // file 4 times in 4 that way (§40 F111). Don't run such a command: ask once,
     // in the same conversation, for it with full type names. If it comes back
     // damaged again, fail closed.
-    const damaged = parsed.hasToolCalls ? strippedTypeMember(parsed.toolCalls[0], body.tools) : null;
+    const firstRealCall = parsed.toolCalls.find(tc => tc.function.name !== "reply");
+    const damaged = firstRealCall ? strippedTypeMember(firstRealCall, body.tools) : null;
     if (damaged) {
       log.info(`PowerShell command lost a [Type]: before ${damaged} to M365's post-processing — not running it, asking for it again`);
       text = strippedTypeMemberPrompt(damaged);
@@ -1694,7 +1696,8 @@ export async function handleChatCompletion(
       conv.sentMessageCount = body.messages.length;
       fullText = stopAtFabricatedResult(retry.fullText);
       ({ parsed, judged } = parseReply(fullText, body.tools));
-      const still = parsed.hasToolCalls ? strippedTypeMember(parsed.toolCalls[0], body.tools) : null;
+      const retriedCall = parsed.toolCalls.find(tc => tc.function.name !== "reply");
+      const still = retriedCall ? strippedTypeMember(retriedCall, body.tools) : null;
       log.info(`After the damaged-command retry: hasToolCalls=${parsed.hasToolCalls}, damaged=${still ?? "no"}`);
       if (still) {
         return {
@@ -1794,9 +1797,17 @@ export async function handleChatCompletion(
       if (fixed.some((c, i) => c !== parsed.toolCalls[i])) log.info("A millisecond argument under 1000 read as seconds (e.g. Bash timeout: 30)");
       // What the model said it's doing goes beside the call, as Codex shows its own
       // models' commentary; the text after the call stays stripped (above).
+      // Unwrap only a leading reply fence in the original answer. The usual
+      // narration rules still discard post-call claims and re-ask commentary.
+      const saidCall = parseReply(saidIn, body.tools).parsed.toolCalls[0];
+      const saidReply = saidCall?.function.name === "reply" ? replyText(saidCall) : null;
+      const span = saidReply !== null ? firstToolCallSpan(saidIn, effectiveTools) : null;
+      const narrationSource = span
+        ? saidIn.slice(0, span.start) + saidReply + saidIn.slice(span.end)
+        : saidIn;
       const narration = process.env.M365_NO_NARRATION
         ? null
-        : replyText(replyCall) ?? toolTurnNarration(fullText, effectiveTools, saidIn);
+        : toolTurnNarration(fullText, body.tools, narrationSource);
       return { kind: "tools", toolCalls: fixed, narration };
     }
     return { kind: "text", text: plainFileNames(fullText) };
