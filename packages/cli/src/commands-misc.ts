@@ -27,7 +27,7 @@ export const modelsCommand: Command = {
       }
       io.stdout(`Chat (default ${CHAT_DEFAULT_MODEL}; "allowance": each turn draws a small daily and weekly allowance, "credits": Copilot credits):\n`);
       for (const m of chat) io.stdout(`  ${m.id.padEnd(24)} ${m.window ? `${formatWindow(m.window)} tokens` : ""}${m.credits ? "  credits" : ""}${m.allowance ? `  allowance (${m.allowance})` : ""}\n`);
-      io.stdout(`Cowork / Code (credits; the strongest listed is the default, now usually ${pickRuntimeModel(null)}). Run --live for what's listed now:\n`);
+      io.stdout(`Cowork / Code (credits; default ${pickRuntimeModel(null)} at effort ${DEFAULT_EFFORT}, else the strongest listed). Run --live for what's listed now:\n`);
       for (const m of runtime) io.stdout(`  ${m.id.padEnd(24)} ${m.window ? `${formatWindow(m.window)} tokens` : ""}\n`);
       return 0;
     }

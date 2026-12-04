@@ -15,14 +15,14 @@ type Backend = "chat" | RuntimeMode;
 export const PROXY_FLAG: FlagSpec = { name: "proxy", type: "string", placeholder: "<url>", description: "Send Chat turns through a running proxy (e.g. http://127.0.0.1:4143/v1) instead of in process; env M365_COPILOT_API_PROXY" };
 
 const RUNTIME_FLAGS: FlagSpec[] = [
-  { name: "effort", type: "string", choices: EFFORTS, placeholder: "<level>", description: "Reasoning effort on cowork/code: low, medium, high (default), xhigh, max" },
+  { name: "effort", type: "string", choices: EFFORTS, placeholder: "<level>", description: "Reasoning effort on cowork/code: low, medium, high, xhigh (default), max" },
   { name: "fast", type: "boolean", description: "The Fast variant of the default runtime model: same model, faster, twice the credits" },
   { name: "timeout", type: "number", default: 30, placeholder: "<minutes>", description: "How long to wait for a runtime run" },
 ];
 
 function generateFlags(defaultBackend: Backend): FlagSpec[] {
   return [
-    { name: "model", short: "m", type: "string", placeholder: "<id>", description: `Model: ${CHAT_DEFAULT_MODEL} on chat; on cowork/code the runtime's strongest (Fable when listed, else Opus 5.5)` },
+    { name: "model", short: "m", type: "string", placeholder: "<id>", description: `Model: ${CHAT_DEFAULT_MODEL} on chat; on cowork/code Opus 5.5 (else the runtime's strongest)` },
     { name: "backend", short: "b", type: "string", choices: ["chat", "cowork", "code"], default: defaultBackend, placeholder: "<chat|cowork|code>", description: "Where it runs (cowork and code spend Copilot credits)" },
     { name: "input", short: "i", type: "list", placeholder: "<path>", description: "Attach a file: images, PDF, DOCX, XLSX, PPTX, text" },
     { name: "system", type: "string", placeholder: "<text>", description: "Instructions that come before the prompt" },

@@ -78,8 +78,8 @@ const FORCE_FLAG: FlagSpec = { name: "force", type: "boolean", description: "Rep
 
 const RUN_FLAGS: FlagSpec[] = [
   { name: "backend", short: "b", type: "string", choices: ["cowork", "code"], default: "cowork", placeholder: "<cowork|code>", description: "Cowork (documents, research, web) or Code (coding)" },
-  { name: "model", short: "m", type: "string", placeholder: "<id>", description: "The runtime's model (default: its strongest, Fable when listed, else Opus 5.5); `m365-copilot-api models --live` lists them" },
-  { name: "effort", type: "string", choices: EFFORTS, placeholder: "<level>", description: "Reasoning effort: low, medium, high (default), xhigh, max" },
+  { name: "model", short: "m", type: "string", placeholder: "<id>", description: "The runtime's model (default: Opus 5.5, else the strongest the runtime lists); `m365-copilot-api models --live` lists them" },
+  { name: "effort", type: "string", choices: EFFORTS, placeholder: "<level>", description: "Reasoning effort: low, medium, high, xhigh (default), max" },
   { name: "fast", type: "boolean", description: "The default model's Fast variant: same model, faster, twice the credits" },
   { name: "input", short: "i", type: "list", placeholder: "<path>", description: "Upload a file into the task's workspace" },
   { name: "stdin", type: "boolean", description: "Read the task (or the rest of it) from stdin" },
@@ -154,7 +154,7 @@ export const agentRunCommand: Command = {
 
 export const agentStatusCommand: Command = {
   name: "agent status",
-  summary: "A task's latest run: state, text, the agent's steps, credits",
+  summary: "A task's latest run: state, text, the agent's steps, model and effort, credits",
   args: "<id>",
   flags: [
     { name: "wait", short: "w", type: "boolean", description: "Wait until the run ends" },
@@ -187,12 +187,13 @@ export const agentStatusCommand: Command = {
       const snapshot = (latest?.snapshot ?? {}) as Record<string, unknown>;
       const cost = typeof snapshot.costCredits === "number" ? snapshot.costCredits : null;
       const model = typeof snapshot.activeModel === "string" ? snapshot.activeModel : null;
+      const effort = typeof snapshot.reasoningEffort === "string" && snapshot.reasoningEffort ? snapshot.reasoningEffort : null;
       const task = (latest?.task ?? {}) as Record<string, unknown>;
       const title = state.title ?? (typeof task.title === "string" ? task.title : null);
-      const report = { id: conv.key, backend: conv.mode, status: state.status, title, model, text: state.text, steps: state.steps, tool_calls: state.toolCalls, credits: state.credits, task_credits: cost, message_id: state.messageId, error: state.error };
+      const report = { id: conv.key, backend: conv.mode, status: state.status, title, model, effort, text: state.text, steps: state.steps, tool_calls: state.toolCalls, credits: state.credits, task_credits: cost, message_id: state.messageId, error: state.error };
       if (ctx.format === "json") io.stdout(jsonLine(report));
       else {
-        const parts = [conv.mode, ...(model ? [model] : []), state.status, `${state.steps.length} step${state.steps.length === 1 ? "" : "s"}`, `${+(cost ?? state.credits).toFixed(2)} credits${cost !== null ? " (task)" : ""}`];
+        const parts = [conv.mode, ...(model ? [model] : []), ...(effort ? [`effort ${effort}`] : []), state.status, `${state.steps.length} step${state.steps.length === 1 ? "" : "s"}`, `${+(cost ?? state.credits).toFixed(2)} credits${cost !== null ? " (task)" : ""}`];
         io.stderr(`[${parts.join(" · ")}]${title ? ` ${title}` : ""}\n`);
         for (const s of state.steps) io.stderr(`- ${s.tool}${s.detail ? `: ${s.detail}` : ""}\n`);
         if (state.text) io.stdout(state.text.endsWith("\n") ? state.text : `${state.text}\n`);

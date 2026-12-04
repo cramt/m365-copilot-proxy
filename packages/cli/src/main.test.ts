@@ -83,15 +83,15 @@ describe("m365-copilot-api", () => {
     expect(unknown.stderr).toContain('unknown agent "vim"');
   });
 
-  it("runs a task on the runtime's strongest model: the text to stdout, the agent's steps and the summary to stderr", async () => {
+  it("runs a task on Opus 5.5 at effort xhigh: the text to stdout, the agent's steps and the summary to stderr", async () => {
     const seen: { url: string; init: RequestInit }[] = [];
     const r = await run(["agent", "run", "Say hello"], { runtime: fakeRuntime(seen) });
     expect(r.code).toBe(0);
     expect(r.stdout).toBe("Hello world\n");
     expect(r.stderr).toContain("- Bash: Checking");
-    expect(r.stderr).toMatch(/\[cowork · opus-5\.5 · completed · 1 tool call · 1\.5 credits · id [0-9a-f-]{36}\]/);
+    expect(r.stderr).toMatch(/\[cowork · opus-5\.5 · effort xhigh · completed · 1 tool call · 1\.5 credits · id [0-9a-f-]{36}\]/);
     const message = seen.find((s) => s.url.endsWith("/v1/messages"));
-    expect((message?.init.headers as Record<string, string>)["x-container-config"]).toContain("model=opus-5.5:copilot;reasoningEffort=high");
+    expect((message?.init.headers as Record<string, string>)["x-container-config"]).toContain("model=opus-5.5:copilot;reasoningEffort=xhigh");
   });
 
   it("queues a task under --background and prints only its ID", async () => {

@@ -7,9 +7,10 @@ const model = (id: string, efforts = ["low", "medium", "high", "xhigh", "max"]):
 const DEC_3 = ["gpt-6.2-sol-substrate", "gpt-6.2-sol-fast", "gpt-6.2-astra", "opus-5.5", "opus-5.5-fast", "sonnet-5.5"].map((id) => model(id));
 
 describe("pickRuntimeModel", () => {
-  it("defaults to the strongest model the catalog lists: Opus 5.5 now, Fable once it's listed", () => {
+  it("defaults to Opus 5.5 while the catalog lists it, else the strongest model it lists", () => {
     expect(pickRuntimeModel(DEC_3)).toBe("opus-5.5");
-    expect(pickRuntimeModel([...DEC_3, model("fable-5.2")])).toBe("fable-5.2");
+    expect(pickRuntimeModel([...DEC_3, model("fable-5.2")])).toBe("opus-5.5");
+    expect(pickRuntimeModel([model("fable-5.2"), ...DEC_3.filter((m) => !m.id.startsWith("opus"))])).toBe("fable-5.2");
     expect(pickRuntimeModel(DEC_3.filter((m) => !m.id.startsWith("opus")))).toBe("gpt-6.2-astra");
   });
 
@@ -33,6 +34,6 @@ describe("pickEffort", () => {
   it("keeps an effort the model supports and lowers one it doesn't to the most it takes", () => {
     expect(pickEffort(model("opus-5.5"), "max")).toEqual({ effort: "max", lowered: false });
     expect(pickEffort(model("gpt-6.2-sol-substrate", ["low", "medium", "high", "xhigh"]), "max")).toEqual({ effort: "xhigh", lowered: true });
-    expect(pickEffort(undefined)).toEqual({ effort: "high", lowered: false });
+    expect(pickEffort(undefined)).toEqual({ effort: "xhigh", lowered: false });
   });
 });

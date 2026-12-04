@@ -80,7 +80,7 @@ export async function runOnRuntime(ctx: Context, task: RuntimeTask): Promise<Run
     throw new CliError("usage", `${model} isn't in the agent runtime's catalog now (${catalog.models.map((m) => m.id).join(", ")})`, { hints: ["Run `m365-copilot-api models --live`."] });
   }
   const { effort, lowered } = pickEffort(entry, task.effort ?? DEFAULT_EFFORT);
-  if (lowered) io.stderr(`m365-copilot-api: ${model} takes effort up to ${effort}; using ${effort}.\n`);
+  if (lowered && task.effort) io.stderr(`m365-copilot-api: ${model} takes effort up to ${effort}; using ${effort}.\n`);
 
   let conv: Conversation;
   if (task.session) {
@@ -151,7 +151,7 @@ export function reportRun(ctx: Context, report: RuntimeReport, { background = fa
     io.stderr(`m365-copilot-api: queued on ${report.backend} (${report.model}, effort ${report.effort}). Follow it with \`m365-copilot-api agent status ${report.id} --wait\`.\n`);
     return;
   }
-  const parts = [report.backend, report.model, report.status];
+  const parts = [report.backend, report.model, `effort ${report.effort}`, report.status];
   if (report.tool_calls !== null) parts.push(`${report.tool_calls} tool call${report.tool_calls === 1 ? "" : "s"}`);
   parts.push(`${+report.credits.toFixed(2)} credits`);
   parts.push(report.deleted ? `task deleted${report.files_deleted ? " with its files" : ""}` : `id ${report.id}`);
