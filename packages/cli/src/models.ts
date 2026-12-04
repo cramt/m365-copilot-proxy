@@ -1,0 +1,81 @@
+import { z } from "zod/v4";
+
+// Which model a command runs on when the user names none.
+//
+// Cowork and Code charge Copilot credits against a monthly budget (1,000,000 on
+// the account this was built on), so the default there is the strongest model
+// the runtime's live catalog has: Fable when it's listed, else Opus 5.5. Chat
+// defaults to GPT-6.2 Sol, which no priority-access budget meters
+// (docs/m365-copilot-api.md §14, docs/hypotheses.md §48).
+
+export const CHAT_DEFAULT_MODEL = "gpt-6.2-sol";
+
+/** Strongest first. A Fast variant is the same model served faster at twice the credits: `--fast` picks it. */
+export const RUNTIME_PREFERENCE: readonly RegExp[] = [
+  /fable/i,
+  /^opus-5\.5$/,
+  /^gpt-6\.2-astra$/,
+  /^sonnet-5\.5$/,
+  /^gpt-6\.2-sol(-substrate)?$/,
+];
+
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const DEFAULT_EFFORT: Effort = "high";
+
+export const RuntimeModel = z.object({
+  id: z.string().min(1),
+  display_name: z.string().optional(),
+  description: z.string().optional(),
+  provider: z.string().optional(),
+  orchestrator_type: z.string().optional(),
+  default_effort_level: z.string().optional(),
+  supported_effort_levels: z.array(z.string()).optional(),
+  llm_health_bucket: z.string().optional(),
+  fast_mode: z.boolean().optional(),
+  usage_multiplier: z.number().optional(),
+}).passthrough();
+export type RuntimeModel = z.infer<typeof RuntimeModel>;
+
+export const RuntimeCatalog = z.object({
+  models: z.array(RuntimeModel).default([]),
+  auto_health_buckets: z.array(z.string()).optional(),
+}).passthrough();
+export type RuntimeCatalog = z.infer<typeof RuntimeCatalog>;
+
+/**
+ * The model a runtime command runs on: the one named (`toRuntimeId` maps Chat
+ * names such as `claude-opus-5.5` to the runtime's `opus-5.5`: core's
+ * runtimeModelFor), else the catalog's strongest, its Fast variant under
+ * `fast`. Without a catalog (dry runs, an unreachable `/v1/models`) the
+ * fallback is Opus 5.5.
+ */
+export function pickRuntimeModel(
+  catalog: readonly RuntimeModel[] | null,
+  named?: string,
+  fast = false,
+  toRuntimeId: (model: string) => string = (m) => m,
+): string {
+  if (named?.trim()) return toRuntimeId(named.trim().replace(/\((chat|cowork|code)\).*$/i, ""));
+  const ids = (catalog ?? []).map((m) => m.id);
+  for (const pattern of RUNTIME_PREFERENCE) {
+    const base = ids.find((id) => pattern.test(id) && !/-fast$/.test(id));
+    if (!base) continue;
+    if (fast && ids.includes(`${base}-fast`)) return `${base}-fast`;
+    return base;
+  }
+  const anyModel = ids.find((id) => fast || !/-fast$/.test(id)) ?? ids[0];
+  return anyModel ?? (fast ? "opus-5.5-fast" : "opus-5.5");
+}
+
+/**
+ * The effort to send: the one asked for, lowered to the most the model
+ * supports (GPT-6.2 Sol stops at xhigh) when the catalog says what that is.
+ */
+export function pickEffort(model: RuntimeModel | undefined, asked: Effort = DEFAULT_EFFORT): { effort: Effort; lowered: boolean } {
+  const supported = (model?.supported_effort_levels ?? []).filter((e): e is Effort => (EFFORTS as readonly string[]).includes(e));
+  if (supported.length === 0 || supported.includes(asked)) return { effort: asked, lowered: false };
+  const rank = EFFORTS.indexOf(asked);
+  const below = supported.filter((e) => EFFORTS.indexOf(e) <= rank).sort((a, b) => EFFORTS.indexOf(b) - EFFORTS.indexOf(a));
+  return { effort: below[0] ?? supported[0], lowered: true };
+}

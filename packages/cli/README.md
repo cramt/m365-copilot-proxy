@@ -1,0 +1,118 @@
+# m365-copilot-api
+
+Microsoft 365 Copilot from the shell, for you and for the coding agent you already use (Claude Code,
+Codex, GitHub Copilot, pi, …): a stateless CLI plus an agent skill, modelled on Google's
+[gemini-api-cli](https://github.com/google-gemini/gemini-api-cli).
+
+It runs on your own work account, through two M365 surfaces:
+
+| Backend | What runs | Cost | Good for |
+|---|---|---|---|
+| `chat` | Copilot Chat models (`gpt-6.2-sol` by default; `claude-opus-5.5`, `claude-sonnet-5.5`, `gpt-6.2-astra`, …) | no credits; M365 throttles conversations started | quick questions, second opinions, reviews of a pasted diff, images |
+| `cowork` | Copilot's agent runtime: the strongest model it lists (Opus 5.5 now; Fable when it appears) with Bash, web search and the Word/Excel/PowerPoint/PDF skills, in a cloud workspace | Copilot credits | research, documents, files, very long inputs (~1.6M characters on Claude) |
+| `code` | the same runtime, set up for coding | Copilot credits | coding tasks done in the runtime's workspace |
+
+No proxy has to be running: Chat turns go through the proxy's own handler in process (or through a
+running proxy with `--proxy`), and Cowork/Code turns go straight to the agent runtime. Sign-in is the
+proxy's (`~/.config/opencode-m365`, see the [main README](../../README.md#authentication)).
+
+## Install
+
+```sh
+pnpm install && pnpm build          # in this repo
+node packages/cli/dist/cli.mjs --help
+# put it on PATH (macOS/Linux; ~/.local/bin on PATH):
+ln -s "$PWD/packages/cli/dist/cli.mjs" ~/.local/bin/m365-copilot-api
+m365-copilot-api install-skill --global     # teach Claude Code, Codex, GitHub Copilot and pi to use it, in every project
+```
+
+On Windows, put two shims in a directory on PATH (such as `%USERPROFILE%\.local\bin`), as npm does: a
+`m365-copilot-api.cmd` for cmd and PowerShell, and an extensionless `m365-copilot-api` with LF line
+endings for Git Bash, which Claude Code's Bash tool runs:
+
+```text
+m365-copilot-api.cmd    @node "C:\path\to\m365-copilot-proxy\packages\cli\dist\cli.mjs" %*
+m365-copilot-api        #!/bin/sh
+                        exec node "C:/path/to/m365-copilot-proxy/packages/cli/dist/cli.mjs" "$@"
+```
+
+Sign-in reads the same environment as the proxy. If your proxy's start script sets `CHROMIUM_PATH` or
+`M365_LOGIN_UA` for its browser sign-in, set them in the shims too: the CLI needs them only when the cached
+token can't be refreshed.
+
+`install-skill` writes one `SKILL.md` per skills directory (`--agent` takes `claude-code`, `codex`,
+`github-copilot`, `pi`, `cursor`, `gemini-cli`, `opencode`, `amp`, or `all`; agents as plain words work too,
+which is what PowerShell makes of an unquoted `--agent a,b`). Run it again after an update.
+
+## Commands
+
+```text
+m365-copilot-api generate [prompt]          Ask a model; the answer streams to stdout (-b chat|cowork|code, -i file, --stdin)
+m365-copilot-api analyze [question] -i f    A question over files (PDF, DOCX, XLSX, PPTX, images, text), in the runtime's workspace
+m365-copilot-api image [prompt]             Draw a picture (M365's image tool); writes it, prints the path
+m365-copilot-api agent run [task]           A task for Cowork (default) or Code: streams it, or --background prints its ID
+m365-copilot-api agent status <id>          The task's latest run: state, text, the agent's steps, credits (--wait blocks)
+m365-copilot-api agent files <id>           The task's files in your OneDrive: input/ (uploads), output/ (what it made)
+m365-copilot-api agent download <id>        Downloads output/ (the .docx/.xlsx/.pptx the agent made) and prints the paths
+m365-copilot-api agent list                 Your Cowork and Code tasks, newest first
+m365-copilot-api agent delete <id>...       Deletes tasks (this also ends a run still going: there's no stop call); --files: their OneDrive folders too
+m365-copilot-api models [--live]            Chat models, and the runtime's catalog now
+m365-copilot-api whoami                     The account, the runtime endpoint, the Copilot credit budget
+m365-copilot-api install-skill              The SKILL.md for coding agents (--agent, --global, --dry-run)
+```
+
+Every command takes `-o json` (one JSON object on stdout), `--dry-run` (the requests it would send; no
+sign-in, no network), `--agent-mode` (errors as one JSON object on stderr) and `--help`;
+`m365-copilot-api --usage` prints the whole surface as JSON. Exit codes: 0 ok, 1 runtime/API error, 2 usage
+error, 3 sign-in error. A run that ended `failed` exits 0 under `agent run`/`agent status`; read its
+`status`.
+
+Stdout carries only the result (the answer, a path, the JSON); the runtime agent's steps (`- Bash: …`,
+`- web_search: …`) and the run's summary (`[cowork · opus-5.5 · completed · 3 tool calls · 20.1 credits
+· id …]`) go to stderr.
+
+## Examples
+
+```sh
+git diff | m365-copilot-api generate "Review this diff for bugs" --stdin -m claude-opus-5.5
+
+m365-copilot-api analyze -i contract.pdf "List the termination clauses with page numbers"
+
+ID=$(m365-copilot-api agent run "Turn sales.csv into a one-page summary.docx" -i sales.csv --background)
+m365-copilot-api agent status "$ID" --wait
+m365-copilot-api agent download "$ID" --out ./reports           # ./reports/summary.docx
+m365-copilot-api agent run "Add the totals as a fourth bullet" --session "$ID" --download ./reports
+m365-copilot-api agent delete "$ID" --files                     # the task, and its OneDrive folder
+m365-copilot-api agent run "Write a CSV dedup CLI in Python, with tests; show the code" --backend code --rm
+```
+
+## Defaults
+
+- **Runtime model:** the strongest the live catalog (`GET /v1/models`) lists, in this order: Fable,
+  Opus 5.5, GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol. `--fast` takes the same model's Fast variant (twice
+  the credits). Effort `high` (`--effort low|medium|high|xhigh|max`; lowered to what the model takes).
+- **Chat model:** `gpt-6.2-sol`, which no priority-access budget meters. Chat turns are sent with Work
+  IQ off (`M365_WORK_IQ=0`), so M365 doesn't search your OneDrive/SharePoint on its own.
+- **Tasks:** `agent run` keeps its task (it shows in the Copilot app, and `--session` continues it);
+  `--rm` deletes it when the run ends. `analyze` and runtime `generate` delete theirs unless `--keep`.
+  Deleting a task (here or in the web app) leaves its OneDrive folder; these commands delete the folder
+  too when the runtime has already recorded it, and otherwise say which uploads stay.
+
+## What it costs
+
+Chat turns cost no credits. Every Cowork/Code turn is charged to your Copilot credits (`m365-copilot-api
+whoami` shows the monthly budget). Measured Dec 3 2026 on Opus 5.5: a short analysis of a CSV 16 credits,
+a Word document from a CSV 61, an edit to it 75, a small coding task on Code 11–14.
+
+## Limits
+
+- Files the Code agent writes stay in its cloud workspace: Code tasks get no OneDrive folder, so ask for
+  the code in the reply. Cowork saves the documents it makes to the task's `output/` folder.
+- The runtime agent can't see your machine; attach what it needs with `-i` (up to 50 MB a file). Files
+  you attach are copied to your OneDrive, into the task's folder (`input/`), as the Cowork web app does.
+  The runtime records that folder only when the task's container idles (about 5 minutes after a run)
+  or with the first document the agent makes, so `agent delete <id> --files` can remove it from then
+  on; a task deleted at once (`analyze`) can leave the folder behind.
+- Each Chat call opens a new M365 conversation, and M365 throttles conversations started: run calls
+  one at a time.
+- Startup takes a few seconds on commands that talk to M365 (loading the sign-in library).

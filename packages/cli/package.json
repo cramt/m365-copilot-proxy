@@ -1,0 +1,36 @@
+{
+  "name": "@m365-copilot/cli",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "m365-copilot-api: Microsoft 365 Copilot (Chat, Cowork, Code) for the coding agent you already use, as a shell CLI and an agent skill",
+  "bin": {
+    "m365-copilot-api": "./dist/cli.mjs"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.mjs",
+      "types": "./dist/index.d.mts"
+    }
+  },
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown src/index.ts src/cli.ts --format esm --dts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@m365-copilot/core": "workspace:*",
+    "@m365-copilot/proxy-lib": "workspace:*",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

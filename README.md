@@ -62,6 +62,7 @@ answer goes out only with a call from that answer, once that answer's turn has e
 ```
 @m365-copilot/core          — Shared: auth, WebSocket client, tool formatting, proxy server, agent management, session
 ├── @m365-copilot/proxy     — Standalone HTTP proxy binary
+├── @m365-copilot/cli       — m365-copilot-api: Chat, Cowork and Code from the shell, plus an agent skill
 └── @m365-copilot/openclaw-plugin  — OpenClaw config generator + setup CLI + skill
 ```
 
@@ -365,6 +366,17 @@ without the tool agent GPT models need `M365_FRAMING_VARIANT=relay_batch` and
 `M365_NO_CODE_INTERPRETER=1`. Full setup, what the proxy does
 for these clients, and the known limits are in [docs/claude-code-codex.md](docs/claude-code-codex.md);
 a step-by-step install from scratch, Windows and macOS, is [docs/setup.md](docs/setup.md).
+
+### 5b. Use from the shell: `m365-copilot-api`
+
+To use M365 *beside* your agent rather than as its model, the `m365-copilot-api` CLI
+([packages/cli](packages/cli/README.md), after Google's
+[gemini-api-cli](https://github.com/google-gemini/gemini-api-cli)) runs Chat, Cowork and Code
+from the shell with no proxy running, and `m365-copilot-api install-skill` teaches Claude Code, Codex,
+GitHub Copilot and pi when to call it: a second model's review (`m365-copilot-api generate`), questions
+over PDFs and Office files (`analyze -i`), and tasks for the Cowork agent whose Word, Excel and
+PowerPoint files it downloads (`agent run … --download`). On Cowork and Code it defaults to the
+strongest model the runtime lists (Opus 5.5 now).
 
 ### 6. Run on NixOS (systemd service)
 

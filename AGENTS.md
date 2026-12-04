@@ -130,6 +130,7 @@ hypothesis that teaches us something.
 | `@m365-copilot/proxy-lib` | OpenAI↔M365 translation: framework-free `createApp()` fetch handler, `SessionPool`, handler, tool-call parsing |
 | `@m365-copilot/proxy` | standalone **Nitro** service / proxy binary (`m365-proxy`); file-based `routes/`, startup-auth `plugins/`, builds to `.output/` |
 | `@m365-copilot/openclaw-plugin` | OpenClaw config generator + setup CLI |
+| `@m365-copilot/cli` | `m365-copilot-api`: Chat (in-process proxy-lib) and Cowork/Code (agent runtime direct) from the shell, task files via Graph, and its agent skill (`install-skill`); every Cowork/Code call spends credits |
 
 `scripts/` holds RE probes + dev tools (`_probe-chat` helper, `proxy-verify`,
 frame/optionsSets/tone probes, `gateway-*` captures) and **`scripts/bench/`** — the
