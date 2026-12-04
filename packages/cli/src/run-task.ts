@@ -106,11 +106,13 @@ export async function runOnRuntime(ctx: Context, task: RuntimeTask): Promise<Run
   timer.unref?.();
   let streamed = "";
   let state: RunState;
+  let lastByte = Date.now();
   try {
-    state = await readRun(client.events(conv, eventId, ac.signal), {
+    state = await readRun(client.events(conv, eventId, ac.signal, () => { lastByte = Date.now(); }), {
       messageId,
       follow: true,
       signal: ac.signal,
+      lastActivity: () => lastByte,
       onText: task.stream ? (t) => { streamed += t; io.stdout(t); } : undefined,
       onStep: task.stream ? (s) => io.stderr(`- ${s.tool}${s.detail ? `: ${s.detail}` : ""}\n`) : undefined,
     });

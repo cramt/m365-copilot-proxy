@@ -234,16 +234,17 @@ export class RuntimeClient {
 
   /**
    * The conversation's events from `lastEventId` on (`0-0`: from its first
-   * turn). The stream stays open; abort `signal` to close it.
+   * turn). The stream stays open; abort `signal` to close it. `onBytes` runs on
+   * every chunk, the 30-second keep-alives included (readRun's `lastActivity`).
    */
-  async *events(conv: Conversation, lastEventId: string, signal?: AbortSignal): AsyncGenerator<SseEvent> {
+  async *events(conv: Conversation, lastEventId: string, signal?: AbortSignal, onBytes?: () => void): AsyncGenerator<SseEvent> {
     const headers = await this.headers(conv, undefined, undefined, { accept: "text/event-stream", "last-event-id": lastEventId, "cache-control": "no-cache" });
     const res = await this.send("GET", "/v1/subscribe", headers, undefined, undefined, signal);
     if (this.options.dryRun) return;
     if (!res.ok || !res.body) throw runtimeHttpError(res.status, await res.text().catch(() => ""), "Reading the run");
     const { sseEvents } = await loadCore();
     try {
-      yield* sseEvents(res.body as unknown as AsyncIterable<Uint8Array>);
+      yield* sseEvents(res.body as unknown as AsyncIterable<Uint8Array>, onBytes);
     } catch (err) {
       if (!signal?.aborted) throw err;
     }
@@ -330,13 +331,19 @@ export interface RunState {
 }
 
 export interface ReadRunOptions {
-  /** Follow this message's run; without one, the conversation's latest run. */
+  /** Follow this message's run; without one, the conversation's latest run (or its latest queued message). */
   messageId?: string;
   /** Keep reading until the run ends; otherwise stop once the replay has caught up. */
   follow?: boolean;
   signal?: AbortSignal;
   onText?: (delta: string) => void;
   onStep?: (step: RunStep) => void;
+  /**
+   * When bytes last came on the stream, keep-alives included (RuntimeClient.events' `onBytes`).
+   * Under `follow`, a run whose stream still sends keep-alives isn't idle: its agent can run a
+   * tool for minutes without an event.
+   */
+  lastActivity?: () => number;
   /** Clock, for tests. */
   now?: () => number;
   caughtUpMs?: number;
@@ -367,24 +374,41 @@ export async function readRun(events: AsyncIterable<SseEvent>, options: ReadRunO
   let endedAt = 0;
   let costSeen = false;
   let firstAt = 0;
+  // Reading a conversation back: the latest message queued (`q`). One whose run hasn't
+  // started (a follow-up sent with --background) is the one to report or wait for.
+  let queued: string | null = null;
 
   const iterator = events[Symbol.asyncIterator]();
+  // A wait that times out leaves its next() pending; the next wait takes it over, so no event is lost.
+  let pending: Promise<IteratorResult<SseEvent>> | null = null;
+  const nextEvent = async (ms: number): Promise<IteratorResult<SseEvent> | "timeout"> => {
+    pending ??= iterator.next();
+    const result = await within(pending, ms);
+    if (result !== "timeout") pending = null;
+    return result;
+  };
   try {
     for (;;) {
       if (options.signal?.aborted) break;
       const ended = state.status === "completed" || state.status === "failed";
-      if (ended && (costSeen || now() - endedAt >= COST_GRACE_MS)) break;
-      if (!ended && !options.follow && firstAt && now() - firstAt >= snapshotMs) break;
-      const wait = ended
+      const awaitingQueued = !fixed && queued !== null && queued !== state.messageId;
+      // A run this process started is done once it has ended and its charge has come. Reading
+      // back, a run that has ended isn't the end: later runs in the history replay after it.
+      if (fixed && ended && (costSeen || now() - endedAt >= COST_GRACE_MS)) break;
+      if (!fixed && !options.follow && firstAt && now() - firstAt >= snapshotMs) break;
+      const wait = fixed && ended
         ? Math.max(0, COST_GRACE_MS - (now() - endedAt))
         : options.follow
-          ? idleMs
+          ? (!fixed && ended && !awaitingQueued ? caughtUpMs : idleMs)
           : firstAt
             ? Math.min(caughtUpMs, Math.max(0, snapshotMs - (now() - firstAt)))
             : Math.max(caughtUpMs, FIRST_EVENT_MS);
-      const next = await nextWithin(iterator, wait);
+      const next = await nextEvent(wait);
       if (next === "timeout") {
-        if (!ended && options.follow) state.error = { code: "stream_idle", message: `No event from the agent runtime for ${Math.round(idleMs / 1000)} s.` };
+        const done = !options.follow || (fixed ? ended : ended && !awaitingQueued);
+        if (done) break;
+        if (options.lastActivity && now() - options.lastActivity() < idleMs) continue;
+        state.error = { code: "stream_idle", message: `No event or keep-alive from the agent runtime for ${Math.round(idleMs / 1000)} s.` };
         break;
       }
       if (next.done) break;
@@ -445,6 +469,9 @@ export async function readRun(events: AsyncIterable<SseEvent>, options: ReadRunO
           if (typeof d.t === "string" && d.t.trim()) state.title = d.t.trim();
           else if (typeof d.title === "string" && d.title.trim()) state.title = d.title.trim();
           break;
+        case "q":
+          if (!fixed && typeof d.mid === "string" && d.mid) queued = d.mid;
+          break;
         case "error":
           if (!d.mid || d.mid === state.messageId) state.error = { code: d.code, message: d.err };
           break;
@@ -454,16 +481,20 @@ export async function readRun(events: AsyncIterable<SseEvent>, options: ReadRunO
     // Not awaited: a generator still waiting on the stream finishes only when the caller aborts it.
     void iterator.return?.(undefined)?.catch(() => {});
   }
+  if (!fixed && queued !== null && queued !== state.messageId) {
+    // The latest message's run hasn't started: it is the one the task is on.
+    return { messageId: queued, status: "queued", text: "", steps: [], toolCalls: null, credits: 0, title: state.title, error: null };
+  }
   const final = finals.join("\n\n");
   state.text = final.length > streamed.length ? final : streamed;
   return state;
 }
 
-async function nextWithin<T>(iterator: AsyncIterator<T>, ms: number): Promise<IteratorResult<T> | "timeout"> {
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | "timeout"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), ms); });
   try {
-    return await Promise.race([iterator.next(), timeout]);
+    return await Promise.race([promise, timeout]);
   } finally {
     clearTimeout(timer);
   }

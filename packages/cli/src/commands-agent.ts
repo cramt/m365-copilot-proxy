@@ -162,7 +162,8 @@ export const agentStatusCommand: Command = {
     timer.unref?.();
     try {
       const wait = args.flags.wait === true;
-      const state = await readRun(client.events(conv, "0-0", ac.signal), { follow: wait, signal: ac.signal });
+      let lastByte = Date.now();
+      const state = await readRun(client.events(conv, "0-0", ac.signal, () => { lastByte = Date.now(); }), { follow: wait, signal: ac.signal, lastActivity: () => lastByte });
       if (ctx.dryRun) return dryRunOut(ctx);
       // Read again once the run has ended under --wait: its credits and title settle then.
       const latest = wait ? (await client.detail(conv).catch(() => null)) ?? detail : detail;
@@ -286,7 +287,7 @@ export const agentDeleteCommand: Command = {
       if (removed.deleted) deleted.push(conv.key);
       else missing.push(conv.key);
       if (removed.filesDeleted) filesDeleted.push(conv.key);
-      else if (withFiles && removed.deleted && !ctx.dryRun) noteLeftFiles(ctx, [`${conv.key}'s files`], removed.slug);
+      else if (withFiles && removed.deleted && !ctx.dryRun && conv.mode === "cowork") noteLeftFiles(ctx, [`${conv.key}'s files`], removed.slug);
     }
     if (ctx.dryRun) return dryRunOut(ctx);
     if (ctx.format === "json") ctx.io.stdout(jsonLine({ deleted, missing, ...(withFiles ? { files_deleted: filesDeleted } : {}) }));

@@ -82,6 +82,39 @@ describe("readRun", () => {
     const state = await readRun(openEnded([ev("rl", { st: "started", mid: "m1" }), ev("dx", { t: "working" })]), { caughtUpMs: 20 });
     expect(state).toMatchObject({ status: "in_progress", text: "working", error: null });
   });
+
+  it("reads back the latest of several charged runs, with or without --wait (a --session follow-up)", async () => {
+    // Every real run has its charge (`cq`); reading back used to stop at the first charged run.
+    const history = [
+      ev("q", { mid: "m1" }), ev("rl", { st: "started", mid: "m1" }), ev("dx", { t: "first answer" }), ev("cq", { d: 5, r: "m1", t: "run-1" }), ev("rl", { st: "ok", mid: "m1" }),
+      ev("q", { mid: "m2" }), ev("rl", { st: "started", mid: "m2" }), ev("dx", { t: "second answer" }), ev("cq", { d: 7, r: "m2", t: "run-2" }), ev("rl", { st: "ok", mid: "m2" }),
+    ];
+    for (const follow of [false, true]) {
+      const state = await readRun(openEnded(history), { follow, caughtUpMs: 30 });
+      expect(state, `follow=${follow}`).toMatchObject({ messageId: "m2", status: "completed", text: "second answer", credits: 7 });
+    }
+  });
+
+  it("reports a follow-up queued after the last run as queued, not the run before it", async () => {
+    const state = await readRun(openEnded([
+      ev("q", { mid: "m1" }), ev("rl", { st: "started", mid: "m1" }), ev("dx", { t: "first answer" }), ev("rl", { st: "ok", mid: "m1" }),
+      ev("q", { mid: "m2" }),
+    ]), { caughtUpMs: 30 });
+    expect(state).toMatchObject({ messageId: "m2", status: "queued", text: "" });
+  });
+
+  it("keeps following a quiet run while keep-alives come, without losing the next event, and stops when they don't", async () => {
+    async function* slowRun(): AsyncGenerator<SseEvent> {
+      yield ev("rl", { st: "started", mid: "m1" });
+      await new Promise((r) => setTimeout(r, 250)); // the agent runs a tool; only keep-alives meanwhile
+      yield ev("dx", { t: "done" });
+      yield ev("rl", { st: "ok", mid: "m1" });
+    }
+    const alive = await readRun(slowRun(), { messageId: "m1", follow: true, idleMs: 80, lastActivity: () => Date.now() });
+    expect(alive).toMatchObject({ status: "completed", text: "done", error: null });
+    const silent = await readRun(slowRun(), { messageId: "m1", follow: true, idleMs: 80, lastActivity: () => 0 });
+    expect(silent).toMatchObject({ status: "in_progress", error: { code: "stream_idle" } });
+  });
 });
 
 describe("conversationFor", () => {
