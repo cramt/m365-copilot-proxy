@@ -1216,7 +1216,10 @@ The server keeps the conversation: a follow-up sends only its new message, and i
 | `ts` | `{tid, tn, d, inp, it}`: the runtime's agent starts a tool call of its own: `tn` the tool (`mcp__core__web_search`, `mcp__core__web_fetch`, `Bash`, …), `d` what it's for (the query, the URL, a command's description), `inp` its JSON input. The proxy sends `tn` (prefix dropped) and `d` to the client as a `reasoning_content` line, from this run's `rl started` on |
 | `tx` | `{tid, tn, dur, ok, d, wr}`: that call ended; `wr` holds a web call's results |
 | `tho` | `{kind: "tool_call", tool}`: just ahead of a `ts` |
-| `ti`, `tk`, `ic`, `tst`, `co`, `ck`, `rh`, `rpc`, `cs`, `up`, `ci`, `cv` | title, task progress, citations and the rest; the proxy ignores them |
+| `th` | `{c}`: a delta of the model's thinking (161 of a 48-second Cowork run's events, Dec 3) |
+| `ti` | `{title}`: the task's title, set from the first message |
+| `si` | `{idle_s, timeout_s}`: the container went idle (`timeout_s` 300), minutes after the run |
+| `tk`, `ic`, `tst`, `co`, `ck`, `rh`, `rpc`, `cs`, `up`, `ci`, `cv`, `pg`, `ps` | task progress, citations, the worker that ran it (`cv.wid`) and the rest; the proxy ignores them |
 
 **Other calls.** `GET /v1/models`: the catalog, the same for both tabs (`supported_effort_levels`,
 `usage_multiplier`, `llm_health_bucket`). It changes: on Nov 19 2026 it listed eight models in the
@@ -1235,6 +1238,47 @@ and `POST /v1/projects/<id>/tasks` `{conversationId}` binds a conversation to it
 unbinds); a project's tasks leave Recent, but only on the app's next load. `X-Experience-Id` (set at
 creation) takes `tasks` and `cowork`, which the app shows alike. No stop
 call turned up: closing the stream leaves the run going, and the next message queues behind it.
+
+**A task's live detail** (`GET /v1/tasks/live/detail?sessionId=<key>`, Dec 3 2026) is `{task, snapshot}`:
+`task` as the task list has it (`title`, `state`), and `snapshot` with `activeModel`, `modelSelection`,
+`reasoningEffort`, `costCredits` (`costFullyCounted`), `containerType` (`copilot` on Cowork and Code alike),
+`messageArtifacts`, `taskSlug`, `lastEventId`, and the task's OneDrive folder, `odFolderDriveId` and
+`odFolderItemId`. `GET /v1/conversations/<id>` and `…/files` answer 405 (400 with a mismatched
+`x-conversation-id`), and `GET /v1/files?path=…` answers 403 `PATH_NOT_SERVABLE`, "This path cannot be
+served without a file_id."
+
+**A task's files are in the user's OneDrive.** A Cowork task's folder (named after `taskSlug`) holds
+`input/`, the files uploaded with its messages, and `output/`, what its agent made through its artifact
+tools (`CreateArtifact`, `EditArtifact`): a run asked for `summary.docx` left `output/summary.docx`
+(37 KB), and a follow-up that edited it replaced it in place. Microsoft Graph reads the folder with the
+proxy's own sign-in (`https://graph.microsoft.com/.default`, which carries `Files.ReadWrite.All`):
+`GET /drives/<odFolderDriveId>/items/<odFolderItemId>/children`, then `…/items/<id>/content`. Deleting the
+task (`DELETE /v1/conversations/<key>`) leaves the folder and its files: the folder still answered 200 after
+its task was gone, so the uploads stay in OneDrive until the folder is deleted. The detail names the folder
+late: an upload (`POST /v1/conversations/<conversationId>/files?conflict=error`, multipart field `file`,
+with the message's headers; the message then carries `{type: "attachment", workspaceUrl}`) lands in the
+container first (the upload answers `workspace_url: file:///mnt/workspace/input/<name>` and a runtime
+`file_id` that isn't a Graph item), and after an
+upload-only run `odFolderDriveId` stayed empty until the container idled, 6 minutes on (n=1); a run that
+made a document had it within minutes. The reply links each document it made as
+`context:file?itemId=<id>&driveId=<drive>&name=<file>`, usable at once. A Code task
+had no folder (`odFolderDriveId` empty): its agent copied a `.py` file with `CopyArtifact` and reported
+the copy "on hold until the workspace restore finishes", and nothing arrived (n=1). Code's
+`x-container-config` has no `durableArtifactsEnabled`, which Cowork's sets. `m365-copilot-api agent files` and
+`agent download` (packages/cli) read these folders (hypotheses §69 F192).
+
+**What runs a turn** (Dec 3 2026, hypotheses §69 F191). The agent runs inside the task's Linux container
+(Azure Linux 3.0, user `cowork`, working directory `/mnt/workspace`). Its process tree, from the agent's
+own `ps` (which cuts names at 15 characters): `aether-orchestr…` → `copilot-runtime` → `bash` for the call,
+with `rclone` and an `aether-zipfs-mo…` FUSE mount beside them. `copilot-runtime` is the name of the
+Copilot SDK's standalone runtime, the agent loop behind the GitHub Copilot CLI, and the agent's own list of
+its tools is the Copilot CLI's: `bash`,
+`read_bash`, `stop_bash`, `list_bash`, `view`, `create`, `edit`, `skill`, `read_agent`, `list_agents`,
+`write_agent`, `grep`, `glob`, `task`, `web_fetch`, `web_search`, `ExecuteSql`, `tool_search_tool`, with
+Outlook, Teams, SharePoint/OneDrive, Power BI, memory and browser tools loaded on demand; the same on Code.
+The event stream still names tools Claude Code's way (`Bash`, `mcp__core__web_search`); `cv.wid` names the
+worker pool `aethercopilotorchestrator`, and every catalog model has `orchestrator_type: "copilot"`, the
+`:copilot` of Cowork's `model=<id>:copilot`.
 
 **What a turn holds** (needle probes, one turn each, hypotheses §48 F133): the GPT models answered 2.0M
 characters (~806k tokens), and GPT-6.2 Sol (`gpt-6.2-sol-substrate`) answered 885,233 o200k tokens and
