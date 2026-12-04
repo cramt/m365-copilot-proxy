@@ -22,6 +22,9 @@ const SNAPSHOT_MS = 8_000;
 const FIRST_EVENT_MS = 30_000;
 /** The stream sends a keep-alive every 30 s. */
 const STREAM_IDLE_MS = 120_000;
+/** Subscriptions in a row, each bringing nothing new, before a dropped stream counts as gone (core's MAX_RESUBSCRIBES). */
+const MAX_RESUBSCRIBES = 3;
+const RESUBSCRIBE_DELAY_MS = 1_000;
 
 export type { RuntimeMode };
 
@@ -250,6 +253,39 @@ export class RuntimeClient {
     }
   }
 
+  /**
+   * `events()`, subscribing again when the stream drops before `signal` aborts: a connection can
+   * end mid-run, and the run goes on without it. Each subscription starts from `lastEventId`
+   * again, and the events are numbered (`seq:N`), so the ones already read are skipped. Ends
+   * after MAX_RESUBSCRIBES subscriptions in a row that bring nothing new; a refusal (401, 404) is thrown.
+   */
+  async *eventsResuming(conv: Conversation, lastEventId: string, signal?: AbortSignal, onBytes?: () => void, retryDelayMs = RESUBSCRIBE_DELAY_MS): AsyncGenerator<SseEvent> {
+    let lastSeq = -1;
+    let fruitless = 0;
+    for (let attempt = 0; !signal?.aborted; attempt++) {
+      if (attempt > 0) {
+        if (this.options.dryRun || fruitless > MAX_RESUBSCRIBES) return;
+        await sleep(retryDelayMs, signal);
+        if (signal?.aborted) return;
+      }
+      const before = lastSeq;
+      try {
+        for await (const ev of this.events(conv, lastEventId, signal, onBytes)) {
+          const seq = seqOf(ev.id);
+          if (seq !== null) {
+            if (seq <= lastSeq) continue;
+            lastSeq = seq;
+          }
+          yield ev;
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (!resubscribable(err)) throw err;
+      }
+      fruitless = lastSeq > before ? 0 : fruitless + 1;
+    }
+  }
+
   async tasks(): Promise<Task[]> {
     const res = await this.send("GET", "/v1/tasks", await this.headers(null, undefined, undefined, { accept: "application/json" }));
     return (await this.json(res, TaskList, "Listing tasks")).tasks;
@@ -281,6 +317,30 @@ export class RuntimeClient {
 
 function abbreviate(text: string): string {
   return text.length > 300 ? `${text.slice(0, 300)}… (${text.length} chars)` : text;
+}
+
+function seqOf(id: string | null): number | null {
+  const m = id ? /^seq:(\d+)$/.exec(id) : null;
+  return m ? Number(m[1]) : null;
+}
+
+/** Whether subscribing again can help: a dropped connection or a server error, not a refusal. */
+function resubscribable(err: unknown): boolean {
+  if (!(err instanceof CliError)) return true;
+  const status = err.details.status;
+  return status !== undefined && (status >= 500 || status === 408 || status === 429);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
 }
 
 function dryResponse(method: string, path: string): Response {
@@ -411,7 +471,13 @@ export async function readRun(events: AsyncIterable<SseEvent>, options: ReadRunO
         state.error = { code: "stream_idle", message: `No event or keep-alive from the agent runtime for ${Math.round(idleMs / 1000)} s.` };
         break;
       }
-      if (next.done) break;
+      if (next.done) {
+        // Under --wait the stream only ends once it can't be had again (eventsResuming).
+        if (options.follow && !(fixed ? ended : ended && !awaitingQueued)) {
+          state.error ??= { code: "stream_closed", message: "The agent runtime's event stream ended before the run did." };
+        }
+        break;
+      }
       firstAt ||= now();
       const ev = next.value;
       let d: any;

@@ -108,7 +108,7 @@ export async function runOnRuntime(ctx: Context, task: RuntimeTask): Promise<Run
   let state: RunState;
   let lastByte = Date.now();
   try {
-    state = await readRun(client.events(conv, eventId, ac.signal, () => { lastByte = Date.now(); }), {
+    state = await readRun(client.eventsResuming(conv, eventId, ac.signal, () => { lastByte = Date.now(); }), {
       messageId,
       follow: true,
       signal: ac.signal,

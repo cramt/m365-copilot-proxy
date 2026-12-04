@@ -1,6 +1,6 @@
 import { jsonLine } from "./io.js";
 import { loadCore } from "./lazy.js";
-import { CHAT_DEFAULT_MODEL, DEFAULT_EFFORT, pickRuntimeModel } from "./models.js";
+import { CHAT_ALSO_METERED, CHAT_DEFAULT_MODEL, DEFAULT_EFFORT, pickRuntimeModel } from "./models.js";
 import { VERSION, type Command } from "./registry.js";
 import { HARNESSES, harnessIds, installSkill, selectHarnesses } from "./skill.js";
 
@@ -12,16 +12,21 @@ export const modelsCommand: Command = {
   examples: ["m365-copilot-api models", "m365-copilot-api models --live -o json"],
   async run(ctx) {
     const { io } = ctx;
-    const { listModelEntries, formatWindow } = await loadCore();
-    const chat = listModelEntries(["chat"]).map((m) => ({ id: m.base, window: m.window ?? null, credits: m.credits }));
+    const { listModelEntries, formatWindow, meteredBudgetOf, METERED_BUDGETS } = await loadCore();
+    // A metered Chat model's turns each draw a small daily and weekly allowance (the budget's label).
+    const allowanceOf = (id: string): string | null => {
+      const budget = meteredBudgetOf(id) ?? CHAT_ALSO_METERED[id] ?? null;
+      return budget ? METERED_BUDGETS[budget].label : null;
+    };
+    const chat = listModelEntries(["chat"]).map((m) => ({ id: m.base, window: m.window ?? null, credits: m.credits, allowance: allowanceOf(m.base) }));
     if (ctx.args.flags.live !== true || ctx.dryRun) {
       const runtime = listModelEntries(["cowork"], null).map((m) => ({ id: m.runtimeModel ?? m.base, alias: m.base, window: m.window ?? null }));
       if (ctx.format === "json") {
         io.stdout(jsonLine({ chat: { default: CHAT_DEFAULT_MODEL, models: chat }, runtime: { default: pickRuntimeModel(null), default_effort: DEFAULT_EFFORT, models: runtime, live: false } }));
         return 0;
       }
-      io.stdout(`Chat (default ${CHAT_DEFAULT_MODEL}; no credits unless marked):\n`);
-      for (const m of chat) io.stdout(`  ${m.id.padEnd(24)} ${m.window ? `${formatWindow(m.window)} tokens` : ""}${m.credits ? "  credits" : ""}\n`);
+      io.stdout(`Chat (default ${CHAT_DEFAULT_MODEL}; "allowance": each turn draws a small daily and weekly allowance, "credits": Copilot credits):\n`);
+      for (const m of chat) io.stdout(`  ${m.id.padEnd(24)} ${m.window ? `${formatWindow(m.window)} tokens` : ""}${m.credits ? "  credits" : ""}${m.allowance ? `  allowance (${m.allowance})` : ""}\n`);
       io.stdout(`Cowork / Code (credits; the strongest listed is the default, now usually ${pickRuntimeModel(null)}). Run --live for what's listed now:\n`);
       for (const m of runtime) io.stdout(`  ${m.id.padEnd(24)} ${m.window ? `${formatWindow(m.window)} tokens` : ""}\n`);
       return 0;

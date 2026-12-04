@@ -30,6 +30,21 @@ async function* openEnded(list: SseEvent[]): AsyncGenerator<SseEvent> {
   await new Promise(() => {});
 }
 
+type Numbered = [seq: number, event: string, data: unknown];
+
+/** A /v1/subscribe answer on the wire: numbered events, then the end of the stream unless `open`. */
+function sseResponse(list: Numbered[], { open = false, signal }: { open?: boolean; signal?: AbortSignal | null } = {}): Response {
+  const text = list.map(([seq, event, data]) => `id: seq:${seq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text));
+      if (!open) controller.close();
+      else signal?.addEventListener("abort", () => { try { controller.error(new Error("aborted")); } catch {} }, { once: true });
+    },
+  });
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
 describe("readRun", () => {
   it("folds one run: text after its start, the agent's steps, its credits and how it ended", async () => {
     const state = await readRun(events([
@@ -174,5 +189,56 @@ describe("RuntimeClient", () => {
     expect(recorded.map((r) => `${r.method} ${r.url.replace(/^https:\/\/[^/]+/, "")}`)).toEqual(["POST /v1/prewarm", "POST /v1/messages"]);
     expect(recorded[1].headers.authorization).toBe("Bearer <redacted>");
     expect(JSON.stringify(recorded[1].body)).toContain("(400 chars)");
+  });
+
+  describe("eventsResuming", () => {
+    const RUN: Numbered[] = [
+      [1, "rl", { st: "started", mid: "m1" }],
+      [2, "dx", { t: "Hel" }],
+      [3, "dx", { t: "lo" }],
+      [4, "rl", { st: "ok", mid: "m1", tc: 0 }],
+      [5, "cq", { d: 3, r: "m1", t: "run-1" }],
+    ];
+
+    function streaming(answer: (n: number, signal?: AbortSignal | null) => Response) {
+      const subscribes: string[] = [];
+      const c = new RuntimeClient({
+        getToken: async () => jwt({ tid: TID, oid: OID }),
+        endpoint: "https://rt.example",
+        fetch: (async (_url: string, init: RequestInit) => {
+          subscribes.push((init.headers as Record<string, string>)["last-event-id"]);
+          return answer(subscribes.length, init.signal);
+        }) as typeof fetch,
+      });
+      return { c, subscribes };
+    }
+
+    async function follow(c: RuntimeClient) {
+      const conv = await c.open("cowork");
+      const ac = new AbortController();
+      try {
+        return await readRun(c.eventsResuming(conv, "17-0", ac.signal, undefined, 5), { messageId: "m1", follow: true, signal: ac.signal });
+      } finally {
+        ac.abort();
+      }
+    }
+
+    it("subscribes again when the stream drops mid-run, skipping what the replay repeats", async () => {
+      // The first connection ends after the run's first word; the next replays the run from the message.
+      const { c, subscribes } = streaming((n, signal) => sseResponse(n === 1 ? RUN.slice(0, 2) : RUN, { open: n > 1, signal }));
+      expect(await follow(c)).toMatchObject({ status: "completed", text: "Hello", credits: 3, error: null });
+      expect(subscribes).toEqual(["17-0", "17-0"]);
+    });
+
+    it("gives up after subscriptions that bring nothing new, and says the stream closed", async () => {
+      const { c, subscribes } = streaming(() => sseResponse(RUN.slice(0, 2)));
+      expect(await follow(c)).toMatchObject({ status: "in_progress", text: "Hel", error: { code: "stream_closed" } });
+      expect(subscribes).toHaveLength(5);
+    });
+
+    it("throws a refusal instead of subscribing again (the task was deleted)", async () => {
+      const { c } = streaming((n) => (n === 1 ? sseResponse(RUN.slice(0, 2)) : Response.json({ detail: "not found" }, { status: 404 })));
+      await expect(follow(c)).rejects.toThrow(/HTTP 404/);
+    });
   });
 });

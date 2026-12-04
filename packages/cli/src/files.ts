@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { z } from "zod/v4";
 import { CliError, httpError } from "./errors.js";
@@ -34,6 +34,7 @@ const DriveItem = z.object({
   file: z.object({ mimeType: z.string().optional() }).passthrough().optional(),
   lastModifiedDateTime: z.string().optional(),
   webUrl: z.string().optional(),
+  parentReference: z.object({ id: z.string().optional() }).passthrough().optional(),
 }).passthrough();
 const Children = z.object({ value: z.array(DriveItem).default([]), "@odata.nextLink": z.string().optional() }).passthrough();
 
@@ -71,6 +72,7 @@ export function artifactLinks(text: string): TaskFile[] {
 
 export class TaskFiles {
   private token: Promise<string> | null = null;
+  private ownDrive: Promise<string | null> | null = null;
   private readonly fetchImpl: typeof fetch;
 
   constructor(private readonly options: { getToken?: () => Promise<string | null>; fetch?: typeof fetch } = {}) {
@@ -123,6 +125,43 @@ export class TaskFiles {
     return bytes.length;
   }
 
+  /** An item's metadata, or null when Graph won't give it (gone, or not this user's to read). */
+  private async item(driveId: string, id: string): Promise<z.infer<typeof DriveItem> | null> {
+    const res = await this.fetchImpl(`${GRAPH}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(id)}?$select=id,name,size,file,folder,parentReference,lastModifiedDateTime,webUrl`, {
+      headers: { authorization: `Bearer ${await this.auth()}`, accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const parsed = DriveItem.safeParse(await res.json().catch(() => null));
+    return parsed.success ? parsed.data : null;
+  }
+
+  /** The user's own OneDrive, which holds the task folders (hypotheses §69 F192); null if Graph won't say. */
+  private myDrive(): Promise<string | null> {
+    this.ownDrive ??= (async () => {
+      const res = await this.fetchImpl(`${GRAPH}/me/drive?$select=id`, {
+        headers: { authorization: `Bearer ${await this.auth()}`, accept: "application/json" },
+      });
+      const id = res.ok ? ((await res.json().catch(() => null)) as { id?: unknown } | null)?.id : null;
+      return typeof id === "string" && id ? id : null;
+    })();
+    return this.ownDrive;
+  }
+
+  /**
+   * A document the reply links to, as Graph knows it, if it is a file in this task's own
+   * `output/` folder (`<taskSlug>/output/<name>` in the user's own OneDrive); null otherwise.
+   * The link comes from the model, so its drive, item and name are only claims: a file shared
+   * with the user is in someone else's drive, and the file is taken by Graph's name.
+   */
+  async verifyOutput(link: TaskFile, taskSlug: string): Promise<TaskFile | null> {
+    if (link.driveId !== (await this.myDrive())) return null;
+    const file = await this.item(link.driveId, link.id);
+    const parent = file?.file && file.parentReference?.id ? await this.item(link.driveId, file.parentReference.id) : null;
+    const folder = parent?.name === "output" && parent.parentReference?.id ? await this.item(link.driveId, parent.parentReference.id) : null;
+    if (!file || !folder || folder.name !== taskSlug) return null;
+    return { path: `output/${file.name}`, size: file.size ?? 0, mimeType: file.file?.mimeType ?? null, modified: file.lastModifiedDateTime ?? null, webUrl: file.webUrl ?? null, id: file.id, driveId: link.driveId };
+  }
+
   /**
    * Delete the task's folder (it goes to the OneDrive recycle bin). Deleting a
    * task leaves its folder, uploads included (hypotheses §69 F192).
@@ -139,14 +178,24 @@ export class TaskFiles {
 
 /**
  * Where a task file goes under `outDir`: `output/` files at its top (the
- * agent's deliverables), anything else under its own path. Never outside it.
+ * agent's deliverables), anything else under its own path. Never outside it,
+ * and never a hidden file or folder (`.github/…`, `.env`): what the agent made
+ * is a document, and a dot path in a project is configuration.
  */
 export function localPath(outDir: string, file: Pick<TaskFile, "path">): string {
   const rel = file.path.startsWith("output/") ? file.path.slice("output/".length) : file.path;
+  const parts = rel.split(/[\\/]/).filter((p) => p && p !== "." && p !== "..");
+  if (parts.some((p) => p.startsWith("."))) throw new CliError("runtime", `Refusing to write ${file.path}: a hidden file or folder`);
   const root = resolve(outDir);
-  const dest = resolve(root, ...rel.split("/").filter((p) => p && p !== "." && p !== ".."));
+  const dest = resolve(root, ...parts);
   if (dest !== root && !dest.startsWith(root + sep)) throw new CliError("runtime", `Refusing to write ${file.path} outside ${root}`);
   return dest;
+}
+
+/** Downloads don't replace files that are there unless asked (`--force`). */
+export function assertWritable(dests: readonly string[], force: boolean): void {
+  const there = force ? [] : dests.filter((d) => existsSync(d));
+  if (there.length) throw new CliError("usage", `${there.join(", ")} already ${there.length === 1 ? "exists" : "exist"}`, { hints: ["Pass --force to replace, or another --out."] });
 }
 
 /** The files `agent download` takes: those named (by path or file name), else `output/` (all files under --all). */

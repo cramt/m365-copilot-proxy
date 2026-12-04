@@ -10,7 +10,7 @@ export const SKILL_NAME = "m365-copilot-api";
 
 export const SKILL_MD = `---
 name: m365-copilot-api
-description: Use Microsoft 365 Copilot from the shell with m365-copilot-api. Use for a second model's opinion or review (GPT-6.2 Sol, Claude Opus/Sonnet on Chat at no credit cost), long tasks delegated to Copilot's Cowork/Code agent (Opus 5.5 in a cloud workspace with Bash, web search and Word/Excel/PowerPoint/PDF skills), questions over attached files (PDF, DOCX, XLSX, PPTX, images), very long inputs (~1.6M characters in one Cowork turn), and image generation.
+description: Use Microsoft 365 Copilot from the shell with m365-copilot-api. Use for a second model's opinion or review (Copilot Chat; the default model costs nothing), long tasks delegated to Copilot's Cowork/Code agent (Opus 5.5 in a cloud workspace with Bash, web search and Word/Excel/PowerPoint/PDF skills), questions over attached files (PDF, DOCX, XLSX, PPTX, images), very long inputs (~1.6M characters in one Cowork turn), and image generation.
 ---
 
 \`m365-copilot-api\` runs Microsoft 365 Copilot from the shell with the user's own work account: Chat models, and the Cowork / Code agent runtime. It is stateless on this machine; the runtime keeps a task's history on the server, so a follow-up names the task's ID.
@@ -19,7 +19,7 @@ description: Use Microsoft 365 Copilot from the shell with m365-copilot-api. Use
 
 | Backend | What it is | Cost | Use for |
 |---|---|---|---|
-| \`chat\` (default for \`generate\`) | Copilot Chat models: \`gpt-6.2-sol\` (default), \`claude-opus-5.5\`, \`claude-sonnet-5.5\`, \`gpt-6.2-astra\`… | No credits; M365 throttles conversations started per hour | Quick questions, second opinions, reviews of a pasted diff |
+| \`chat\` (default for \`generate\`) | Copilot Chat models: \`gpt-5.5-think-deeper\` (default), \`claude-opus-5.5\`, \`claude-sonnet-5.5\`, \`gpt-6.2-sol\`, \`gpt-6.2-astra\`… | Nothing for the default. Each \`claude-opus-5.5\`, \`claude-sonnet-5.5\` or \`gpt-6.2-sol\` turn uses up one of the user's few a day (Opus: 40); \`gpt-6.2-astra\` and \`claude-fable\` spend credits. M365 throttles conversations started per hour | Quick questions, second opinions, reviews of a pasted diff |
 | \`cowork\` (default for \`agent run\`, \`analyze\`) | Copilot's agent runtime: the strongest model it lists (Opus 5.5 now) with Bash, web search, Office document skills, in a cloud workspace | Copilot credits from the user's monthly budget | Multi-step research, documents, long inputs, file attachments |
 | \`code\` | The same runtime set up for coding | Copilot credits | Coding tasks done in the runtime's own workspace |
 
@@ -31,10 +31,10 @@ Each \`m365-copilot-api\` call on Chat starts a new M365 conversation, and M365 
 m365-copilot-api generate [prompt] [-m model] [--backend chat|cowork|code] [-i file]... [--system text] [--stdin]
 m365-copilot-api analyze [question] -i file [-i file]...          # files to the runtime's workspace; PDF, DOCX, XLSX, PPTX, images, text
 m365-copilot-api image [prompt] [--orientation landscape|portrait|square] [--out path]   # writes the picture, prints its path
-m365-copilot-api agent run [task] [--backend cowork|code] [-i file]... [--background] [--session id] [--download dir] [-m model] [--effort level]
+m365-copilot-api agent run [task] [--backend cowork|code] [-i file]... [--background] [--session id] [--download dir [--force]] [-m model] [--effort level]
 m365-copilot-api agent status <id> [--wait]                      # state, text, steps, credits of the task's latest run
 m365-copilot-api agent files <id>                                # the task's files in the user's OneDrive: input/ uploads, output/ results
-m365-copilot-api agent download <id> [file]... [--out dir]       # downloads output/ (e.g. the .docx/.xlsx/.pptx it made), prints paths
+m365-copilot-api agent download <id> [file]... [--out dir] [--force]   # downloads output/ (e.g. the .docx/.xlsx/.pptx it made), prints paths
 m365-copilot-api agent list [--limit n]                          # the user's Cowork/Code tasks, newest first
 m365-copilot-api agent delete <id> [--files]                     # deletes the task (ends a run still going); --files: its OneDrive folder too
 m365-copilot-api models [--live]                                 # Chat models, and the runtime's live catalog
@@ -59,14 +59,14 @@ m365-copilot-api agent run "Shorten it to one page" --session "$ID"   # same tas
 m365-copilot-api agent delete "$ID"                    # when done: tasks stay in the user's Copilot app until deleted
 \`\`\`
 
-\`agent run\` without \`--background\` streams the run and keeps the task; \`--download <dir>\` fetches what it made when it ends, \`--rm\` deletes the task afterwards. \`analyze\` and runtime \`generate\` delete their task when they finish unless \`--keep\`. Files given with \`-i\` are copied to the user's OneDrive (the task's folder) and can outlive the task: \`agent delete <id> --files\` removes the folder once the runtime has recorded it, minutes after a run.
+\`agent run\` without \`--background\` streams the run and keeps the task; \`--download <dir>\` fetches what it made when it ends, \`--rm\` deletes the task afterwards. Downloads take only files in the task's own \`output/\` folder and don't replace a file that's already there unless \`--force\`. \`analyze\` and runtime \`generate\` delete their task when they finish unless \`--keep\`. Files given with \`-i\` are copied to the user's OneDrive (the task's folder) and can outlive the task: \`agent delete <id> --files\` removes the folder once the runtime has recorded it, minutes after a run.
 
 ## Rules
 
 - Don't run m365-copilot-api calls in parallel or in a loop: one at a time.
 - Runtime runs take tens of seconds to minutes; use \`--background\` plus \`agent status --wait\` for long ones.
 - Files given with \`-i\` leave this machine for the user's Microsoft 365 tenant. Don't attach secrets.
-- Pick the model only when asked: the defaults are the strongest unmetered Chat model and the strongest runtime model.
+- Pick the model only when asked: the Chat default costs nothing and works on every account, and the runtime default is its strongest model. A metered Chat model uses up the user's small daily allowance for it.
 `;
 
 /** A coding agent and its skills directories, relative to the project and to the home directory. */

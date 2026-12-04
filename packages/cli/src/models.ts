@@ -5,10 +5,20 @@ import { z } from "zod/v4";
 // Cowork and Code charge Copilot credits against a monthly budget (1,000,000 on
 // the account this was built on), so the default there is the strongest model
 // the runtime's live catalog has: Fable when it's listed, else Opus 5.5. Chat
-// defaults to GPT-6.2 Sol, which no priority-access budget meters
-// (docs/m365-copilot-api.md §14, docs/hypotheses.md §48).
+// defaults to GPT-5.5 Think Deeper, the proxy's own default: every account
+// reaches it, and its turns draw nothing. The stronger Chat models are metered:
+// each turn of Opus 5.5 (40 a day, 75 a week), Sonnet 5.5 (80 / 150) or, on a
+// premium account, GPT-6.2 Sol (40 / 75) draws a priority-access allowance, and
+// GPT-6.2 Astra and Fable spend credits (docs/hypotheses.md §24 F55, §26, §66 F186).
 
-export const CHAT_DEFAULT_MODEL = "gpt-6.2-sol";
+export const CHAT_DEFAULT_MODEL = "gpt-5.5-think-deeper";
+
+/**
+ * Chat models whose turns draw a daily and weekly allowance beyond those the proxy meters
+ * itself (core's meteredBudgetOf: Opus 5.5, Sonnet 5.5): GPT-6.2 Sol, on every route of a
+ * premium account (docs/hypotheses.md §66 F186).
+ */
+export const CHAT_ALSO_METERED: Readonly<Record<string, "gpt-6.2-sol">> = { "gpt-6.2-sol": "gpt-6.2-sol" };
 
 /** Strongest first. A Fast variant is the same model served faster at twice the credits: `--fast` picks it. */
 export const RUNTIME_PREFERENCE: readonly RegExp[] = [

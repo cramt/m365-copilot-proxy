@@ -1,7 +1,7 @@
 import { basename, resolve } from "node:path";
 import type { FlagSpec } from "./args.js";
 import { CliError, usageError } from "./errors.js";
-import { artifactLinks, localPath, selectFiles, taskFolder, type TaskFile } from "./files.js";
+import { artifactLinks, assertWritable, localPath, selectFiles, taskFolder, type TaskFile } from "./files.js";
 import { promptFrom, readInputs } from "./inputs.js";
 import { jsonLine } from "./io.js";
 import { EFFORTS, type Effort } from "./models.js";
@@ -30,9 +30,13 @@ function dryRunOut(ctx: Context): number {
  * A task's files: its OneDrive folder (`input/` uploads, `output/` deliverables)
  * once the runtime has recorded it, plus the documents the reply links to,
  * which are there at once. Without `text`, the latest run's reply is read back.
+ * A linked document counts only once Graph shows it in this task's own output
+ * folder: the link is the model's text, and a prompt injection can write one.
  */
 async function taskFiles(ctx: Context, conv: Conversation, text?: string): Promise<TaskFile[]> {
-  const folder = taskFolder(await ctx.runtime().detail(conv));
+  const detail = await ctx.runtime().detail(conv);
+  const folder = taskFolder(detail);
+  const slug = (detail?.snapshot as Record<string, unknown> | undefined)?.taskSlug;
   const listed = folder ? await ctx.files().list(folder) : [];
   let reply = text;
   if (reply === undefined && !ctx.dryRun) {
@@ -43,7 +47,13 @@ async function taskFiles(ctx: Context, conv: Conversation, text?: string): Promi
       ac.abort();
     }
   }
-  const linked = artifactLinks(reply ?? "").filter((l) => !listed.some((f) => f.id === l.id));
+  const linked: TaskFile[] = [];
+  for (const link of artifactLinks(reply ?? "")) {
+    if (listed.some((f) => f.id === link.id) || linked.some((f) => f.id === link.id)) continue;
+    const file = typeof slug === "string" && slug ? await ctx.files().verifyOutput(link, slug) : null;
+    if (file) linked.push(file);
+    else ctx.io.stderr(`m365-copilot-api: skipped ${link.path.slice("output/".length).replace(/[\u0000-\u001f\u007f]/g, "")}: the reply links it, but it isn't in this task's output folder\n`);
+  }
   return [...listed, ...linked];
 }
 
@@ -53,15 +63,18 @@ interface Downloaded {
   size_bytes: number;
 }
 
-async function download(ctx: Context, conv: Conversation, names: readonly string[], all: boolean, outDir: string, text?: string): Promise<Downloaded[]> {
+async function download(ctx: Context, conv: Conversation, names: readonly string[], all: boolean, outDir: string, force: boolean, text?: string): Promise<Downloaded[]> {
   const chosen = selectFiles(await taskFiles(ctx, conv, text), names, all);
+  const dests = chosen.map((f) => localPath(outDir, f));
+  assertWritable(dests, force);
   const out: Downloaded[] = [];
-  for (const f of chosen) {
-    const dest = localPath(outDir, f);
-    out.push({ file: f.path, path: dest, size_bytes: await ctx.files().download(f, dest) });
+  for (const [i, f] of chosen.entries()) {
+    out.push({ file: f.path, path: dests[i], size_bytes: await ctx.files().download(f, dests[i]) });
   }
   return out;
 }
+
+const FORCE_FLAG: FlagSpec = { name: "force", type: "boolean", description: "Replace files that are already there" };
 
 const RUN_FLAGS: FlagSpec[] = [
   { name: "backend", short: "b", type: "string", choices: ["cowork", "code"], default: "cowork", placeholder: "<cowork|code>", description: "Cowork (documents, research, web) or Code (coding)" },
@@ -73,6 +86,7 @@ const RUN_FLAGS: FlagSpec[] = [
   { name: "session", short: "s", type: "string", placeholder: "<id>", description: "Continue this task (its history stays on the server)" },
   { name: "background", type: "boolean", description: "Queue the run and print its ID; the run goes on without this process" },
   { name: "download", type: "string", placeholder: "<dir>", description: "When the run ends, download what the agent made (the task's output/ files) into <dir>" },
+  FORCE_FLAG,
   { name: "rm", type: "boolean", description: "Delete the task once the run ends, and its OneDrive folder if the runtime has recorded it yet" },
   { name: "timeout", type: "number", default: 30, placeholder: "<minutes>", description: "How long to follow the run before leaving it to the server" },
 ];
@@ -117,7 +131,7 @@ export const agentRunCommand: Command = {
     let downloaded: Downloaded[] = [];
     if (downloadTo && report.status === "completed") {
       const conv = await ctx.runtime().resume(report.id);
-      downloaded = await download(ctx, conv, [], false, resolve(io.cwd, downloadTo), report.text);
+      downloaded = await download(ctx, conv, [], false, resolve(io.cwd, downloadTo), args.flags.force === true, report.text);
       if (args.flags.rm === true) {
         const removed = await removeTask(ctx, conv, true).catch(() => ({ deleted: false, filesDeleted: false, slug: null }));
         report.deleted = removed.deleted;
@@ -163,7 +177,10 @@ export const agentStatusCommand: Command = {
     try {
       const wait = args.flags.wait === true;
       let lastByte = Date.now();
-      const state = await readRun(client.events(conv, "0-0", ac.signal, () => { lastByte = Date.now(); }), { follow: wait, signal: ac.signal, lastActivity: () => lastByte });
+      const onBytes = () => { lastByte = Date.now(); };
+      // Under --wait a dropped stream is subscribed again; a snapshot reads what one subscription gives.
+      const stream = wait ? client.eventsResuming(conv, "0-0", ac.signal, onBytes) : client.events(conv, "0-0", ac.signal, onBytes);
+      const state = await readRun(stream, { follow: wait, signal: ac.signal, lastActivity: () => lastByte });
       if (ctx.dryRun) return dryRunOut(ctx);
       // Read again once the run has ended under --wait: its credits and title settle then.
       const latest = wait ? (await client.detail(conv).catch(() => null)) ?? detail : detail;
@@ -247,8 +264,9 @@ export const agentDownloadCommand: Command = {
   flags: [
     { name: "out", type: "string", placeholder: "<dir>", description: "Where to write them (default: here)" },
     { name: "all", type: "boolean", description: "input/ too, not only output/" },
+    FORCE_FLAG,
   ],
-  examples: ['m365-copilot-api agent download "$ID"', 'm365-copilot-api agent download "$ID" summary.docx --out ./reports'],
+  examples: ['m365-copilot-api agent download "$ID"', 'm365-copilot-api agent download "$ID" summary.docx --out ./reports --force'],
   async run(ctx) {
     const [id, ...names] = ctx.args.positionals;
     if (!id) throw usageError("agent download needs the task's ID");
@@ -257,7 +275,7 @@ export const agentDownloadCommand: Command = {
       await taskFiles(ctx, conv);
       return dryRunOut(ctx);
     }
-    const written = await download(ctx, conv, names, ctx.args.flags.all === true, resolve(ctx.io.cwd, (ctx.args.flags.out as string | undefined) ?? "."));
+    const written = await download(ctx, conv, names, ctx.args.flags.all === true, resolve(ctx.io.cwd, (ctx.args.flags.out as string | undefined) ?? "."), ctx.args.flags.force === true);
     if (ctx.format === "json") ctx.io.stdout(jsonLine({ id: conv.key, files: written }));
     else if (written.length === 0) {
       ctx.io.stderr("m365-copilot-api: no output files in that task (`m365-copilot-api agent files <id>` lists everything).\n");

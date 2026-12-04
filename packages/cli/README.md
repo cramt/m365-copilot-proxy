@@ -8,7 +8,7 @@ It runs on your own work account, through two M365 surfaces:
 
 | Backend | What runs | Cost | Good for |
 |---|---|---|---|
-| `chat` | Copilot Chat models (`gpt-6.2-sol` by default; `claude-opus-5.5`, `claude-sonnet-5.5`, `gpt-6.2-astra`, …) | no credits; M365 throttles conversations started | quick questions, second opinions, reviews of a pasted diff, images |
+| `chat` | Copilot Chat models (`gpt-5.5-think-deeper` by default; `claude-opus-5.5`, `claude-sonnet-5.5`, `gpt-6.2-sol`, `gpt-6.2-astra`, …) | nothing for the default; some models draw a daily allowance or credits ([below](#what-it-costs)); M365 throttles conversations started | quick questions, second opinions, reviews of a pasted diff, images |
 | `cowork` | Copilot's agent runtime: the strongest model it lists (Opus 5.5 now; Fable when it appears) with Bash, web search and the Word/Excel/PowerPoint/PDF skills, in a cloud workspace | Copilot credits | research, documents, files, very long inputs (~1.6M characters on Claude) |
 | `code` | the same runtime, set up for coding | Copilot credits | coding tasks done in the runtime's workspace |
 
@@ -81,7 +81,7 @@ m365-copilot-api analyze -i contract.pdf "List the termination clauses with page
 ID=$(m365-copilot-api agent run "Turn sales.csv into a one-page summary.docx" -i sales.csv --background)
 m365-copilot-api agent status "$ID" --wait
 m365-copilot-api agent download "$ID" --out ./reports           # ./reports/summary.docx
-m365-copilot-api agent run "Add the totals as a fourth bullet" --session "$ID" --download ./reports
+m365-copilot-api agent run "Add the totals as a fourth bullet" --session "$ID" --download ./reports --force
 m365-copilot-api agent delete "$ID" --files                     # the task, and its OneDrive folder
 m365-copilot-api agent run "Write a CSV dedup CLI in Python, with tests; show the code" --backend code --rm
 ```
@@ -91,18 +91,28 @@ m365-copilot-api agent run "Write a CSV dedup CLI in Python, with tests; show th
 - **Runtime model:** the strongest the live catalog (`GET /v1/models`) lists, in this order: Fable,
   Opus 5.5, GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol. `--fast` takes the same model's Fast variant (twice
   the credits). Effort `high` (`--effort low|medium|high|xhigh|max`; lowered to what the model takes).
-- **Chat model:** `gpt-6.2-sol`, which no priority-access budget meters. Chat turns are sent with Work
-  IQ off (`M365_WORK_IQ=0`), so M365 doesn't search your OneDrive/SharePoint on its own.
+- **Chat model:** `gpt-5.5-think-deeper`, the proxy's own default: every account reaches it, and its
+  turns draw no allowance and no credits. Chat turns are sent with Work IQ off (`M365_WORK_IQ=0`), so
+  M365 doesn't search your OneDrive/SharePoint on its own.
 - **Tasks:** `agent run` keeps its task (it shows in the Copilot app, and `--session` continues it);
   `--rm` deletes it when the run ends. `analyze` and runtime `generate` delete theirs unless `--keep`.
   Deleting a task (here or in the web app) leaves its OneDrive folder; these commands delete the folder
   too when the runtime has already recorded it, and otherwise say which uploads stay.
+- **Downloads:** `agent download` and `--download` write only the task's own files: a document the
+  reply links to counts only once Graph shows it in the task's `output/` folder in your OneDrive (the
+  link is the model's text, and a prompt injection can write one), and it's saved under Graph's name.
+  Hidden files and folders (`.github/…`) are refused, and a file that's already there is kept unless
+  `--force`.
 
 ## What it costs
 
-Chat turns cost no credits. Every Cowork/Code turn is charged to your Copilot credits (`m365-copilot-api
-whoami` shows the monthly budget). Measured Dec 3 2026 on Opus 5.5: a short analysis of a CSV 16 credits,
-a Word document from a CSV 61, an edit to it 75, a small coding task on Code 11–14.
+The default Chat model costs nothing. Some Chat models are metered: each turn of `claude-opus-5.5`
+(40 a day, 75 a week), `claude-sonnet-5.5` (80 / 150) or, on a premium account, `gpt-6.2-sol` (40 / 75)
+uses up a priority-access allowance, and `gpt-6.2-astra`, `gpt-6-astra` and `claude-fable` spend
+Copilot credits; `m365-copilot-api models` marks them ([hypotheses §24 F55, §26, §66
+F186](../../docs/hypotheses.md)). Every Cowork/Code turn is charged to your Copilot credits
+(`m365-copilot-api whoami` shows the monthly budget). Measured Dec 3 2026 on Opus 5.5: a short analysis
+of a CSV 16 credits, a Word document from a CSV 61, an edit to it 75, a small coding task on Code 11–14.
 
 ## Limits
 
