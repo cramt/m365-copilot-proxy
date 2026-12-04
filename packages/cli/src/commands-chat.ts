@@ -22,7 +22,7 @@ const RUNTIME_FLAGS: FlagSpec[] = [
 
 function generateFlags(defaultBackend: Backend): FlagSpec[] {
   return [
-    { name: "model", short: "m", type: "string", placeholder: "<id>", description: `Model: ${CHAT_DEFAULT_MODEL} on chat; on cowork/code Opus 5.5 (else the runtime's strongest)` },
+    { name: "model", short: "m", type: "string", placeholder: "<id>", description: `Model: ${CHAT_DEFAULT_MODEL} on chat; on cowork/code the runtime's best (Fable when listed, else Opus 5.5)` },
     { name: "backend", short: "b", type: "string", choices: ["chat", "cowork", "code"], default: defaultBackend, placeholder: "<chat|cowork|code>", description: "Where it runs (cowork and code spend Copilot credits)" },
     { name: "input", short: "i", type: "list", placeholder: "<path>", description: "Attach a file: images, PDF, DOCX, XLSX, PPTX, text" },
     { name: "system", type: "string", placeholder: "<text>", description: "Instructions that come before the prompt" },

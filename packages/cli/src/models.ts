@@ -1,19 +1,19 @@
 import { z } from "zod/v4";
 
-// Which model a command runs on when the user names none.
+// Which model a command runs on when the user names none: the best each backend
+// has, credits or not.
 //
 // Cowork and Code charge Copilot credits against a monthly budget (1,000,000 on
-// the account this was built on). Their default is Opus 5.5 while the runtime's
-// live catalog lists it (else the strongest model it lists), at effort xhigh:
-// two steps above the runtime's own default (medium), for work such as code
-// reviews where depth is worth the credits. Chat defaults to GPT-5.5 Think
-// Deeper, the proxy's own default: every account reaches it, and its turns draw
-// nothing. The stronger Chat models are metered: each turn of Opus 5.5 (40 a
-// day, 75 a week), Sonnet 5.5 (80 / 150) or, on a premium account, GPT-6.2 Sol
-// (40 / 75) draws a priority-access allowance, and GPT-6.2 Astra and Fable spend
-// credits (docs/hypotheses.md §24 F55, §26, §66 F186).
+// the account this was built on). Their default is the best model the runtime's
+// live catalog lists, Fable when it's there, else Opus 5.5, at effort xhigh: two
+// steps above the runtime's own default (medium). Chat defaults to Claude Fable,
+// whose turns spend Copilot credits ("Uses credits" in the web client; hypotheses
+// §45). The Chat models that cost nothing are weaker, and some others are metered
+// another way: each turn of Opus 5.5 (40 a day, 75 a week), Sonnet 5.5 (80 / 150)
+// or, on a premium account, GPT-6.2 Sol (40 / 75) draws a priority-access
+// allowance (docs/hypotheses.md §24 F55, §26, §66 F186).
 
-export const CHAT_DEFAULT_MODEL = "gpt-5.5-think-deeper";
+export const CHAT_DEFAULT_MODEL = "claude-fable";
 
 /**
  * Chat models whose turns draw a daily and weekly allowance beyond those the proxy meters
@@ -22,14 +22,10 @@ export const CHAT_DEFAULT_MODEL = "gpt-5.5-think-deeper";
  */
 export const CHAT_ALSO_METERED: Readonly<Record<string, "gpt-6.2-sol">> = { "gpt-6.2-sol": "gpt-6.2-sol" };
 
-/**
- * The default first, then the rest strongest first. Opus 5.5 stays the default when a new
- * model appears in the catalog (`-m` takes any). A Fast variant is the same model served
- * faster at twice the credits: `--fast` picks it.
- */
+/** Best first. A Fast variant is the same model served faster at twice the credits: `--fast` picks it. */
 export const RUNTIME_PREFERENCE: readonly RegExp[] = [
-  /^opus-5\.5$/,
   /fable/i,
+  /^opus-5\.5$/,
   /^gpt-6\.2-astra$/,
   /^sonnet-5\.5$/,
   /^gpt-6\.2-sol(-substrate)?$/,

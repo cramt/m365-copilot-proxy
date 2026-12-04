@@ -375,8 +375,8 @@ To use M365 *beside* your agent rather than as its model, the `m365-copilot-api`
 from the shell with no proxy running, and `m365-copilot-api install-skill` teaches Claude Code, Codex,
 GitHub Copilot and pi when to call it: a second model's review (`m365-copilot-api generate`), questions
 over PDFs and Office files (`analyze -i`), and tasks for the Cowork agent whose Word, Excel and
-PowerPoint files it downloads (`agent run … --download`). On Cowork and Code it defaults to Opus 5.5 at
-effort xhigh.
+PowerPoint files it downloads (`agent run … --download`). It defaults to the best model of each backend:
+Claude Fable on Chat, and on Cowork and Code the best the runtime lists (Opus 5.5 now) at effort xhigh.
 
 ### 6. Run on NixOS (systemd service)
 

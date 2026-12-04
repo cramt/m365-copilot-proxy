@@ -78,7 +78,7 @@ const FORCE_FLAG: FlagSpec = { name: "force", type: "boolean", description: "Rep
 
 const RUN_FLAGS: FlagSpec[] = [
   { name: "backend", short: "b", type: "string", choices: ["cowork", "code"], default: "cowork", placeholder: "<cowork|code>", description: "Cowork (documents, research, web) or Code (coding)" },
-  { name: "model", short: "m", type: "string", placeholder: "<id>", description: "The runtime's model (default: Opus 5.5, else the strongest the runtime lists); `m365-copilot-api models --live` lists them" },
+  { name: "model", short: "m", type: "string", placeholder: "<id>", description: "The runtime's model (default: the best it lists, Fable when listed, else Opus 5.5); `m365-copilot-api models --live` lists them" },
   { name: "effort", type: "string", choices: EFFORTS, placeholder: "<level>", description: "Reasoning effort: low, medium, high, xhigh (default), max" },
   { name: "fast", type: "boolean", description: "The default model's Fast variant: same model, faster, twice the credits" },
   { name: "input", short: "i", type: "list", placeholder: "<path>", description: "Upload a file into the task's workspace" },

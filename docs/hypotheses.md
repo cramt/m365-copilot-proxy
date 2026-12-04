@@ -8417,15 +8417,17 @@ managed-agent tasks (`agent run [--background] | status [--wait] | list | files 
 `--session` for follow-ups where gemini-api has `--previous-interaction-id`), `models --live`, `whoami`,
 `install-skill` (the same harness directories as gemini-api's, plus pi), `--usage` (the surface as JSON),
 `--dry-run`, `-o json`, `--agent-mode` and exit codes 0/1/2/3. Chat goes through proxy-lib's `createApp()`
-in process (or `--proxy`); Cowork and Code go straight to the runtime, files by Graph. The default runtime
-model is Opus 5.5 while the live catalog lists it (else Fable, GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol, in
-that order), at effort xhigh since Dec 4 (high before; the runtime's own default is medium; two code
-reviews on Code at high cost 227 and 265 credits a task). Chat defaults to `gpt-5.5-think-deeper`, the
-proxy's own default, whose turns draw nothing: `gpt-6.2-sol`, the first default, draws a daily and weekly
-allowance on a premium account (§66 F186). The documents a reply links to are only the model's claims, so
-`--download` takes one only once Graph shows it in the task's `output/` folder in the user's own OneDrive
-(`/me/drive` is the task folders' drive, Dec 4), saves it under Graph's name, refuses hidden paths and
-keeps an existing file unless `--force`. A stream that drops while `agent run` or `agent status --wait`
+in process (or `--proxy`); Cowork and Code go straight to the runtime, files by Graph. Each backend
+defaults to the best model it has, credits or not (Dec 4). The default runtime model is the best the live
+catalog lists (Fable, then Opus 5.5, GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol; Opus 5.5 while no Fable is
+listed), at effort xhigh since Dec 4 (high before; the runtime's own default is medium; two code reviews on
+Code at high cost 227 and 265 credits a task). Chat defaults to `claude-fable`, which spends Copilot
+credits (§45 F122). The first default, `gpt-6.2-sol`, draws a daily and weekly allowance on a premium
+account (§66 F186; this account's read 24 of 40 and 58 of 75 on Dec 4), and for a few hours the default
+was `gpt-5.5-think-deeper`, which costs nothing. The documents a reply links to are only the model's
+claims, so `--download` takes one only once Graph shows it in the task's `output/` folder in the user's own
+OneDrive (`/me/drive` is the task folders' drive, Dec 4), saves it under Graph's name, refuses hidden paths
+and keeps an existing file unless `--force`. A stream that drops while `agent run` or `agent status --wait`
 follows a run is subscribed again from the message, and the replayed events (`seq:N`) are skipped, as the
 proxy's `RuntimeTurn` does.
 Verified live on Dec 3: `whoami`, `models --live`, `generate` on Chat (`gpt-6.2-sol`),

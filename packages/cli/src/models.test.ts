@@ -7,10 +7,9 @@ const model = (id: string, efforts = ["low", "medium", "high", "xhigh", "max"]):
 const DEC_3 = ["gpt-6.2-sol-substrate", "gpt-6.2-sol-fast", "gpt-6.2-astra", "opus-5.5", "opus-5.5-fast", "sonnet-5.5"].map((id) => model(id));
 
 describe("pickRuntimeModel", () => {
-  it("defaults to Opus 5.5 while the catalog lists it, else the strongest model it lists", () => {
+  it("defaults to the best model the catalog lists: Opus 5.5 now, Fable once it's listed", () => {
     expect(pickRuntimeModel(DEC_3)).toBe("opus-5.5");
-    expect(pickRuntimeModel([...DEC_3, model("fable-5.2")])).toBe("opus-5.5");
-    expect(pickRuntimeModel([model("fable-5.2"), ...DEC_3.filter((m) => !m.id.startsWith("opus"))])).toBe("fable-5.2");
+    expect(pickRuntimeModel([...DEC_3, model("fable-5.2")])).toBe("fable-5.2");
     expect(pickRuntimeModel(DEC_3.filter((m) => !m.id.startsWith("opus")))).toBe("gpt-6.2-astra");
   });
 

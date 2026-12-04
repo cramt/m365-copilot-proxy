@@ -8,8 +8,8 @@ It runs on your own work account, through two M365 surfaces:
 
 | Backend | What runs | Cost | Good for |
 |---|---|---|---|
-| `chat` | Copilot Chat models (`gpt-5.5-think-deeper` by default; `claude-opus-5.5`, `claude-sonnet-5.5`, `gpt-6.2-sol`, `gpt-6.2-astra`, …) | nothing for the default; some models draw a daily allowance or credits ([below](#what-it-costs)); M365 throttles conversations started | quick questions, second opinions, reviews of a pasted diff, images |
-| `cowork` | Copilot's agent runtime: Opus 5.5 at effort xhigh by default, with Bash, web search and the Word/Excel/PowerPoint/PDF skills, in a cloud workspace | Copilot credits | research, documents, files, very long inputs (~1.6M characters on Claude) |
+| `chat` | Copilot Chat models (`claude-fable` by default; `claude-opus-5.5`, `gpt-6.2-astra`, `gpt-6.2-sol`, `claude-sonnet-5.5`, …) | Copilot credits for the default; some models draw a daily allowance instead ([below](#what-it-costs)); M365 throttles conversations started | quick questions, second opinions, reviews of a pasted diff, images |
+| `cowork` | Copilot's agent runtime: the best model it lists (Opus 5.5 now; Fable when listed) at effort xhigh, with Bash, web search and the Word/Excel/PowerPoint/PDF skills, in a cloud workspace | Copilot credits | research, documents, files, very long inputs (~1.6M characters on Claude) |
 | `code` | the same runtime, set up for coding | Copilot credits | coding tasks done in the runtime's workspace |
 
 No proxy has to be running: Chat turns go through the proxy's own handler in process (or through a
@@ -88,13 +88,16 @@ m365-copilot-api agent run "Write a CSV dedup CLI in Python, with tests; show th
 
 ## Defaults
 
-- **Runtime model:** Opus 5.5 while the live catalog (`GET /v1/models`) lists it, else the strongest it
-  lists, in this order: Fable, GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol. `--fast` takes the same model's
-  Fast variant (twice the credits). Effort `xhigh`, two steps above the runtime's own default (`medium`)
-  (`--effort low|medium|high|xhigh|max`; lowered to what the model takes).
-- **Chat model:** `gpt-5.5-think-deeper`, the proxy's own default: every account reaches it, and its
-  turns draw no allowance and no credits. Chat turns are sent with Work IQ off (`M365_WORK_IQ=0`), so
-  M365 doesn't search your OneDrive/SharePoint on its own.
+Each backend defaults to the best model it has, credits or not:
+
+- **Runtime model:** the best the live catalog (`GET /v1/models`) lists, in this order: Fable, Opus 5.5,
+  GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol (Opus 5.5 now: no Fable is listed). `--fast` takes the same
+  model's Fast variant (twice the credits). Effort `xhigh`, two steps above the runtime's own default
+  (`medium`) (`--effort low|medium|high|xhigh|max`; lowered to what the model takes).
+- **Chat model:** `claude-fable` (Claude Fable, "Uses credits" in the web client), which needs a premium
+  Copilot licence, as every Claude and GPT-6.x Chat model does; on another account, pass
+  `-m gpt-5.5-think-deeper`. Chat turns are sent with Work IQ off (`M365_WORK_IQ=0`), so M365 doesn't
+  search your OneDrive/SharePoint on its own.
 - **Tasks:** `agent run` keeps its task (it shows in the Copilot app, and `--session` continues it);
   `--rm` deletes it when the run ends. `analyze` and runtime `generate` delete theirs unless `--keep`.
   Deleting a task (here or in the web app) leaves its OneDrive folder; these commands delete the folder
@@ -107,15 +110,15 @@ m365-copilot-api agent run "Write a CSV dedup CLI in Python, with tests; show th
 
 ## What it costs
 
-The default Chat model costs nothing. Some Chat models are metered: each turn of `claude-opus-5.5`
-(40 a day, 75 a week), `claude-sonnet-5.5` (80 / 150) or, on a premium account, `gpt-6.2-sol` (40 / 75)
-uses up a priority-access allowance, and `gpt-6.2-astra`, `gpt-6-astra` and `claude-fable` spend
-Copilot credits; `m365-copilot-api models` marks them ([hypotheses §24 F55, §26, §66
-F186](../../docs/hypotheses.md)). Every Cowork/Code turn is charged to your Copilot credits
-(`m365-copilot-api whoami` shows the monthly budget). Measured Dec 3–4 2026 on Opus 5.5 at effort high:
-a short analysis of a CSV 16 credits, a Word document from a CSV 61, an edit to it 75, a small coding
-task on Code 11–14, a review of one commit on Code 227–265 a task. The default effort, `xhigh`, spends
-more; `--effort medium` (the runtime's own default) less.
+The default Chat model, `claude-fable`, spends Copilot credits, as `gpt-6.2-astra` and `gpt-6-astra`
+do; `gpt-5.5-think-deeper` and the other unmarked models cost nothing. Some Chat models are metered
+another way: each turn of `claude-opus-5.5` (40 a day, 75 a week), `claude-sonnet-5.5` (80 / 150) or, on
+a premium account, `gpt-6.2-sol` (40 / 75) uses up a priority-access allowance; `m365-copilot-api models`
+marks them ([hypotheses §24 F55, §26, §45, §66 F186](../../docs/hypotheses.md)). Every Cowork/Code turn is
+charged to your Copilot credits (`m365-copilot-api whoami` shows the monthly budget). Measured Dec 3–4 2026
+on Opus 5.5 at effort high: a short analysis of a CSV 16 credits, a Word document from a CSV 61, an edit
+to it 75, a small coding task on Code 11–14, a review of one commit on Code 227–265 a task. The default
+effort, `xhigh`, spends more; `--effort medium` (the runtime's own default) less.
 
 ## Limits
 

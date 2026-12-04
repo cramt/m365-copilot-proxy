@@ -83,7 +83,7 @@ describe("m365-copilot-api", () => {
     expect(unknown.stderr).toContain('unknown agent "vim"');
   });
 
-  it("runs a task on Opus 5.5 at effort xhigh: the text to stdout, the agent's steps and the summary to stderr", async () => {
+  it("runs a task on the runtime's best model at effort xhigh: the text to stdout, the agent's steps and the summary to stderr", async () => {
     const seen: { url: string; init: RequestInit }[] = [];
     const r = await run(["agent", "run", "Say hello"], { runtime: fakeRuntime(seen) });
     expect(r.code).toBe(0);
