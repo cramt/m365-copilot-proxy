@@ -7,20 +7,29 @@
 > `<system-reminder>` blocks as an injection. `M365_HARNESS_PROMPT=lean` strips those. With it,
 > Claude Code on `claude-sonnet-5` solved 6/6, against 0/3 without it. Codex still refuses about one
 > task in three. Details: [hypotheses §39](hypotheses.md) F102–F104.
+>
+> **Dec 5 2026: no gateway needed.** The proxy serves both clients' APIs itself. Live, one task each:
+> Codex 0.157 on `gpt-6.2-sol` (3 M365 turns), the Codex app's engine (0.173, Code Mode) on
+> `claude-sonnet-5` (3 turns) and Claude Code 2.1.337 on `claude-sonnet-5` (4 turns) solved theirs
+> ([hypotheses §70](hypotheses.md)).
 
-Neither client speaks the API this proxy serves. Claude Code only speaks the Anthropic
-Messages API. Codex only speaks the OpenAI Responses API: it dropped
-`wire_api = "chat"` in February 2026
-([openai/codex#7782](https://github.com/openai/codex/discussions/7782)).
-[copilot-api](https://github.com/caozhiyuan/copilot-api) (npm
-`@jeffreycao/copilot-api`) translates both onto any OpenAI-compatible provider, so the
-proxy plugs in as one, with no new endpoints:
+Claude Code only speaks the Anthropic Messages API. Codex only speaks the OpenAI Responses API: it
+dropped `wire_api = "chat"` in February 2026
+([openai/codex#7782](https://github.com/openai/codex/discussions/7782)). The proxy serves both: each
+request becomes the chat turn any other client's would, and the turn's stream comes back live in the
+client's own events.
 
 ```
-Claude Code ── Anthropic Messages ──┐
-                                    ├─▶ copilot-api ── Chat Completions ──▶ m365-proxy ──▶ M365 Copilot
-Codex ─────── OpenAI Responses ─────┘   (provider "m365", type openai-compatible)
+Claude Code ── Anthropic Messages (/v1/messages) ──┐
+                                                    ├─▶ m365-proxy ──▶ M365 Copilot
+Codex ─────── OpenAI Responses (/v1/responses) ────┘
 ```
+
+[copilot-api](https://github.com/caozhiyuan/copilot-api) (npm `@jeffreycao/copilot-api`) still works
+as a translator in front, with the proxy as an OpenAI-compatible provider
+([Setup through copilot-api](#setup-through-copilot-api)). Going direct removes a hop with failure
+modes of its own: it refuses Codex's hosted tools with a 400, appends "Tool Call Tips" that contradict
+the shell routing, and can't read the proxy's error chunks.
 
 ## Setup
 
@@ -42,6 +51,89 @@ policy `CloudAPAuthEnabled` is on, Chrome signs in with your Windows account. Se
 Windows Chrome user agent; the default is a Linux one. On Windows `CHROMIUM_PATH` is required, because
 the proxy finds a browser with `command -v`. Edge doesn't work when policy forces browser sign-in
 (`BrowserSignin=2`): Playwright never gets a window.
+
+**2. Claude Code** (`.claude/settings.json`, or a file passed with `--settings`):
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:4143",
+    "ANTHROPIC_AUTH_TOKEN": "not-needed",
+    "ANTHROPIC_MODEL": "claude-sonnet-5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-5",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-5",
+    "DISABLE_NON_ESSENTIAL_MODEL_CALLS": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
+    "CLAUDE_CODE_ENABLE_AWAY_SUMMARY": "0",
+    "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+    "CLAUDE_CODE_MAX_RETRIES": "1"
+  },
+  "permissions": { "defaultMode": "acceptEdits" }
+}
+```
+
+Run it with a lean toolset, `claude --tools "Bash,Read,Edit,Write"` (why: step 3 of
+[Setup through copilot-api](#setup-through-copilot-api), which also has the notes on which model to
+pick; here the IDs have no `m365/` prefix). `ANTHROPIC_AUTH_TOKEN` is the proxy's `M365_PROXY_KEY`
+when it has one. Keep the permission mode off `auto`: there Claude Code has the model vet each
+command it can't approve on its own, and on M365 every check is a fresh conversation with a
+~140k-character prompt ([F195](hypotheses.md)). Claude Code also sends the API key it holds for
+Anthropic, in `x-api-key`, to whatever base URL it's given; the proxy reads that header only when no
+bearer token came, to compare it with its own key, and doesn't log it.
+
+**3. Codex** (`~/.codex/config.toml`):
+
+```toml
+model = "gpt-6.2-sol"
+model_provider = "m365"
+web_search = "disabled"
+
+[model_providers.m365]
+name = "M365 Copilot (m365-copilot-proxy)"
+base_url = "http://127.0.0.1:4143/v1"
+wire_api = "responses"
+model_catalog_url = "http://127.0.0.1:4143/v1/models"
+experimental_bearer_token = "not-needed"   # the proxy's M365_PROXY_KEY, when it has one
+request_max_retries = 1
+stream_max_retries = 1
+stream_idle_timeout_ms = 900000
+
+[features]
+api_key_model_discovery = true
+```
+
+The catalog is what fits Codex to M365. Every model gets a three-sentence brief as its
+instructions instead of Codex's own ~40k-character prompt, which M365's models refuse to play; direct
+tools, not Code Mode; and the context window M365 keeps whole, 450,000 tokens for Claude and 225,000
+for the rest (Codex compacts at 90%). Codex 0.157 fetches a custom provider's catalog only with
+`model_catalog_url`, a provider key (`experimental_bearer_token` or `env_key`) and the
+under-development `api_key_model_discovery` feature, which it warns about at startup; newer Codex
+also finds one by itself at an `https` base URL ([F197](hypotheses.md)). `codex debug models` shows
+whether it took, without a turn. A Codex that can't fetch it can read the same JSON as a file:
+`curl "http://127.0.0.1:4143/v1/models?client_version=0" -o m365-models.json`, then a top-level
+`model_catalog_json` pointing at it. The `M365_CODEX_*` variables change the catalog
+([README](../README.md#environment-variables)).
+
+Codex's hosted tools (`web_search`, `tool_search`, `image_generation`…) are dropped, since nothing
+runs them here, so a GPT-5.5 model name no longer breaks a request. On Windows pick
+`-s workspace-write`; the first command in a new workspace waited about four minutes while Codex set
+up its sandbox, and the next ones ran at once ([F198](hypotheses.md)).
+
+**The Codex app** (Codex 0.173 inside) goes direct the same way: point the provider's `base_url` at
+the proxy and keep the app's settings from step 5 of
+[Setup through copilot-api](#setup-through-copilot-api) (`requires_openai_auth = true` with
+`experimental_bearer_token`, one provider, a top-level `model_catalog_json`). A catalog built from
+copilot-api's keeps working: the proxy reads `m365/<id>` as `<id>`, so model names and saved threads
+carry over. Keep its Code Mode entries there: Code Mode hides the app's plugin and MCP tools behind
+`exec`, and direct tools would send M365 every one of them (for an app that fetches the proxy's
+catalog instead, start the proxy with `M365_CODEX_TOOL_MODE=code_mode_only`). The engine sends every tool in a namespace
+(`functions.exec`); the model sees `functions__exec`, and its calls go back in their namespace
+([F199](hypotheses.md)).
+
+## Setup through copilot-api
+
+Step 1 above (the proxy) applies here too.
 
 **2. Add the proxy to copilot-api as a provider.** Edit `config.json`
 (`~/.local/share/copilot-api/`, or the directory given to `--api-home`):
@@ -210,6 +302,18 @@ settings ([hypotheses §41](hypotheses.md)):
 
 ## What the proxy does for these clients
 
+- **It speaks their APIs.** `/v1/messages` and `/v1/responses` turn each request into one
+  chat-completions request for the same handler as any client's, and send its stream back live as
+  Messages or Responses events: the chain of thought as a thinking block or reasoning summary, the
+  text, each tool call. Codex's freeform `apply_patch` becomes a function with one `input` string and
+  goes back as a `custom_tool_call`; its hosted tools are dropped; `previous_response_id` gets a 400,
+  since Codex sends the whole conversation (`store: false`). A tool in a namespace, as Codex 0.173
+  sends them all, is `<namespace>__<name>` to the model and goes back in its namespace, and
+  copilot-api's `m365/<id>` model names are read as `<id>`. Claude Code's `system` messages between
+  turns go as user text ([F196](hypotheses.md)), its session id (`metadata.user_id`) keys the
+  conversation, and its effort is the Cowork/Code runtime's. `/v1/messages/count_tokens` estimates
+  (4 UTF-8 bytes a token), and `/v1/models` answers an `anthropic-version` request with Anthropic's
+  list and Codex with its catalog. Neither endpoint keeps state of its own.
 - **Shell routing knows their shells.** Claude Code's `Bash` was always caught. Codex's
   `exec_command` (unified exec) and `shell_command` are new. Before this, a ```` ```bash ````
   reply to Codex produced no tool call at all.
@@ -312,14 +416,18 @@ Disabling Codex's hosted `web_search` doesn't rule out search:
 ```sh
 pnpm build
 node scripts/gateway-fake-m365.mjs 4143      # the real proxy, M365 turn faked
-npx @jeffreycao/copilot-api@latest start     # provider "m365" → http://127.0.0.1:4143
 claude -p "Say hello from the shell." --tools "Bash,Read,Edit,Write" --allowedTools "Bash(echo hello-from-m365)"
 codex exec "Say hello from the shell."
 ```
 
+With the settings of [Setup](#setup) both clients reach the fake directly. Through copilot-api,
+start it too (`npx @jeffreycao/copilot-api@latest start`, provider "m365" → http://127.0.0.1:4143)
+and point the clients at it instead.
+
 The fake answers with a ```` ```bash ```` block, then `done` once the tool result
 arrives. Each prompt the proxy would have sent is written to `gateway-fake-m365-out/`.
-`FAKE_MODE=disengaged` makes every turn Disengage, to check the error path.
+`FAKE_MODE=disengaged` makes every turn Disengage, to check the error path, and `FAKE_REPLY` sets
+the first answer (a `python -c` block brings out Claude Code's command vetting in `auto` mode, F195).
 `scripts/harness-check.mjs --cooldown=0` (below) also runs against the fake.
 
 ## Running the open questions live (hypotheses §39: H39a–c)

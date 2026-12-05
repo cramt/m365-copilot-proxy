@@ -1,13 +1,16 @@
 # Setup from scratch: M365 Copilot in Codex and Claude Code
 
 ```
+Codex / Claude Code ──► m365-proxy (127.0.0.1:4143) ──► M365 Copilot Chat
 Codex / Claude Code ──► copilot-api (127.0.0.1:4141) ──► m365-proxy (127.0.0.1:4143) ──► M365 Copilot Chat
 ```
 
-pi and OpenClaw talk to the proxy directly (README steps 3–4). Codex and Claude Code can't: Codex
-speaks only the Responses API and Claude Code only Anthropic Messages, so copilot-api translates. The
-Windows commands below are the setup this guide was tested with; the macOS and Linux block sets the
-same options and hasn't been run end to end. Background and results:
+pi and OpenClaw talk to the proxy directly (README steps 3–4), and since Dec 5 2026 so can Codex and
+Claude Code: the proxy serves the Responses API and Anthropic Messages too. For that, do step 2 here,
+skip step 3, and set the clients up as [claude-code-codex.md](claude-code-codex.md#setup) shows instead
+of steps 4 and 5. The rest of this guide sets up the copilot-api path, which translates both APIs onto
+the proxy's chat completions. The Windows commands below are the setup this guide was tested with; the
+macOS and Linux block sets the same options and hasn't been run end to end. Background and results:
 [claude-code-codex.md](claude-code-codex.md).
 
 ## Do you need the copilot-api repo?
