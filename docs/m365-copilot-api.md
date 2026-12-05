@@ -1265,7 +1265,7 @@ made a document had it within minutes. The reply links each document it made as
 had no folder (`odFolderDriveId` empty): its agent copied a `.py` file with `CopyArtifact` and reported
 the copy "on hold until the workspace restore finishes", and nothing arrived (n=1). Code's
 `x-container-config` has no `durableArtifactsEnabled`, which Cowork's sets. `m365-copilot-api agent files` and
-`agent download` (packages/cli) read these folders (hypotheses §69 F192).
+`agent download` ([m365-copilot-api](https://github.com/andyzengmath/m365-copilot-api)) read these folders (hypotheses §69 F192).
 
 **What runs a turn** (Dec 3 2026, hypotheses §69 F191). The agent runs inside the task's Linux container
 (Azure Linux 3.0, user `cowork`, working directory `/mnt/workspace`). Its process tree, from the agent's

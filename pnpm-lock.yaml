@@ -21,22 +21,6 @@ importers:
         specifier: ^4.1.2
         version: 4.1.2(@types/node@25.5.0)(vite@8.0.3(@types/node@25.5.0)(esbuild@0.27.4)(jiti@2.7.0)(terser@5.48.0)(tsx@4.21.0))
 
-  packages/cli:
-    dependencies:
-      '@m365-copilot/core':
-        specifier: workspace:*
-        version: link:../core
-      '@m365-copilot/proxy-lib':
-        specifier: workspace:*
-        version: link:../proxy-lib
-      zod:
-        specifier: ^4.3.6
-        version: 4.3.6
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.19.15
-
   packages/core:
     dependencies:
       '@azure/msal-node':

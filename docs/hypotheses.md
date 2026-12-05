@@ -8412,7 +8412,8 @@ The monthly budget (`/v1/entitlement`) read 993,820 of 1,000,000 before and afte
 (F138).
 
 ### `m365-copilot-api` — the gemini-api-cli pattern on M365
-`packages/cli` is a CLI in gemini-api-cli's shape: porcelain commands (`generate`, `analyze`, `image`),
+[`m365-copilot-api`](https://github.com/andyzengmath/m365-copilot-api) (its own repository, built on this
+one's `core` and `proxy-lib`) is a CLI in gemini-api-cli's shape: porcelain commands (`generate`, `analyze`, `image`),
 managed-agent tasks (`agent run [--background] | status [--wait] | list | files | download | delete`, with
 `--session` for follow-ups where gemini-api has `--previous-interaction-id`), `models --live`, `whoami`,
 `install-skill` (the same harness directories as gemini-api's, plus pi), `--usage` (the surface as JSON),
