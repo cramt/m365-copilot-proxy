@@ -842,6 +842,12 @@ embedded in the reply as a markdown data-URI. (Image gen is enabled on the agent
 path only, so it never competes with tool calling; set `M365_NO_IMAGE_GEN=1` to force
 pure text.)
 
+A request that carries tools gets a file instead: an agent harness keeps every reply in
+its history and shows its text as is, and a 1024² PNG is ~1.8 MB of base64. The proxy
+writes the image to `M365_IMAGE_DIR` and the reply links its absolute path,
+`![generated image](/…/m365-image-<time>-<id>.png)`, which an agent on the same machine can
+open. Inline images never count toward the `finish_reason: "length"` ceiling.
+
 Runs its own agent-less session. Uses the same login as chat; the artifact fetch uses
 a `designerappservice` token acquired silently from the existing cache. Protocol
 write-up: [docs/hypotheses.md §14](docs/hypotheses.md).
@@ -917,6 +923,7 @@ not an exemption from your organization's Conditional Access policy.
 | `M365_LOG_STDOUT` | Set to `1` to mirror debug lines to the proxy's stdout as well as the log file, so you can watch a run without tailing it in a second terminal. Needs `M365_DEBUG` or `M365_TRACE` — on its own it logs nothing. |
 | `M365_DUMP_FRAMES` | Set to `1` to write every WebSocket frame (both directions) to `~/.config/opencode-m365/frames/<requestId>.ndjson`. For offline diffing of new M365 fields. |
 | `M365_FRAME_DIR` | Frame dump directory, relative to `~/.config/opencode-m365/` (default `frames`; an absolute path is used as is). `M365_FRAME_DIR=my/frames` dumps to `~/.config/opencode-m365/my/frames/`. |
+| `M365_IMAGE_DIR` | Where images M365 draws on a tool turn are saved (default `m365-copilot-proxy-images` in the OS temp dir). Point it somewhere the client can read: under systemd's `PrivateTmp` the default is the service's own. The NixOS module sets it (`imageDir`). |
 | `M365_ALLOW_MULTI_TOOL` | Allow the model to emit multiple tool calls per turn (default: only the first is kept) |
 | `M365_NO_NARRATION` | Set to `1` to return a tool call with no text. By default the reply carries, as its `content` beside the call, what the model wrote before the tool block, or else the comment lines that open the block (`# Map each form to its pages`), which Codex shows as its commentary. M365's citation links (`[1](https://…)`) are dropped from it, and after the proxy asked again for a damaged or unreadable call, the text is the first reply's, not the model's answer to the re-ask ([hypotheses §64 F181](docs/hypotheses.md)). Text after the block is always dropped: it's written before the call has run. |
 | `M365_NARRATE` | `sentence` or `comment`: ask the model to say what it's about to do beside each shell block, as one short sentence before it (in the first person, "I'll …") or a one-line `#` comment opening it, so Codex shows commentary between steps the way it does on OpenAI's models. Whatever it writes, text telling you to run, paste or open a terminal yourself is dropped: the harness runs the block ([hypotheses §64 F183](docs/hypotheses.md)). Unset (the default), the relay framings ask for the block alone, and GPT-6.2 Sol, for one, then rarely writes either (on 7 of 91 calls). With either value it did on 4 of 4 probe turns, with no tool call lost ([hypotheses §60 F166](docs/hypotheses.md)). Applies to the `relay` and `relay_batch` framings. |

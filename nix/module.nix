@@ -76,6 +76,23 @@ in
       description = "Chromium used for the headless M365 login (CHROMIUM_PATH).";
     };
 
+    imageDir = lib.mkOption {
+      type = lib.types.path;
+      default = "/var/lib/m365-copilot-proxy-images";
+      description = ''
+        Where images M365 draws on a tool turn go (`M365_IMAGE_DIR`). The reply
+        links the file's path, so it's a sticky, world-writable directory outside
+        the private StateDirectory (the DynamicUser's uid changes, so nothing can
+        own it), and files older than {option}`imageRetention` are cleaned up.
+      '';
+    };
+
+    imageRetention = lib.mkOption {
+      type = lib.types.str;
+      default = "30d";
+      description = "How long systemd-tmpfiles keeps a file in {option}`imageDir`.";
+    };
+
     environment = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -96,6 +113,8 @@ in
   config = lib.mkIf cfg.enable {
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
 
+    systemd.tmpfiles.rules = [ "d ${cfg.imageDir} 1777 root root ${cfg.imageRetention}" ];
+
     systemd.services.m365-copilot-proxy = {
       description = "M365 Copilot OpenAI-compatible proxy";
       wantedBy = [ "multi-user.target" ];
@@ -111,6 +130,7 @@ in
         # fallback is refused — so a bad/expired credential fails loudly instead of hanging.
         M365_NO_INTERACTIVE = "1";
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+        M365_IMAGE_DIR = cfg.imageDir;
       } // cfg.environment;
 
       serviceConfig = {
@@ -136,6 +156,9 @@ in
         DynamicUser = true;
         StateDirectory = "m365-copilot-proxy";
         StateDirectoryMode = "0700";
+        ReadWritePaths = [ cfg.imageDir ];
+        # Files land 0644, so the client the reply links them to can read them.
+        UMask = "0022";
 
         Restart = "on-failure";
         RestartSec = 10;

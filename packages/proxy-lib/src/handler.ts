@@ -58,14 +58,12 @@ import {
   awaitDegradationBackoff,
   awaitTurnBudget,
   TurnBudgetHold,
-  getImageArtifactToken,
-  fetchImageBytes,
-  type CapturedImage,
   type ParseResult,
   type ParsedToolCall,
 } from "@m365-copilot/core";
 import { ChatCompletionRequest } from "./schemas.js";
 import { toolTurnNarration } from "./narration.js";
+import { chatImageDir, renderImagesMarkdown, withoutInlineImages } from "./chat-images.js";
 import { maxTurnParts, planFullPrompt, planText, turnChunkBytes } from "./replay.js";
 import { estimateTokens, reportsUsage } from "./usage.js";
 import {
@@ -80,31 +78,6 @@ import {
 import type { z } from "zod/v4";
 
 const log = createLogger("handler");
-
-// Render generated images (§14) as markdown so any OpenAI-compatible client shows
-// them inline. The artifact URL 401s without the designerappservice token, so we
-// fetch the bytes ourselves and embed a self-contained data URI — a bare URL would
-// be useless to the client. On fetch failure we fall back to the raw URL so the
-// response is never silently empty.
-async function renderImagesMarkdown(images: CapturedImage[]): Promise<string> {
-  if (images.length === 0) return "";
-  let artifactToken: string | null = null;
-  try { artifactToken = await getImageArtifactToken(); } catch (e: any) { log.info(`image token failed: ${e.message}`); }
-  const parts: string[] = [];
-  for (const img of images) {
-    const url = img.referenceUrls[0];
-    if (!url) continue;
-    if (artifactToken) {
-      try {
-        const { data, contentType } = await fetchImageBytes(url, artifactToken);
-        parts.push(`![generated image](data:${contentType};base64,${data.toString("base64")})`);
-        continue;
-      } catch (e: any) { log.info(`image fetch failed: ${e.message}`); }
-    }
-    parts.push(`![generated image](${url})`);
-  }
-  return parts.join("\n\n");
-}
 
 // Forcing follow-up sent (in the same conversation) when M365 confabulates an
 // inability to act instead of calling a tool. See the confab-retry loop below.
@@ -158,8 +131,9 @@ const OUTPUT_CHAR_CEILING = process.env.M365_OUTPUT_CHAR_CEILING !== undefined
 /** "length" when the answer is at/over the empirical output ceiling, else "stop".
  *  Chat's ceiling: the agent runtime's answers run longer. */
 function outputFinishReason(text: string, chat = true): "stop" | "length" {
-  if (chat && OUTPUT_CHAR_CEILING > 0 && text.length >= OUTPUT_CHAR_CEILING) {
-    log.info(`Output at ceiling (${text.length} ≥ ${OUTPUT_CHAR_CEILING} chars) — finish_reason=length (likely truncated; harness should continue)`);
+  const written = withoutInlineImages(text).length;
+  if (chat && OUTPUT_CHAR_CEILING > 0 && written >= OUTPUT_CHAR_CEILING) {
+    log.info(`Output at ceiling (${written} ≥ ${OUTPUT_CHAR_CEILING} chars) — finish_reason=length (likely truncated; harness should continue)`);
     return "length";
   }
   return "stop";
@@ -1143,7 +1117,7 @@ export async function handleChatCompletion(
       // A part's images are no answer.
       const images = refused ? [] : copilotStream.images ?? [];
       if (images.length > 0) {
-        const imageMd = await renderImagesMarkdown(images);
+        const imageMd = await renderImagesMarkdown(images, hasTools ? { kind: "file", dir: chatImageDir() } : { kind: "inline" });
         if (imageMd) {
           const addition = fullText.length > 0 ? `\n\n${imageMd}` : imageMd;
           fullText += addition;
