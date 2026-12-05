@@ -8337,3 +8337,110 @@ and the client would get a document that renders whole. **Prediction:** with tha
 a call hold no words to the note and the first reply's text otherwise unchanged. **Falsified** if they still
 open with words to the note or rewrite the document. **Probe:** `reask-probe.mjs` in transcript mode with
 the note changed, against the current note, in one sweep (AGENTS.md principle 5).
+
+## 69. Dec 3 2026 — what runs Cowork and Code, where their files go, and `m365-copilot-api`
+
+**Question.** The user's hunch: Cowork's agent mode is the GitHub (now Microsoft) Copilot SDK underneath.
+And can Google's gemini-api-cli pattern, a stateless shell CLI plus an agent skill, work on M365? One
+premium account; Opus 5.5; one probe run per backend (n=1) unless noted.
+
+### F191 — Cowork and Code run their agent in `copilot-runtime`, with the Copilot CLI's tools 🟢
+A probe run per backend (Opus 5.5, effort medium; 20.1 and 15.5 credits) had the agent run a fingerprint
+command, write a file and list its tools. In Cowork's container, `ps -eo pid,ppid,comm` showed
+`aether-orchestr` (pid 130) → `copilot-runtime` (1403) → `bash` (1572) → `ps`, and beside them `rclone`
+(×3), `aether-zipfs-mo` with `fusermount3`, `aether_office_z`, `nginx`, `msiAtlasAdapter`, `qtr` and
+`Microsoft.Power`; Azure Linux 3.0, user `cowork`, working directory `/mnt/workspace`, no `claude`,
+`copilot`, `node` or `python3` on `PATH`. (Code's agent refused that command over its `node --version`.)
+The agent's list of its own tools was the same on Cowork and Code, name for name: `bash`, `read_bash`,
+`stop_bash`, `list_bash`, `view`, `create`, `edit`, `skill`, `read_agent`, `list_agents`, `write_agent`,
+`grep`, `glob`, `task`, `web_fetch`, `web_search`, `ExecuteSql`, `tool_search_tool`, plus Outlook, Teams,
+SharePoint/OneDrive, Power BI, App Builder, memory and browser tools it loads on demand. That is the
+GitHub Copilot CLI's tool set, and `copilot-runtime` is the name the Copilot SDK gives its standalone
+runtime (microsoft/copilot-sdk README: "run `copilot-runtime --server` yourself"; "GitHub Copilot SDK is
+becoming Microsoft Copilot SDK, the programmable interface for the Microsoft Copilot harness, the shared
+agent foundation used across Microsoft and GitHub products"). `ps` cuts names at 15 characters, so the
+binary's full name may be longer. The wire keeps the older names: the run's `ts` events called all three
+calls `Bash` (on Nov 22 also `mcp__core__web_search` and `mcp__core__web_fetch`, Claude Code's naming,
+§60 F163), `cv.wid` names the worker pool `VPool-aethercopilotorchestrator-…`, and `GET /v1/models` gives
+every model `orchestrator_type: "copilot"`, the suffix of Cowork's `model=<id>:copilot`. With F136 (the
+Code tab's local sessions are `copilot.exe --server --stdio`), the hunch holds on both sides: the agent
+is the Copilot SDK runtime. The Claude Cowork lineage Microsoft announced in March ("the technology that
+powers Claude Cowork") shows in the event schema and in the runtime's document skills (`pdf`, `docx`,
+`xlsx`, `pptx`, from `GET /v1/skills`). Evidence: the session's `files/gac/sdk-probe-*.json`; promoted to
+[API doc §14](m365-copilot-api.md#14-the-agent-runtime--cowork-and-code-nov-2026).
+
+**H69a (open).** Does the runtime take another orchestrator after the colon (`model=opus-5.5:<other>`), and
+would that be the older harness? A message the runtime refuses costs nothing. **Probe:** send one with a
+made-up suffix and one with `claude`, and read the 400 or the `ts` names.
+
+### F192 — a Cowork task's files are in the user's OneDrive, and Graph reads them; a Code task had none 🟢
+`GET /v1/tasks/live/detail?sessionId=<key>` gives the task's folder (`snapshot.odFolderDriveId`,
+`odFolderItemId`) beside `activeModel`, `costCredits` and `reasoningEffort`. A Cowork run that uploaded
+`sales.csv` and was asked for `summary.docx` left `input/sales.csv` and `output/summary.docx` (37,076
+bytes, made with `CreateArtifact` and `EditArtifact`) in that folder, and Graph listed and downloaded both
+with the proxy's own Graph token (`.default`, `Files.ReadWrite.All`); the document held the four regions'
+growth as asked. A follow-up in the same task (`--session`) edited it in place, and the new copy downloaded
+with a fourth bullet. Deleting the task left the folder and both files in OneDrive (Graph answered 200 for
+the folder after the task's `DELETE`), and so did the `analyze` task's (its `input/sales.csv`): uploads
+outlive their task. The upload itself lands in the container (`workspace_url:
+file:///mnt/workspace/input/<name>`, and a runtime `file_id` that Graph doesn't know), and the live detail
+names the folder late: right after an upload-only `analyze` run `odFolderDriveId` was empty, and it
+appeared 6 minutes later, when the container idled (n=1); after the `.docx` run it was there within
+minutes. So `m365-copilot-api` deletes the folder with the task (`analyze`, runtime `generate`, `--rm`,
+`agent delete --files`) only when the detail already names it, says which uploads stay otherwise, and
+downloads a run's documents from the `context:file?itemId=…&driveId=…` links in its reply, which are
+there at once. Deleted folders go to the recycle bin. The runtime's own `GET /v1/files?path=…` answered
+403 `PATH_NOT_SERVABLE` ("cannot be
+served without a file_id"). A Code task had no folder at all: asked to save `fizzbuzz.py` for download, its
+agent ran `CopyArtifact` and said the copy was "on hold until the workspace restore finishes"; nothing
+arrived in the next minutes (n=1). Code's `x-container-config` has no `durableArtifactsEnabled`, which
+Cowork's sets; that the flag is the difference is an inference.
+
+### F193 — what those runs cost 🟢
+Copilot credits per run (the run's `cq` events; Opus 5.5, effort high unless noted):
+
+| run | backend | tool calls | credits |
+|---|---|---|---|
+| fingerprint probe (medium) | Cowork / Code | 3 / 2 | 20.1 / 15.5 |
+| Word summary of a 5-line CSV (upload, `summary.docx`) | Cowork | 9 steps | 61.1 |
+| follow-up: add a bullet to that document | Cowork | 6 | 74.9 |
+| one question over the CSV (`analyze`) | Cowork | 4 | 16.2 |
+| one-sentence Word document, fresh task (`--download --rm`) | Cowork | 4 | 42.2 |
+| FizzBuzz script, run, output in the reply | Code | 1 / 4 | 11.0 / 14.4 |
+
+The monthly budget (`/v1/entitlement`) read 993,820 of 1,000,000 before and after: it moves in batches
+(F138).
+
+### `m365-copilot-api` — the gemini-api-cli pattern on M365
+[`m365-copilot-api`](https://github.com/andyzengmath/m365-copilot-api) (its own repository, built on this
+one's `core` and `proxy-lib`) is a CLI in gemini-api-cli's shape: porcelain commands (`generate`, `analyze`, `image`),
+managed-agent tasks (`agent run [--background] | status [--wait] | list | files | download | delete`, with
+`--session` for follow-ups where gemini-api has `--previous-interaction-id`), `models --live`, `whoami`,
+`install-skill` (the same harness directories as gemini-api's, plus pi), `--usage` (the surface as JSON),
+`--dry-run`, `-o json`, `--agent-mode` and exit codes 0/1/2/3. Chat goes through proxy-lib's `createApp()`
+in process (or `--proxy`); Cowork and Code go straight to the runtime, files by Graph. Each backend
+defaults to the best model it has, credits or not (Dec 4). The default runtime model is the best the live
+catalog lists (Fable, then Opus 5.5, GPT-6.2 Astra, Sonnet 5.5, GPT-6.2 Sol; Opus 5.5 while no Fable is
+listed), at effort xhigh since Dec 4 (high before; the runtime's own default is medium; two code reviews on
+Code at high cost 227 and 265 credits a task). Chat defaults to `claude-fable`, which spends Copilot
+credits (§45 F122). The first default, `gpt-6.2-sol`, draws a daily and weekly allowance on a premium
+account (§66 F186; this account's read 24 of 40 and 58 of 75 on Dec 4), and for a few hours the default
+was `gpt-5.5-think-deeper`, which costs nothing. The documents a reply links to are only the model's
+claims, so `--download` takes one only once Graph shows it in the task's `output/` folder in the user's own
+OneDrive (`/me/drive` is the task folders' drive, Dec 4), saves it under Graph's name, refuses hidden paths
+and keeps an existing file unless `--force`. A stream that drops while `agent run` or `agent status --wait`
+follows a run is subscribed again from the message, and the replayed events (`seq:N`) are skipped, as the
+proxy's `RuntimeTurn` does. `review` (Dec 4) has Code review a change with the user's code-review skill:
+the diff, the changed files after the change and the skill's guides for its languages go up as uploads
+(flat names, `src__a.ts`: the upload takes no folders), and the prompt points the agent at `SKILL.md`
+and the skill's template. Its first version reviewed itself (+669 −10, 11 files): Opus 5.5 at xhigh, 9
+minutes, 16 tool calls, 223 credits. The agent read the skill's guides and the files, checked each claim
+against git in a scratch repository, and found real faults: a renamed `.env` and piped diffs with other path
+prefixes got past the secret check, `--full-index` doesn't lengthen `--raw`'s object IDs (`--no-abbrev`
+does), and pathspecs were read from the repository's top. A second round in the same task (`--session`,
+6 minutes, 242 credits) went through each earlier finding and said which were fixed. It also found two
+new faults: following the refusal's own exclude hint after a rename sent the secret as a new file, and
+binary files used up the 100-file limit. Both are fixed, with tests.
+Verified live on Dec 3: `whoami`, `models --live`, `generate` on Chat (`gpt-6.2-sol`),
+`agent run --background -i` then `agent status --wait`, `agent files`, `agent download`, `--session` with
+`--download`, `analyze -o json`, `agent run --backend code --rm`, `image`, `agent delete`.
