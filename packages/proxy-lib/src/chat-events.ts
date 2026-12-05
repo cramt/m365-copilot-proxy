@@ -142,3 +142,9 @@ export function sseFrame(event: string, data: unknown): string {
 export function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
 }
+
+/** A model ID as copilot-api names it, `m365/<id>` (the provider name its setup uses), is the proxy's
+ *  `<id>`: a client moved off the gateway keeps its model names and its saved threads. */
+export function gatewayModelId(model: string | null | undefined): string | undefined {
+  return model?.replace(/^m365\//i, "") || undefined;
+}

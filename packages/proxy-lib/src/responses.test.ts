@@ -22,7 +22,7 @@ async function collect<T>(gen: AsyncGenerator<T>): Promise<T[]> {
 
 describe("responsesToChat", () => {
   it("turns Codex's input items into the chat request the handler takes", () => {
-    const { chat, custom } = responsesToChat(ResponsesRequest.parse({
+    const { chat, refs } = responsesToChat(ResponsesRequest.parse({
       model: "claude-sonnet",
       instructions: "Be brief.",
       input: [
@@ -39,7 +39,6 @@ describe("responsesToChat", () => {
         { type: "function", name: "shell_command", description: "Run a command", parameters: { type: "object", properties: { command: { type: "string" } } } },
         { type: "custom", name: "apply_patch", description: "Patch files", format: { type: "grammar" } },
         { type: "web_search" },
-        { type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "mcp__docs__lookup", parameters: { type: "object", properties: {} } }] },
       ],
       tool_choice: "auto",
       prompt_cache_key: "session-1",
@@ -52,11 +51,34 @@ describe("responsesToChat", () => {
     expect(chat.messages[4]).toMatchObject({ tool_call_id: "call_1", content: "a.txt" });
     expect(JSON.parse(chat.messages[5].tool_calls![0].function.arguments)).toEqual({ input: "*** Begin Patch\n*** End Patch" });
     expect(chat.messages[6]).toMatchObject({ tool_call_id: "call_2", content: "Done!" });
-    // The hosted web_search is dropped, the namespace flattened, the freeform tool takes one string.
-    expect(chat.tools?.map((t) => t.function.name)).toEqual(["shell_command", "apply_patch", "mcp__docs__lookup"]);
+    // The hosted web_search is dropped, and the freeform tool takes one string.
+    expect(chat.tools?.map((t) => t.function.name)).toEqual(["shell_command", "apply_patch"]);
     expect(chat.tools?.[1].function.parameters).toMatchObject({ properties: { input: { type: "string" } }, required: ["input"] });
-    expect([...custom]).toEqual(["apply_patch"]);
+    expect(refs.get("apply_patch")).toEqual({ name: "apply_patch", custom: true });
     expect(chat).toMatchObject({ model: "claude-sonnet", stream: true, tool_choice: "auto", prompt_cache_key: "session-1", reasoning_effort: "high" });
+  });
+
+  it("names a tool in a namespace <namespace>__<name>, as Codex 0.173 sends every tool", () => {
+    const { chat, refs } = responsesToChat(ResponsesRequest.parse({
+      model: "m365/gpt-6.2-sol(chat)_272k",
+      input: [
+        { type: "additional_tools", role: "developer", tools: [
+          { type: "namespace", name: "functions", description: "", tools: [
+            { type: "custom", name: "exec", description: "Run JavaScript code to orchestrate/compose tool calls", format: { type: "grammar", syntax: "lark" } },
+            { type: "function", name: "wait", parameters: { type: "object", properties: { cell_id: { type: "string" } } } },
+          ] },
+          { type: "namespace", name: "mcp__docs", tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }] },
+        ] },
+        { type: "message", role: "user", content: "List the files." },
+        { type: "custom_tool_call", call_id: "call_1", name: "exec", namespace: "functions", input: "text(1)" },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "1" },
+      ],
+    }));
+    expect(chat.tools?.map((t) => t.function.name)).toEqual(["functions__exec", "functions__wait", "mcp__docs__lookup"]);
+    expect(refs.get("functions__exec")).toEqual({ name: "exec", namespace: "functions", custom: true });
+    expect(chat.messages[1].tool_calls?.[0].function.name).toBe("functions__exec");
+    // copilot-api's `m365/` model names reach the same model.
+    expect(chat.model).toBe("gpt-6.2-sol(chat)_272k");
   });
 
   it("sends output with no call (the Codex app's page context) as user text", () => {
@@ -80,7 +102,8 @@ describe("responsesEvents", () => {
       chunk({ tool_calls: [{ index: 1, id: "call_b", type: "function", function: { name: "apply_patch", arguments: "{\"input\":\"*** Begin Patch\"}" } }] }),
       chunk({}, "tool_calls", { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 }),
     ]);
-    const events = await collect(responsesEvents(res, { model: "claude-sonnet", custom: new Set(["apply_patch"]), inputTokens: 1 }));
+    const refs = new Map([["apply_patch", { name: "apply_patch", custom: true }]]);
+    const events = await collect(responsesEvents(res, { model: "claude-sonnet", refs, inputTokens: 1 }));
     const types = events.map((e) => e.type);
     expect(types[0]).toBe("response.created");
     expect(types.at(-1)).toBe("response.completed");
@@ -100,15 +123,26 @@ describe("responsesEvents", () => {
     expect(done.usage).toMatchObject({ input_tokens: 120, output_tokens: 30, total_tokens: 150 });
   });
 
+  it("sends a call back in its tool's namespace", async () => {
+    const res = chatStream([
+      chunk({ tool_calls: [{ index: 0, id: "call_x", type: "function", function: { name: "functions__exec", arguments: "{\"input\":\"text(1)\"}" } }] }),
+      chunk({}, "tool_calls"),
+    ]);
+    const refs = new Map([["functions__exec", { name: "exec", namespace: "functions", custom: true }]]);
+    const events = await collect(responsesEvents(res, { model: "m", refs, inputTokens: 1 }));
+    const done = events.at(-1)!.response as Record<string, any>;
+    expect(done.output).toEqual([expect.objectContaining({ type: "custom_tool_call", call_id: "call_x", name: "exec", namespace: "functions", input: "text(1)" })]);
+  });
+
   it("ends a failed stream in response.failed", async () => {
     const res = chatStream([chunk({ role: "assistant" }), { error: { message: "M365 disengaged", code: "m365_disengaged" } }]);
-    const events = await collect(responsesEvents(res, { model: "m", custom: new Set(), inputTokens: 1 }));
+    const events = await collect(responsesEvents(res, { model: "m", refs: new Map(), inputTokens: 1 }));
     expect(events.at(-1)).toMatchObject({ type: "response.failed", response: { status: "failed", error: { code: "m365_disengaged", message: "M365 disengaged" } } });
   });
 
   it("marks a reply cut at the length limit incomplete", async () => {
     const res = chatStream([chunk({ content: "partial" }), chunk({}, "length")]);
-    const events = await collect(responsesEvents(res, { model: "m", custom: new Set(), inputTokens: 1 }));
+    const events = await collect(responsesEvents(res, { model: "m", refs: new Map(), inputTokens: 1 }));
     expect(events.at(-1)).toMatchObject({ type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } });
   });
 });
