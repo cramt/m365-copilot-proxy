@@ -357,7 +357,8 @@ on `/v1/messages`: set `ANTHROPIC_BASE_URL=http://127.0.0.1:4143` and a model ID
 `claude-sonnet-5`. Codex speaks the Responses API, served on `/v1/responses`: a provider with
 `base_url = "http://127.0.0.1:4143/v1"` and `wire_api = "responses"`. The proxy also serves Codex's
 model catalog on `/v1/models` (Codex fetches it with `model_catalog_url`), so Codex gets a short brief
-instead of its own ~40k-character prompt, direct tools and context windows M365 keeps. Give Claude
+instead of its own ~40k-character prompt, direct tools and context windows M365 keeps. A setup moved
+off copilot-api keeps its `m365/<id>` model names, the Codex app included. Give Claude
 Code a lean toolset (`--tools "Bash,Read,Edit,Write"`) and start the proxy with
 `M365_HARNESS_PROMPT=lean`: without it, M365's models often refuse to act as these harnesses. First
 live runs (through [copilot-api](https://github.com/caozhiyuan/copilot-api), which still works as a
