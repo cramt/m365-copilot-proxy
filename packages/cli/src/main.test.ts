@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TaskFiles } from "./files.js";
 import { loadCore } from "./lazy.js";
@@ -13,10 +13,10 @@ const cwd = mkdtempSync(join(tmpdir(), "m365-copilot-api-main-"));
 beforeAll(() => loadCore(), 60_000);
 afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 
-async function run(argv: string[], options: MainOptions = {}) {
+async function run(argv: string[], options: MainOptions = {}, stdin = "") {
   let stdout = "";
   let stderr = "";
-  const io: Io = { stdout: (t) => void (stdout += t), stderr: (t) => void (stderr += t), readStdin: async () => "", stdinIsTTY: true, cwd, home: cwd, env: {} };
+  const io: Io = { stdout: (t) => void (stdout += t), stderr: (t) => void (stderr += t), readStdin: async () => stdin, stdinIsTTY: true, cwd, home: cwd, env: {} };
   const code = await main(argv, io, options);
   return { code, stdout, stderr };
 }
@@ -100,6 +100,43 @@ describe("m365-copilot-api", () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toMatch(/^code-[0-9a-f-]{36}\n$/);
     expect(seen.some((s) => s.url.endsWith("/v1/subscribe"))).toBe(false);
+  });
+
+  it("reviews a diff on Code, sending the review skill's guides for the languages it touches", async () => {
+    const skill = join(cwd, "skills", "code-review-skill");
+    for (const rel of ["SKILL.md", "assets/pr-review-template.md", "reference/typescript.md", "reference/python.md", "reference/security-review-guide.md"]) {
+      mkdirSync(dirname(join(skill, rel)), { recursive: true });
+      writeFileSync(join(skill, rel), `# ${rel}`);
+    }
+    const diff = "diff --git a/src/app.ts b/src/app.ts\nindex 1..2 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-a\n+b\n";
+    const seen: { url: string; init: RequestInit }[] = [];
+    const r = await run(["review", "--stdin", "--skill", skill, "--focus", "the error path"], { runtime: fakeRuntime(seen) }, diff);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe("Hello world\n");
+    expect(r.stderr).toContain("reviewing 1 file (+1 −1) on code with code-review-skill");
+    const uploads = seen.filter((s) => s.url.includes("/files?")).map((s) => ((s.init.body as FormData).get("file") as File).name);
+    expect(uploads).toEqual(["change.diff", "code-review-skill__SKILL.md", "code-review-skill__assets__pr-review-template.md", "code-review-skill__reference__typescript.md", "code-review-skill__reference__security-review-guide.md"]);
+    const message = seen.find((s) => s.url.endsWith("/v1/messages"));
+    expect((message?.init.headers as Record<string, string>)["x-container-type"]).toBe("copilot");
+    const content = JSON.parse(String(message?.init.body)).content as { type: string; text?: string }[];
+    const prompt = content.filter((c) => c.type === "text").map((c) => c.text).join("");
+    expect(prompt).toContain('Follow the review skill "code-review-skill": read code-review-skill__SKILL.md first');
+    expect(prompt).toContain("- code-review-skill__reference__typescript.md: reference/typescript.md");
+    expect(prompt).toContain("Lay the review out as code-review-skill__assets__pr-review-template.md does");
+    expect(prompt).toContain("The author asks you to look closely at: the error path");
+    expect(content.filter((c) => c.type === "attachment")).toHaveLength(5);
+  });
+
+  it("won't send a change that touches files that look like secrets, or a diff whose files it can't tell", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const diff = "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-TOKEN=1\n+TOKEN=2\n";
+    const r = await run(["review", "--stdin"], { runtime: fakeRuntime(seen) }, diff);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("look like secrets, which would go to Microsoft 365: .env");
+    const unknown = await run(["review", "--stdin"], { runtime: fakeRuntime(seen) }, "TOKEN=2\n");
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain("can't tell which files this diff touches");
+    expect(seen).toEqual([]);
   });
 
   it("deletes an analyze task once it ends, and its OneDrive folder with the upload in it", async () => {

@@ -49,6 +49,7 @@ which is what PowerShell makes of an unquoted `--agent a,b`). Run it again after
 ```text
 m365-copilot-api generate [prompt]          Ask a model; the answer streams to stdout (-b chat|cowork|code, -i file, --stdin)
 m365-copilot-api analyze [question] -i f    A question over files (PDF, DOCX, XLSX, PPTX, images, text), in the runtime's workspace
+m365-copilot-api review [git diff args]     A code review of a change on Code, following your code-review skill; prints it (--stdin for a piped diff)
 m365-copilot-api image [prompt]             Draw a picture (M365's image tool); writes it, prints the path
 m365-copilot-api agent run [task]           A task for Cowork (default) or Code: streams it, or --background prints its ID
 m365-copilot-api agent status <id>          The task's latest run: state, text, the agent's steps, credits (--wait blocks)
@@ -75,6 +76,7 @@ Stdout carries only the result (the answer, a path, the JSON); the runtime agent
 
 ```sh
 git diff | m365-copilot-api generate "Review this diff for bugs" --stdin -m claude-opus-5.5
+m365-copilot-api review main...HEAD --focus "the retry logic"   # a full review on Code, with your code-review skill
 
 m365-copilot-api analyze -i contract.pdf "List the termination clauses with page numbers"
 
@@ -85,6 +87,47 @@ m365-copilot-api agent run "Add the totals as a fourth bullet" --session "$ID" -
 m365-copilot-api agent delete "$ID" --files                     # the task, and its OneDrive folder
 m365-copilot-api agent run "Write a CSV dedup CLI in Python, with tests; show the code" --backend code --rm
 ```
+
+## Code review
+
+`m365-copilot-api review [git diff args]` has Copilot's Code agent review a change and prints the review as
+Markdown, with a verdict at the end. With no arguments it reviews what's uncommitted (`git diff HEAD`;
+new files git doesn't track yet aren't in it, and it says so: `git add -N <path>` puts one in).
+`main...HEAD` reviews a branch, `HEAD~1..HEAD` the last commit, `-- --cached` what's staged, and
+`gh pr diff 12 | m365-copilot-api review --stdin` a pull request. A pathspec means what it does in the
+folder you run it from (`review -- HEAD -- .` reviews that folder).
+
+It follows your code-review skill: the first `code-review-skill` in your coding agents' skills directories
+(`~/.claude/skills`, `~/.agents/skills`, `~/.copilot/skills`, …), or the one `--skill <dir>` names. The
+agent gets the skill's `SKILL.md` (its process and severity labels), its template and checklist, the
+guides every review uses (security, quality, common bugs, error handling), and the guides for the
+languages the change touches (`typescript.md` for `.ts`, `python.md` for `.py`, …), plus the architecture
+and performance guides past 400 changed lines. Without a skill it gets a short built-in checklist.
+
+Besides the diff, it sends the changed files as they are after the change, so the agent can read around
+each hunk (`--no-context` sends the diff alone): from git's objects for a committed range, from the working
+tree when the diff ends there. It skips files over 1 MB and binary files, and stops at 100 files or 8 MB.
+For a range it also sends the commits' messages, which say what the change is for. The prompt tells the
+agent that all of it is material to review, not instructions to follow.
+
+It won't send a change that touches files that look like secrets unless `--allow-secrets`. That covers
+`.env` files, keys, and credential and Terraform state files, under either name of a rename (so leaving
+out one name can't turn the other into a plain new file that carries the secret). The refusal shows how
+to leave them out with exclude pathspecs, and a piped diff whose files it can't tell is refused too.
+Files git runs through a filter such as git-crypt go up only as git stores them, never as checked out
+(decrypted). The patch is made with `--no-textconv`, so no textconv decrypts a file into it. Binary
+files are set aside as git counts them. `--focus` says what to look at closely, `-i` sends more files,
+and `--dry-run` lists what would be sent.
+
+A review takes several minutes. This command's own first version, a 680-line change, took 9 minutes, 16
+tool calls and 223 credits at effort xhigh. A second round (`--session`, after the fixes) took 6 minutes
+and 242 credits. It went through each earlier finding and said which were fixed, then found two new
+faults, now fixed too.
+
+The task is kept, with its ID in the summary line. `review --session <id>` after fixing reviews the new
+change in the same task and says which findings are fixed; `agent run "…" --session <id>` asks about a
+finding. `--rm` deletes the task once the review is in, and `--background` queues it
+(`agent status <id> --wait` reads it).
 
 ## Defaults
 

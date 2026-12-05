@@ -10,7 +10,7 @@ export const SKILL_NAME = "m365-copilot-api";
 
 export const SKILL_MD = `---
 name: m365-copilot-api
-description: Use Microsoft 365 Copilot from the shell with m365-copilot-api. Use for a second model's opinion or review (Claude Fable on Copilot Chat by default; Opus 5.5, GPT-6.2 Sol and Astra with -m), long tasks delegated to Copilot's Cowork/Code agent (Opus 5.5 at effort xhigh in a cloud workspace with Bash, web search and Word/Excel/PowerPoint/PDF skills), questions over attached files (PDF, DOCX, XLSX, PPTX, images), very long inputs (~1.6M characters in one Cowork turn), and image generation.
+description: Use Microsoft 365 Copilot from the shell with m365-copilot-api. Use for a second model's opinion or review (Claude Fable on Copilot Chat by default; Opus 5.5, GPT-6.2 Sol and Astra with -m), a full code review of a change by Copilot's Code agent following the user's code-review skill (review), long tasks delegated to Copilot's Cowork/Code agent (Opus 5.5 at effort xhigh in a cloud workspace with Bash, web search and Word/Excel/PowerPoint/PDF skills), questions over attached files (PDF, DOCX, XLSX, PPTX, images), very long inputs (~1.6M characters in one Cowork turn), and image generation.
 ---
 
 \`m365-copilot-api\` runs Microsoft 365 Copilot from the shell with the user's own work account: Chat models, and the Cowork / Code agent runtime. It is stateless on this machine; the runtime keeps a task's history on the server, so a follow-up names the task's ID.
@@ -21,7 +21,7 @@ description: Use Microsoft 365 Copilot from the shell with m365-copilot-api. Use
 |---|---|---|---|
 | \`chat\` (default for \`generate\`) | Copilot Chat models: \`claude-fable\` (default), \`claude-opus-5.5\`, \`gpt-6.2-astra\`, \`gpt-6.2-sol\`, \`claude-sonnet-5.5\`… | Copilot credits for \`claude-fable\` and \`gpt-6.2-astra\`; each \`claude-opus-5.5\`, \`claude-sonnet-5.5\` or \`gpt-6.2-sol\` turn uses up one of the user's few a day (Opus: 40). M365 throttles conversations started per hour | Quick questions, second opinions, reviews of a pasted diff |
 | \`cowork\` (default for \`agent run\`, \`analyze\`) | Copilot's agent runtime: the best model it lists (Opus 5.5 now; Fable when listed) at effort xhigh, with Bash, web search, Office document skills, in a cloud workspace | Copilot credits from the user's monthly budget | Multi-step research, documents, long inputs, file attachments |
-| \`code\` | The same runtime set up for coding | Copilot credits | Coding tasks done in the runtime's own workspace |
+| \`code\` (default for \`review\`) | The same runtime set up for coding | Copilot credits | Code reviews of a change; coding tasks done in the runtime's own workspace |
 
 Each \`m365-copilot-api\` call on Chat starts a new M365 conversation, and M365 throttles conversations started, so run calls one at a time and don't loop them. The runtime's agent works in its own cloud workspace: it can't see or change files on this machine; attach what it needs with \`-i\`.
 
@@ -30,6 +30,7 @@ Each \`m365-copilot-api\` call on Chat starts a new M365 conversation, and M365 
 \`\`\`text
 m365-copilot-api generate [prompt] [-m model] [--backend chat|cowork|code] [-i file]... [--system text] [--stdin]
 m365-copilot-api analyze [question] -i file [-i file]...          # files to the runtime's workspace; PDF, DOCX, XLSX, PPTX, images, text
+m365-copilot-api review [git diff args] [--stdin] [--focus text] [--session id]   # a code review on Code, following the code-review skill; prints it
 m365-copilot-api image [prompt] [--orientation landscape|portrait|square] [--out path]   # writes the picture, prints its path
 m365-copilot-api agent run [task] [--backend cowork|code] [-i file]... [--background] [--session id] [--download dir [--force]] [-m model] [--effort level]
 m365-copilot-api agent status <id> [--wait]                      # state, text, steps, credits of the task's latest run
@@ -61,11 +62,25 @@ m365-copilot-api agent delete "$ID"                    # when done: tasks stay i
 
 \`agent run\` without \`--background\` streams the run and keeps the task; \`--download <dir>\` fetches what it made when it ends, \`--rm\` deletes the task afterwards. Downloads take only files in the task's own \`output/\` folder and don't replace a file that's already there unless \`--force\`. \`analyze\` and runtime \`generate\` delete their task when they finish unless \`--keep\`. Files given with \`-i\` are copied to the user's OneDrive (the task's folder) and can outlive the task: \`agent delete <id> --files\` removes the folder once the runtime has recorded it, minutes after a run.
 
+## Code review
+
+\`review\` has Copilot's Code agent review a change the way the user's code-review skill says (code-review-skill from the agents' skills directories, or \`--skill <dir>\`: its process, severity labels, template, and the guides for the languages the change touches) and prints the review as Markdown, ending in a verdict:
+
+\`\`\`sh
+m365-copilot-api review                           # what's uncommitted (git diff HEAD)
+m365-copilot-api review main...HEAD               # this branch
+gh pr diff 12 | m365-copilot-api review --stdin   # a pull request
+m365-copilot-api review --session "$ID"           # after fixing: same task, says which findings are fixed
+\`\`\`
+
+It sends the diff, the changed files as they are after the change, and the skill's guides; new files git doesn't track yet aren't in the diff (\`git add -N <path>\` puts one in). It won't send a change that touches files that look like secrets (\`.env\`, keys, credential files, either name of a rename) and says how to leave them out; a file git filters (git-crypt) goes up only as git stores it. A review takes several minutes and Copilot credits: a 680-line change took 9 minutes and 223 credits at effort xhigh. It keeps the task for follow-ups, and its ID is in the summary line on stderr; \`--rm\` deletes the task once the review is in.
+
 ## Rules
 
 - Don't run m365-copilot-api calls in parallel or in a loop: one at a time.
 - Runtime runs take tens of seconds to minutes; use \`--background\` plus \`agent status --wait\` for long ones.
 - Files given with \`-i\` leave this machine for the user's Microsoft 365 tenant. Don't attach secrets.
+- \`review\` and \`-i\` send code to the user's Microsoft 365 tenant: use them when the user asked for Copilot or M365, or agreed to it. If a permission check blocks the call, tell the user rather than trying another way.
 - Pick the model only when asked: the defaults are the best model of each backend. A metered Chat model (\`claude-opus-5.5\`, \`claude-sonnet-5.5\`, \`gpt-6.2-sol\`) uses up the user's small daily allowance for it.
 `;
 

@@ -3,6 +3,7 @@ import type { ChatTarget } from "./chat.js";
 import { agentDeleteCommand, agentDownloadCommand, agentFilesCommand, agentListCommand, agentRunCommand, agentStatusCommand } from "./commands-agent.js";
 import { analyzeCommand, generateCommand, imageCommand } from "./commands-chat.js";
 import { installSkillCommand, modelsCommand, versionCommand, whoamiCommand } from "./commands-misc.js";
+import { reviewCommand } from "./commands-review.js";
 import { CliError, asCliError, usageError } from "./errors.js";
 import { TaskFiles } from "./files.js";
 import { jsonLine, processIo, renderError, type Io, type OutputFormat } from "./io.js";
@@ -13,6 +14,7 @@ import { distance } from "./args.js";
 export const COMMANDS: readonly Command[] = [
   generateCommand,
   analyzeCommand,
+  reviewCommand,
   imageCommand,
   agentRunCommand,
   agentStatusCommand,

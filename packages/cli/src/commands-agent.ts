@@ -313,7 +313,7 @@ export const agentDeleteCommand: Command = {
     else {
       for (const id of deleted) ctx.io.stderr(`deleted ${id}${filesDeleted.includes(id) ? " and its OneDrive folder" : ""}\n`);
       for (const id of missing) ctx.io.stderr(`no task ${id} (already deleted?)\n`);
-      if (!withFiles && deleted.length) ctx.io.stderr("m365-copilot-api: the tasks' OneDrive folders (uploads, documents) stay; --files deletes them too.\n");
+      if (!withFiles && deleted.some((id) => !id.startsWith("code-"))) ctx.io.stderr("m365-copilot-api: the tasks' OneDrive folders (uploads, documents) stay; --files deletes them too.\n");
     }
     return missing.length && !deleted.length ? 1 : 0;
   },

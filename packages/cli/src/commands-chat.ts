@@ -7,7 +7,7 @@ import { chatParts, promptFrom, readInputs } from "./inputs.js";
 import { jsonLine } from "./io.js";
 import { CHAT_DEFAULT_MODEL, EFFORTS, type Effort } from "./models.js";
 import type { Command, Context } from "./registry.js";
-import { reportRun, runOnRuntime } from "./run-task.js";
+import { dryRunReport, reportRun, runOnRuntime } from "./run-task.js";
 import type { RuntimeMode } from "./runtime.js";
 
 type Backend = "chat" | RuntimeMode;
@@ -44,19 +44,6 @@ export function backendOf(ctx: Context, fallback: Backend): Backend {
 
 function chatModel(model: string | undefined): string {
   return (model?.trim() || CHAT_DEFAULT_MODEL).replace(/\(chat\).*$/i, "");
-}
-
-function dryRunReport(ctx: Context): void {
-  const { io } = ctx;
-  if (ctx.format === "json") {
-    io.stdout(jsonLine({ dry_run: true, requests: ctx.requests }));
-    return;
-  }
-  for (const r of ctx.requests) {
-    io.stderr(`[DRY-RUN] ${r.method} ${r.url}\n`);
-    if (r.body !== undefined) io.stderr(`${JSON.stringify(r.body, null, 2)}\n`);
-  }
-  io.stderr("[DRY-RUN] nothing was sent.\n");
 }
 
 async function askChat(ctx: Context, prompt: string, files: ReturnType<typeof readInputs>, model: string, system?: string): Promise<number> {

@@ -27,6 +27,8 @@ export interface RuntimeTask {
   timeoutMinutes?: number;
   /** Stream the text to stdout and the steps to stderr (text output). */
   stream?: boolean;
+  /** Don't name each upload on stderr: the caller has said what it sends. */
+  quietUploads?: boolean;
 }
 
 export interface RuntimeReport {
@@ -92,7 +94,7 @@ export async function runOnRuntime(ctx: Context, task: RuntimeTask): Promise<Run
   }
   const attachments: string[] = [];
   for (const file of task.files) {
-    if (task.stream) io.stderr(`m365-copilot-api: uploading ${file.name} (${file.bytes.length.toLocaleString("en-US")} bytes)\n`);
+    if (task.stream && !task.quietUploads) io.stderr(`m365-copilot-api: uploading ${file.name} (${file.bytes.length.toLocaleString("en-US")} bytes)\n`);
     attachments.push((await client.upload(conv, model, effort, file)).workspace_url);
   }
   const { messageId, eventId } = await client.post(conv, model, effort, task.prompt, attachments);
@@ -137,6 +139,20 @@ export async function runOnRuntime(ctx: Context, task: RuntimeTask): Promise<Run
 /** Say which files a deleted task left in the user's OneDrive (its folder wasn't recorded yet). */
 export function noteLeftFiles(ctx: Context, names: readonly string[], slug: string | null): void {
   ctx.io.stderr(`m365-copilot-api: ${names.join(", ")} can stay in your OneDrive${slug ? ` (folder ${slug})` : ""}: the runtime records a task's folder minutes after a run, so it wasn't there to delete yet.\n`);
+}
+
+/** What a dry run would have sent: the requests as JSON on stdout, or listed on stderr. */
+export function dryRunReport(ctx: Context): void {
+  const { io } = ctx;
+  if (ctx.format === "json") {
+    io.stdout(jsonLine({ dry_run: true, requests: ctx.requests }));
+    return;
+  }
+  for (const r of ctx.requests) {
+    io.stderr(`[DRY-RUN] ${r.method} ${r.url}\n`);
+    if (r.body !== undefined) io.stderr(`${JSON.stringify(r.body, null, 2)}\n`);
+  }
+  io.stderr("[DRY-RUN] nothing was sent.\n");
 }
 
 /** The line under a streamed run (stderr), or the run as JSON (stdout). */

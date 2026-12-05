@@ -8429,7 +8429,17 @@ claims, so `--download` takes one only once Graph shows it in the task's `output
 OneDrive (`/me/drive` is the task folders' drive, Dec 4), saves it under Graph's name, refuses hidden paths
 and keeps an existing file unless `--force`. A stream that drops while `agent run` or `agent status --wait`
 follows a run is subscribed again from the message, and the replayed events (`seq:N`) are skipped, as the
-proxy's `RuntimeTurn` does.
+proxy's `RuntimeTurn` does. `review` (Dec 4) has Code review a change with the user's code-review skill:
+the diff, the changed files after the change and the skill's guides for its languages go up as uploads
+(flat names, `src__a.ts`: the upload takes no folders), and the prompt points the agent at `SKILL.md`
+and the skill's template. Its first version reviewed itself (+669 −10, 11 files): Opus 5.5 at xhigh, 9
+minutes, 16 tool calls, 223 credits. The agent read the skill's guides and the files, checked each claim
+against git in a scratch repository, and found real faults: a renamed `.env` and piped diffs with other path
+prefixes got past the secret check, `--full-index` doesn't lengthen `--raw`'s object IDs (`--no-abbrev`
+does), and pathspecs were read from the repository's top. A second round in the same task (`--session`,
+6 minutes, 242 credits) went through each earlier finding and said which were fixed. It also found two
+new faults: following the refusal's own exclude hint after a rename sent the secret as a new file, and
+binary files used up the 100-file limit. Both are fixed, with tests.
 Verified live on Dec 3: `whoami`, `models --live`, `generate` on Chat (`gpt-6.2-sol`),
 `agent run --background -i` then `agent status --wait`, `agent files`, `agent download`, `--session` with
 `--download`, `analyze -o json`, `agent run --backend code --rm`, `image`, `agent delete`.
