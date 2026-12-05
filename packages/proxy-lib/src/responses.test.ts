@@ -163,13 +163,21 @@ describe("Codex catalog", () => {
 
   it("gives every model the brief, the plain shell and a window M365 keeps", () => {
     delete process.env.M365_CODEX_CONTEXT_WINDOW;
-    const { models } = codexCatalog([{ id: "claude-sonnet" }, { id: "gpt-5.5-think-deeper" }, { id: "claude-opus(code)_1m", x_m365_measured_window: 900_000 }]);
+    const { models } = codexCatalog([
+      { id: "claude-sonnet" },
+      { id: "gpt-6.2-sol(chat)_272k", x_m365_measured_window: 272_000, x_m365_backend: "chat" },
+      { id: "claude-opus-5.5(code)_640k_credit", x_m365_measured_window: 640_000, x_m365_backend: "code" },
+    ]);
+    // A Chat ID's measured window is one turn's; the runtime's stands.
     expect(models.map((m) => [m.slug, m.priority, m.context_window])).toEqual([
       ["claude-sonnet", 1, 450_000],
-      ["gpt-5.5-think-deeper", 2, 225_000],
-      ["claude-opus(code)_1m", 3, 900_000],
+      ["gpt-6.2-sol(chat)_272k", 2, 225_000],
+      ["claude-opus-5.5(code)_640k_credit", 3, 640_000],
     ]);
     expect(models[0]).toMatchObject({ base_instructions: CODEX_BRIEF, shell_type: "shell_command", apply_patch_tool_type: "freeform", supports_parallel_tool_calls: false });
+    const efforts = (m: Record<string, unknown>) => (m.supported_reasoning_levels as { effort: string }[]).map((l) => l.effort);
+    expect(efforts(models[1])).toEqual(["low", "medium", "high"]);
+    expect(efforts(models[2])).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
   it("reads the instructions from M365_CODEX_INSTRUCTIONS_FILE", () => {
