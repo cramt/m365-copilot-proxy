@@ -1,5 +1,5 @@
 import { z } from "zod/v4";
-import { chatEvents, estimateTokens, randomId, sseFrame } from "./chat-events.js";
+import { chatEvents, estimateTokens, gatewayModelId, randomId, sseFrame } from "./chat-events.js";
 import { handleChatCompletion, type SessionPool } from "./handler.js";
 import { ChatCompletionRequest } from "./schemas.js";
 
@@ -111,8 +111,9 @@ export function messagesToChat(req: MessagesRequest): ChatBody {
   const c = req.tool_choice as Record<string, any> | undefined;
   const toolChoice = c?.type === "auto" ? "auto" : c?.type === "any" ? "required" : c?.type === "none" ? "none" : c?.type === "tool" && c.name ? { type: "function", function: { name: c.name } } : undefined;
   const key = sessionKey(req.metadata?.user_id);
+  const model = gatewayModelId(req.model);
   return ChatCompletionRequest.parse({
-    ...(req.model ? { model: req.model } : {}),
+    ...(model ? { model } : {}),
     messages,
     stream: true,
     stream_options: { include_usage: true },

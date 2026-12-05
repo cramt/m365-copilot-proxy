@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod/v4";
-import { chatEvents, estimateTokens, randomId, sseFrame, type ChatUsage } from "./chat-events.js";
+import { chatEvents, estimateTokens, gatewayModelId, randomId, sseFrame, type ChatUsage } from "./chat-events.js";
 import { handleChatCompletion, type SessionPool } from "./handler.js";
 import { ChatCompletionRequest } from "./schemas.js";
 
@@ -34,28 +34,44 @@ const HOSTED_TOOLS = new Set(["web_search", "web_search_preview", "tool_search",
 
 type ChatTool = { type: "function"; function: { name: string; description?: string; parameters?: unknown } };
 
-/** Codex's tools as function tools. A custom (freeform) tool takes one `input` string; its name is kept so the call goes back as a custom_tool_call. */
-export function responsesTools(list: readonly unknown[]): { tools: ChatTool[]; custom: Set<string> } {
+/** A tool as Codex declared it: its own name, the namespace it's in, and whether it's custom (freeform). */
+export interface ResponsesToolRef {
+  name: string;
+  namespace?: string;
+  custom: boolean;
+}
+
+const CUSTOM_TOOL_PARAMETERS = { type: "object", properties: { input: { type: "string", description: "The tool's raw input" } }, required: ["input"] };
+
+/** The name the model sees: `<namespace>__<name>` for a tool in a namespace, as copilot-api names them
+ *  (Code Mode's `exec` in `functions` is `functions__exec`, which the shell routing knows). */
+function exposedName(name: string, namespace?: string | null): string {
+  return namespace ? `${namespace.replace(/\./g, "_")}__${name}` : name;
+}
+
+/** Codex's tools as function tools, and what each name stands for. A custom (freeform) tool takes
+ *  one `input` string. Codex 0.173 sends every tool in a namespace, and a call must go back in its own. */
+export function responsesTools(list: readonly unknown[]): { tools: ChatTool[]; refs: Map<string, ResponsesToolRef> } {
   const tools: ChatTool[] = [];
-  const custom = new Set<string>();
-  const add = (raw: unknown): void => {
+  const refs = new Map<string, ResponsesToolRef>();
+  const add = (raw: unknown, namespace?: string): void => {
     const t = raw as Record<string, any>;
     if (!t || typeof t !== "object") return;
     if (t.type === "namespace" && Array.isArray(t.tools)) {
-      for (const inner of t.tools) add(inner);
+      const inner = typeof t.name === "string" && t.name ? (namespace ? `${namespace}.${t.name}` : t.name) : namespace;
+      for (const tool of t.tools) add(tool, inner);
       return;
     }
     if (typeof t.name !== "string" || !t.name || HOSTED_TOOLS.has(t.type)) return;
-    if (tools.some((x) => x.function.name === t.name)) return;
-    if (t.type === "custom") {
-      custom.add(t.name);
-      tools.push({ type: "function", function: { name: t.name, description: t.description, parameters: { type: "object", properties: { input: { type: "string", description: "The tool's raw input" } }, required: ["input"] } } });
-    } else if (t.type === "function" || t.type === undefined) {
-      tools.push({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters ?? { type: "object", properties: {} } } });
-    }
+    const custom = t.type === "custom";
+    if (!custom && t.type !== "function" && t.type !== undefined) return;
+    const name = exposedName(t.name, namespace);
+    if (refs.has(name)) return;
+    refs.set(name, { name: t.name, ...(namespace ? { namespace } : {}), custom });
+    tools.push({ type: "function", function: { name, description: t.description, parameters: custom ? CUSTOM_TOOL_PARAMETERS : t.parameters ?? { type: "object", properties: {} } } });
   };
   for (const t of list) add(t);
-  return { tools, custom };
+  return { tools, refs };
 }
 
 function partText(part: Record<string, any>): string | null {
@@ -89,8 +105,8 @@ function messageContent(content: unknown, role: string): unknown {
   return parts;
 }
 
-/** A Responses request as the chat-completions request the handler takes, and the custom tools' names. */
-export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; custom: Set<string> } {
+/** A Responses request as the chat-completions request the handler takes, and what each tool name stands for. */
+export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; refs: Map<string, ResponsesToolRef> } {
   const items = typeof req.input === "string" ? [{ type: "message", role: "user", content: req.input }] : req.input ?? [];
   const extraTools: unknown[] = [];
   const messages: Record<string, any>[] = [];
@@ -103,7 +119,6 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; custom
     messages.push(msg);
     return msg;
   };
-  const { custom: declaredCustom } = responsesTools([...(req.tools ?? [])]);
   for (const raw of items) {
     const item = raw as Record<string, any>;
     const type = item?.type ?? (item?.role ? "message" : undefined);
@@ -118,12 +133,12 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; custom
       }
       case "function_call": {
         const msg = assistant();
-        (msg.tool_calls ??= []).push({ id: item.call_id ?? item.id, type: "function", function: { name: item.name, arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}) } });
+        (msg.tool_calls ??= []).push({ id: item.call_id ?? item.id, type: "function", function: { name: exposedName(item.name, item.namespace), arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}) } });
         break;
       }
       case "custom_tool_call": {
         const msg = assistant();
-        (msg.tool_calls ??= []).push({ id: item.call_id ?? item.id, type: "function", function: { name: item.name, arguments: JSON.stringify({ input: item.input ?? "" }) } });
+        (msg.tool_calls ??= []).push({ id: item.call_id ?? item.id, type: "function", function: { name: exposedName(item.name, item.namespace), arguments: JSON.stringify({ input: item.input ?? "" }) } });
         break;
       }
       case "function_call_output":
@@ -140,16 +155,16 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; custom
     }
   }
   for (const m of messages) if (m.role === "assistant" && !m.tool_calls?.length) delete m.tool_calls;
-  const { tools, custom } = responsesTools([...extraTools, ...(req.tools ?? [])]);
-  for (const name of declaredCustom) custom.add(name);
+  const { tools, refs } = responsesTools([...extraTools, ...(req.tools ?? [])]);
   const choice = req.tool_choice;
   const toolChoice = typeof choice === "string" && ["auto", "none", "required"].includes(choice)
     ? choice
     : choice && typeof choice === "object" && typeof choice.name === "string"
-      ? { type: "function", function: { name: choice.name } }
+      ? { type: "function", function: { name: exposedName(choice.name, choice.namespace) } }
       : undefined;
+  const model = gatewayModelId(req.model);
   const chat = ChatCompletionRequest.parse({
-    ...(req.model ? { model: req.model } : {}),
+    ...(model ? { model } : {}),
     messages,
     stream: true,
     stream_options: { include_usage: true },
@@ -159,7 +174,7 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; custom
     ...(req.user ? { user: req.user } : {}),
     ...(req.reasoning?.effort ? { reasoning_effort: req.reasoning.effort } : {}),
   });
-  return { chat, custom };
+  return { chat, refs };
 }
 
 function responsesUsage(usage: ChatUsage | undefined, fallbackIn: number, fallbackOut: number) {
@@ -173,7 +188,7 @@ function responsesUsage(usage: ChatUsage | undefined, fallbackIn: number, fallba
  * reasoning summary (Codex shows it while the turn runs), the text as a message, each tool call
  * as a function_call or, for a custom tool, a custom_tool_call. A failure ends in response.failed.
  */
-export async function* responsesEvents(chatRes: Response, opts: { model: string; custom: ReadonlySet<string>; inputTokens: number }): AsyncGenerator<{ type: string; [k: string]: unknown }> {
+export async function* responsesEvents(chatRes: Response, opts: { model: string; refs: ReadonlyMap<string, ResponsesToolRef>; inputTokens: number }): AsyncGenerator<{ type: string; [k: string]: unknown }> {
   const id = randomId("resp");
   const created = Math.floor(Date.now() / 1000);
   const output: Record<string, any>[] = [];
@@ -241,10 +256,12 @@ export async function* responsesEvents(chatRes: Response, opts: { model: string;
       case "tool_start": {
         yield* closeReasoning();
         yield* closeMessage();
-        const custom = opts.custom.has(e.name);
+        const ref = opts.refs.get(e.name);
+        const custom = ref?.custom ?? false;
+        const common = { call_id: e.id, name: ref?.name ?? e.name, ...(ref?.namespace ? { namespace: ref.namespace } : {}) };
         const item = custom
-          ? { type: "custom_tool_call", id: randomId("ctc"), call_id: e.id, name: e.name, input: "", status: "in_progress" }
-          : { type: "function_call", id: randomId("fc"), call_id: e.id, name: e.name, arguments: "", status: "in_progress" };
+          ? { type: "custom_tool_call", id: randomId("ctc"), ...common, input: "", status: "in_progress" }
+          : { type: "function_call", id: randomId("fc"), ...common, arguments: "", status: "in_progress" };
         tools.set(e.index, { item, index: output.push(item) - 1, args: "", custom });
         yield ev("response.output_item.added", { output_index: output.length - 1, item: { ...item } });
         break;
@@ -307,7 +324,7 @@ export async function handleResponses(req: ResponsesRequest, pool: SessionPool, 
   const chatRes = await handleChatCompletion(converted.chat, pool, { signal: opts.signal, userAgent: opts.userAgent ?? null });
   // A request refused before any stream (bad model, throttled, …) keeps its status.
   if (!chatRes.ok) return chatRes;
-  const events = responsesEvents(chatRes, { model: converted.chat.model, custom: converted.custom, inputTokens: estimateTokens(req.input) + estimateTokens(req.instructions ?? "") });
+  const events = responsesEvents(chatRes, { model: req.model ?? converted.chat.model, refs: converted.refs, inputTokens: estimateTokens(req.input) + estimateTokens(req.instructions ?? "") });
   if (!req.stream) {
     let last: Record<string, any> | null = null;
     for await (const e of events) if (e.type === "response.completed" || e.type === "response.incomplete" || e.type === "response.failed") last = e;
