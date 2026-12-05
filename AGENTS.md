@@ -455,7 +455,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   request into one chat-completions request for `handleChatCompletion` and re-emit its stream
   (`chat-events.ts`); keep the M365 side in that one handler. `/v1/models` serves Codex its catalog
   (`codexCatalog`: the brief, direct tools, §47's windows), which Codex 0.157 fetches only with
-  `model_catalog_url` + a provider key + `api_key_model_discovery` (§70 F197). Claude Code 2.1 sends a
+  `model_catalog_url` + a provider key + `api_key_model_discovery` (§70 F197). Codex 0.173 sends every tool in
+  a namespace: the model sees `<namespace>__<name>` (`functions__exec`) and calls go back with their
+  `namespace` (F199); `m365/<id>` model names are read as `<id>`. Claude Code 2.1 sends a
   `system` message between turns: it goes as user text, never `<system>` (F196). Its `auto` permission
   mode vets commands with a fresh 142k-character conversation each, so M365 settings pin `acceptEdits` (F195).
   Codex's Code Mode `exec` (`functions__exec` there) runs JavaScript, not a shell: `findShellTool`

@@ -9,8 +9,9 @@
 > task in three. Details: [hypotheses §39](hypotheses.md) F102–F104.
 >
 > **Dec 5 2026: no gateway needed.** The proxy serves both clients' APIs itself. Live, one task each:
-> Codex 0.157 on `gpt-6.2-sol` (3 M365 turns) and Claude Code 2.1.337 on `claude-sonnet-5` (4 turns)
-> solved theirs ([hypotheses §70](hypotheses.md)).
+> Codex 0.157 on `gpt-6.2-sol` (3 M365 turns), the Codex app's engine (0.173, Code Mode) on
+> `claude-sonnet-5` (3 turns) and Claude Code 2.1.337 on `claude-sonnet-5` (4 turns) solved theirs
+> ([hypotheses §70](hypotheses.md)).
 
 Claude Code only speaks the Anthropic Messages API. Codex only speaks the OpenAI Responses API: it
 dropped `wire_api = "chat"` in February 2026
@@ -118,6 +119,16 @@ Codex's hosted tools (`web_search`, `tool_search`, `image_generation`…) are dr
 runs them here, so a GPT-5.5 model name no longer breaks a request. On Windows pick
 `-s workspace-write`; the first command in a new workspace waited about four minutes while Codex set
 up its sandbox, and the next ones ran at once ([F198](hypotheses.md)).
+
+**The Codex app** (Codex 0.173 inside) goes direct the same way: point the provider's `base_url` at
+the proxy and keep the app's settings from step 5 of
+[Setup through copilot-api](#setup-through-copilot-api) (`requires_openai_auth = true` with
+`experimental_bearer_token`, one provider, a top-level `model_catalog_json`). A catalog built from
+copilot-api's keeps working: the proxy reads `m365/<id>` as `<id>`, so model names and saved threads
+carry over. Keep its Code Mode entries there: Code Mode hides the app's plugin and MCP tools behind
+`exec`, and direct tools would send M365 every one of them. The engine sends every tool in a namespace
+(`functions.exec`); the model sees `functions__exec`, and its calls go back in their namespace
+([F199](hypotheses.md)).
 
 ## Setup through copilot-api
 
@@ -295,7 +306,9 @@ settings ([hypotheses §41](hypotheses.md)):
   Messages or Responses events: the chain of thought as a thinking block or reasoning summary, the
   text, each tool call. Codex's freeform `apply_patch` becomes a function with one `input` string and
   goes back as a `custom_tool_call`; its hosted tools are dropped; `previous_response_id` gets a 400,
-  since Codex sends the whole conversation (`store: false`). Claude Code's `system` messages between
+  since Codex sends the whole conversation (`store: false`). A tool in a namespace, as Codex 0.173
+  sends them all, is `<namespace>__<name>` to the model and goes back in its namespace, and
+  copilot-api's `m365/<id>` model names are read as `<id>`. Claude Code's `system` messages between
   turns go as user text ([F196](hypotheses.md)), its session id (`metadata.user_id`) keys the
   conversation, and its effort is the Cowork/Code runtime's. `/v1/messages/count_tokens` estimates
   (4 UTF-8 bytes a token), and `/v1/models` answers an `anthropic-version` request with Anthropic's

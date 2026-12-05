@@ -8411,6 +8411,22 @@ and was stopped. Both: `sandbox = "unelevated"`, `-s workspace-write`, a new `CO
 waiting: the turn had ended (`response.completed` in Codex's rollout). That first prompt was 80,097
 characters, since Codex read this repo's AGENTS.md from the parent directory.
 
+### F199 — the Codex app's engine (0.173) sends every tool in a namespace and its brief as a developer message; Code Mode works direct 🟢
+Captured from the user's app configuration (Codex 0.173.0-alpha.4.1, the Code Mode catalog built from
+copilot-api's) against a local listener: the request has no `instructions` and no `tools`. The brief
+(`model_instructions_file`) is the first developer message, and the tools come in an `additional_tools`
+input item, each in a namespace: `functions` (the custom `exec` with a Lark grammar, `wait`,
+`request_user_input`), `collaboration` (six subagent tools) and `mcp__cua_repl` (`js`, `js_reset`).
+copilot-api shows the model `functions__exec` and the like, and puts the `namespace` back on each call.
+The endpoint's first version flattened them to bare names and sent calls back without a namespace; it
+now does as copilot-api does, so the proxy's Code Mode handling (`isCodeModeExecTool`, the
+`tools.exec_command` wrapper) applies unchanged. On `gateway-fake-m365.mjs` the app's engine ran a shell
+block through `functions.exec` and finished. Live (Dec 5 22:52Z), `m365/claude-sonnet-5(chat)_640k` fixed
+a one-line bug in 3 turns, 69 s, both calls through `functions__exec`, its chain of thought shown in
+Codex as reasoning; that chain of thought also noted `functions__exec` "isn't in my real tool list", and
+the model called it anyway. The proxy now reads copilot-api's `m365/<id>` names as `<id>`, so the app's
+catalog and saved threads carry over unchanged.
+
 ### H70a — is the wait the Windows sandbox's setup, paid once per `CODEX_HOME` or once per workspace? 🔴
 **Prediction:** a second new workspace with the same `CODEX_HOME` starts its first command at once, and
 `-s danger-full-access` (no sandbox) does in a new `CODEX_HOME`. **Falsified** if the first command waits
