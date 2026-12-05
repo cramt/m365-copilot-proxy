@@ -18,15 +18,20 @@ export type ChatEvent =
   | { kind: "finish"; reason: string; usage?: ChatUsage }
   | { kind: "error"; message: string; code?: string; status?: number };
 
-/** The `data:` JSON chunks of an SSE body, until `[DONE]` or its end. */
+/** The `data:` JSON chunks of an SSE body, until `[DONE]` or its end. A consumer that stops early
+ *  (the client hung up) cancels the body, so the chat handler's stream doesn't run on unread. */
 export async function* sseJsonChunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Record<string, any>> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  let ended = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        ended = true;
+        break;
+      }
       buf = (buf + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
       let end: number;
       while ((end = buf.indexOf("\n\n")) >= 0) {
@@ -35,7 +40,10 @@ export async function* sseJsonChunks(body: ReadableStream<Uint8Array>): AsyncGen
         for (const line of frame.split("\n")) {
           if (!line.startsWith("data:")) continue;
           const data = line.slice(5).trim();
-          if (data === "[DONE]") return;
+          if (data === "[DONE]") {
+            ended = true;
+            return;
+          }
           try {
             yield JSON.parse(data);
           } catch {}
@@ -43,6 +51,7 @@ export async function* sseJsonChunks(body: ReadableStream<Uint8Array>): AsyncGen
       }
     }
   } finally {
+    if (!ended) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

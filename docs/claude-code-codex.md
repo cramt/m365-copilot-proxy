@@ -126,7 +126,8 @@ the proxy and keep the app's settings from step 5 of
 `experimental_bearer_token`, one provider, a top-level `model_catalog_json`). A catalog built from
 copilot-api's keeps working: the proxy reads `m365/<id>` as `<id>`, so model names and saved threads
 carry over. Keep its Code Mode entries there: Code Mode hides the app's plugin and MCP tools behind
-`exec`, and direct tools would send M365 every one of them. The engine sends every tool in a namespace
+`exec`, and direct tools would send M365 every one of them (for an app that fetches the proxy's
+catalog instead, start the proxy with `M365_CODEX_TOOL_MODE=code_mode_only`). The engine sends every tool in a namespace
 (`functions.exec`); the model sees `functions__exec`, and its calls go back in their namespace
 ([F199](hypotheses.md)).
 

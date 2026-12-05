@@ -387,23 +387,35 @@ function codexInstructions(): string {
   return CODEX_BRIEF;
 }
 
-/** The window Codex compacts against: M365 summarizes or drops turns well before the advertised 1M (hypotheses §47). */
-function codexWindow(id: string, measured?: number): number {
+/** The window Codex compacts against: what M365 keeps of a conversation whole (hypotheses §47), not
+ *  the advertised 1M. A Chat ID's measured window (`_272k`) is what one turn reads, so it only caps
+ *  that; the agent runtime (Cowork, Code) keeps the history itself, so its measured window stands. */
+function codexWindow(id: string, runtime: boolean, measured?: number): number {
   const fixed = Number(process.env.M365_CODEX_CONTEXT_WINDOW);
   if (fixed > 0) return fixed;
-  if (measured && measured > 0) return measured;
-  return /claude/i.test(id) ? 450_000 : 225_000;
+  if (runtime && measured && measured > 0) return measured;
+  const kept = /claude/i.test(id) ? 450_000 : 225_000;
+  return measured && measured > 0 ? Math.min(kept, measured) : kept;
 }
 
-export function codexModelEntry(id: string, priority: number, measured?: number): Record<string, unknown> {
-  const instructions = codexInstructions();
-  const window = codexWindow(id, measured);
+/** Efforts a Codex user can pick: the agent runtime also takes xhigh and max (core aether.ts); Chat ignores them. */
+const CHAT_EFFORTS = ["low", "medium", "high"];
+const RUNTIME_EFFORTS = [...CHAT_EFFORTS, "xhigh", "max"];
+
+export function codexModelEntry(
+  id: string,
+  priority: number,
+  opts: { measured?: number; backend?: string; instructions?: string } = {},
+): Record<string, unknown> {
+  const instructions = opts.instructions ?? codexInstructions();
+  const runtime = opts.backend === "cowork" || opts.backend === "code";
+  const window = codexWindow(id, runtime, opts.measured);
   return {
     slug: id,
     display_name: id,
     description: "Microsoft 365 Copilot, through m365-copilot-proxy",
     default_reasoning_level: "medium",
-    supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort, description: `${effort} reasoning effort` })),
+    supported_reasoning_levels: (runtime ? RUNTIME_EFFORTS : CHAT_EFFORTS).map((effort) => ({ effort, description: `${effort} reasoning effort` })),
     shell_type: process.env.M365_CODEX_SHELL_TYPE?.trim() || "shell_command",
     visibility: "list",
     supported_in_api: true,
@@ -455,6 +467,7 @@ export function codexModelEntry(id: string, priority: number, measured?: number)
 }
 
 /** The catalog for the models /v1/models lists, in its order. */
-export function codexCatalog(models: readonly { id: string; x_m365_measured_window?: number }[]): { models: Record<string, unknown>[] } {
-  return { models: models.map((m, i) => codexModelEntry(m.id, i + 1, m.x_m365_measured_window)) };
+export function codexCatalog(models: readonly { id: string; x_m365_measured_window?: number; x_m365_backend?: string }[]): { models: Record<string, unknown>[] } {
+  const instructions = codexInstructions();
+  return { models: models.map((m, i) => codexModelEntry(m.id, i + 1, { measured: m.x_m365_measured_window, backend: m.x_m365_backend, instructions })) };
 }
