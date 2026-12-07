@@ -874,6 +874,20 @@ come back as 429 (daily image quota), 503 (capacity), 400 (content filter) or 50
 (the model answered in words instead of drawing). `model` is accepted and ignored.
 A call takes about a minute.
 
+**Reference images.** `image` attaches one picture, or a list, for the drawing to
+start from: a photo to rework, or a composition sketch with labelled boxes. Each one
+is a `data:image/...;base64,` URL or bare base64 (PNG, JPEG, GIF or WebP). The proxy
+uploads them through `UploadFile` the way the web client attaches a pasted image, and
+the response is the same `data[0].b64_json`. If an upload fails, the call returns 502
+and nothing is drawn. The quota and the other errors are the same as without `image`.
+
+```sh
+jq -n --arg img "$(base64 -w0 sketch.png)" \
+  '{prompt: "Paint the scene laid out in this sketch. The labels say what goes in each box; leave the labels and boxes out.", image: $img, orientation: "landscape"}' \
+  | curl -s localhost:4141/v1/images/generations -H content-type:application/json -d @- \
+  | jq -r '.data[0].b64_json' | base64 -d > scene.png
+```
+
 ## Authentication
 
 The default auth flow uses Azure MSAL with PKCE:

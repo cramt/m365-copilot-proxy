@@ -9,7 +9,9 @@
 //
 // Full protocol write-up: docs/hypotheses.md §14.
 
+import { randomUUID } from "node:crypto";
 import { getToken, getImageArtifactToken } from "./auth.js";
+import { uploadImage, type ImageAnnotation } from "./image-input.js";
 import { CopilotSession } from "./session.js";
 import { createLogger, trunc } from "./log.js";
 import { awaitTurnBudget } from "./turn-budget.js";
@@ -87,6 +89,12 @@ export interface GenerateImageOptions {
   orientation?: ImageOrientation;
   /** Nudge the generation type. `natural` (default) leaves the prompt untouched. */
   style?: ImageStyle;
+  /** Images the picture is drawn from (`data:image/...;base64,` URLs): a photo
+   *  to rework, or a composition sketch. They go up through UploadFile and ride
+   *  on the image turn's message, the way the web client attaches a pasted image
+   *  (image-input.ts). A failed upload throws: drawing without the reference
+   *  would hand back a picture that ignores what the caller asked for. */
+  referenceImages?: string[];
 }
 
 /** Build the effective prompt from the caller's text + structured options. Image
@@ -141,9 +149,14 @@ export async function generateImage(
   const model = opts.model ?? "m365-copilot";
   const effectivePrompt = buildImagePrompt(prompt, { orientation: opts.orientation, style: opts.style });
 
-  const session = new CopilotSession();
+  // UploadFile keys an upload to its conversation, so the session must use the same id.
+  const conversationId = randomUUID();
+  const references: ImageAnnotation[] = [];
+  for (const url of opts.referenceImages ?? []) references.push(await uploadImage(token, conversationId, url));
+
+  const session = new CopilotSession({ conversationId });
   await awaitTurnBudget({ signal: opts.signal });
-  const stream = await session.chat(token, effectivePrompt, model, opts.signal, { generateImages: true });
+  const stream = await session.chat(token, effectivePrompt, model, opts.signal, { generateImages: true, images: references });
 
   // Image frames arrive as Progress updates and again in the final type:2 item;
   // draining the stream to completion is what guarantees we've seen them all.
