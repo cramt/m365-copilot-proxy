@@ -131,6 +131,12 @@ hypothesis that teaches us something.
 | `@m365-copilot/proxy` | standalone **Nitro** service / proxy binary (`m365-proxy`); file-based `routes/`, startup-auth `plugins/`, builds to `.output/` |
 | `@m365-copilot/openclaw-plugin` | OpenClaw config generator + setup CLI |
 
+`m365-copilot-api`, a CLI that runs Chat (in-process proxy-lib) and Cowork/Code (the agent runtime,
+directly) from the shell for coding agents, lives in its own repository,
+[andyzengmath/m365-copilot-api](https://github.com/andyzengmath/m365-copilot-api). It builds on `core`
+and `proxy-lib` through a pinned git submodule, so a change to what they export can break it when the
+submodule moves.
+
 `scripts/` holds RE probes + dev tools (`_probe-chat` helper, `proxy-verify`,
 frame/optionsSets/tone probes, `gateway-*` captures) and **`scripts/bench/`** — the
 quantitative benchmark. See the hypothesis-driven section above.
