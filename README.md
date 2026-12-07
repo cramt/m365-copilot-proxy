@@ -8,7 +8,7 @@ Use Microsoft 365 Copilot as an LLM backend for OpenAI-compatible coding agents 
 
 M365 Copilot uses a SignalR WebSocket protocol, not the OpenAI API. This project translates between the two:
 
-1. **Standalone proxy** — HTTP server with `/v1/chat/completions` and `/v1/models` endpoints. Works with any OpenAI-compatible client (pi, OpenClaw, etc.).
+1. **Standalone proxy** — HTTP server with `/v1/chat/completions` and `/v1/models` endpoints. Works with any OpenAI-compatible client (pi, OpenClaw, etc.). It also serves the Responses API (`/v1/responses`) for Codex and the Anthropic Messages API (`/v1/messages`) for Claude Code.
 2. **OpenClaw plugin** — Config generator + setup CLI for OpenClaw's provider system.
 
 ### Tool calling
@@ -352,17 +352,20 @@ and on startup deletes what a stopped proxy left; `M365_SAVE_HISTORY=1` keeps th
 
 ### 5a. Use with Claude Code or Codex
 
-Neither speaks this API directly: Claude Code only speaks Anthropic Messages, and Codex
-only the Responses API. Put [copilot-api](https://github.com/caozhiyuan/copilot-api) in
-front of the proxy as a translator. Run the proxy on another port (`m365-proxy 4143`) and
-add it to copilot-api as an `openai-compatible` provider. Then point Claude Code
-(`ANTHROPIC_BASE_URL`) or Codex (`wire_api = "responses"`) at copilot-api, and give
-Claude Code a lean toolset (`--tools "Bash,Read,Edit,Write"`), and start the proxy with
+Point them straight at the proxy. Claude Code speaks Anthropic Messages, which the proxy serves
+on `/v1/messages`: set `ANTHROPIC_BASE_URL=http://127.0.0.1:4143` and a model ID such as
+`claude-sonnet-5`. Codex speaks the Responses API, served on `/v1/responses`: a provider with
+`base_url = "http://127.0.0.1:4143/v1"` and `wire_api = "responses"`. The proxy also serves Codex's
+model catalog on `/v1/models` (Codex fetches it with `model_catalog_url`), so Codex gets a short brief
+instead of its own ~40k-character prompt, direct tools and context windows M365 keeps. A setup moved
+off copilot-api keeps its `m365/<id>` model names, the Codex app included. Give Claude
+Code a lean toolset (`--tools "Bash,Read,Edit,Write"`) and start the proxy with
 `M365_HARNESS_PROMPT=lean`: without it, M365's models often refuse to act as these harnesses. First
-live runs: Claude Code 6/6 on `claude-sonnet-5` with it, Codex 2/3. For GPT, Codex solved 7/7 on
-`gpt-6.1-sol` over StreamHub (see [StreamHub](#streamhub-the-new-web-clients-transport));
-without the tool agent GPT models need `M365_FRAMING_VARIANT=relay_batch` and
-`M365_NO_CODE_INTERPRETER=1`. Full setup, what the proxy does
+live runs (through [copilot-api](https://github.com/caozhiyuan/copilot-api), which still works as a
+translator in front of the proxy): Claude Code 6/6 on `claude-sonnet-5` with it, Codex 2/3. For GPT,
+Codex solved 7/7 on `gpt-6.1-sol` over StreamHub (see
+[StreamHub](#streamhub-the-new-web-clients-transport)); without the tool agent GPT models need
+`M365_FRAMING_VARIANT=relay_batch` and `M365_NO_CODE_INTERPRETER=1`. Full setup, what the proxy does
 for these clients, and the known limits are in [docs/claude-code-codex.md](docs/claude-code-codex.md);
 a step-by-step install from scratch, Windows and macOS, is [docs/setup.md](docs/setup.md).
 
@@ -948,7 +951,8 @@ not an exemption from your organization's Conditional Access policy.
 | `HOST` / `NITRO_HOST` | Address the standalone `m365-proxy` binds. Default `127.0.0.1`; `0.0.0.0` listens on every interface. Anyone who reaches the port spends your M365 account, so pair that with `M365_PROXY_KEY`. |
 | `M365_PROXY_KEY` / `M365_PROXY_KEY_FILE` | When set, every request except `GET /health` must send the key as `Authorization: Bearer <key>` or `x-api-key: <key>` (401 otherwise). pi and openclaw send their configured `apiKey` that way. The NixOS module's `apiKeyFile` sets the file variant. |
 | `M365_CORS_ORIGIN` | Comma-separated browser origins allowed to call the proxy, or `*` for any. Unset, no CORS headers are sent and any request with an `Origin` header gets a 403, which stops web pages (including DNS-rebinding ones) from driving your account. CLI clients send no `Origin` and are unaffected. |
-| `M365_MAX_REQUEST_BYTES` / `M365_REQUEST_BODY_TIMEOUT_MS` | Limits on a `POST /v1/chat/completions` body: the most bytes the proxy reads (default `33554432`, 32 MiB) and the most time it waits for all of it (default `30000` ms). A longer or slower body gets a 413 or 408; invalid UTF-8 or JSON gets a 400. |
+| `M365_MAX_REQUEST_BYTES` / `M365_REQUEST_BODY_TIMEOUT_MS` | Limits on a `POST` body (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`): the most bytes the proxy reads (default `33554432`, 32 MiB) and the most time it waits for all of it (default `30000` ms). A longer or slower body gets a 413 or 408; invalid UTF-8 or JSON gets a 400. |
+| `M365_CODEX_INSTRUCTIONS_FILE` / `M365_CODEX_CONTEXT_WINDOW` / `M365_CODEX_TOOL_MODE` / `M365_CODEX_SHELL_TYPE` / `M365_CODEX_APPLY_PATCH` | The Codex model catalog `/v1/models` serves to Codex (a `codex…` user-agent or `?client_version=`): a file whose text replaces the short brief every model gets as its instructions; one context window for every model (default 450,000 for Claude and 225,000 for the rest, or a backend ID's measured window); and the entries' `tool_mode` (default `direct`), `shell_type` (default `shell_command`) and `apply_patch_tool_type` (default `freeform`). See [docs/claude-code-codex.md](docs/claude-code-codex.md). |
 | `M365_HARNESS_PROMPT` | For Claude Code and Codex user-agents only: `off` (default) sends their prompts as they are; `clean` drops what M365's models read as an injection — Anthropic's billing header, the "You are Claude Code / a Claude agent, built on Anthropic's Claude Agent SDK / a coding agent running in the Codex CLI" lines, and `<system-reminder>` blocks (model ID, token budget, git attribution; the environment and date ones are unwrapped); `lean` also cuts each tool description to ~700 characters. Sonnet 5 in Claude Code went from 0/3 to 3/3 with `lean` ([docs/claude-code-codex.md](docs/claude-code-codex.md), [hypotheses §39](docs/hypotheses.md)). |
 | `M365_INJECT_REPLY_TOOL` | Set to `1` to inject a synthetic `reply(text)` tool. Forces every turn to be a tool call, including pure-prose answers. Cleaner contract for the model, +1 tool to the prompt (watch the Disengaged threshold). Confirmed 5/5 compliance on June 9 2026 ([hypotheses §1.1](docs/hypotheses.md)). |
 | `M365_NO_CONFAB_RETRY` / `M365_CONFAB_RETRIES` | M365's chat model sometimes produces prose instead of a tool call when it should act — either confabulating an inability ("I can't access the files, please paste them") **or** claiming a completion it never did ("I've replaced the README", with no tool call). By default the proxy detects both and re-prompts forcefully **in the same conversation** (`M365_CONFAB_RETRIES`, default `1`) to force a real action. Set `M365_NO_CONFAB_RETRY=1` to disable. |

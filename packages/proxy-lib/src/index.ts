@@ -4,11 +4,15 @@ import { SessionPool, handleChatCompletion } from "./handler.js";
 import { ImageGenerationRequest, handleImageGeneration } from "./images.js";
 import { checkAccess, corsHeaders, corsPolicy } from "./access.js";
 import { RequestBodyError, readRequestText } from "./request-body.js";
+import { ResponsesRequest, codexCatalog, handleResponses, isCodexClient } from "./responses.js";
+import { MessagesRequest, anthropicError, countTokens, handleMessages } from "./messages.js";
 
 export { SessionPool, handleChatCompletion } from "./handler.js";
 export { RequestBodyError, readRequestJson } from "./request-body.js";
 export { ImageGenerationRequest, handleImageGeneration, orientationForSize } from "./images.js";
 export { ChatCompletionRequest, ChatMessage, ToolCall, ToolDefinition } from "./schemas.js";
+export { CODEX_BRIEF, ResponsesRequest, codexCatalog, handleResponses, isCodexClient, responsesToChat } from "./responses.js";
+export { MessagesRequest, anthropicError, countTokens, handleMessages, messagesToChat } from "./messages.js";
 export {
   isAgentHarnessUserAgent,
   streamErrorsAsText,
@@ -87,6 +91,19 @@ export async function buildModelsPayload() {
   };
 }
 
+/** The `GET /v1/models` body for whoever asks: Codex gets its model catalog (its
+ *  prompt and tools, `codexCatalog`) beside the OpenAI list, an Anthropic client
+ *  (`anthropic-version`) the Anthropic list, everyone else the OpenAI list. */
+export async function modelsPayloadFor(req: { url: URL; userAgent?: string | null; anthropicVersion?: string | null }) {
+  const payload = await buildModelsPayload();
+  if (isCodexClient(req.userAgent, req.url)) return { ...payload, ...codexCatalog(payload.data) };
+  if (req.anthropicVersion) {
+    const data = payload.data.map((m) => ({ type: "model", id: m.id, display_name: m.id, created_at: new Date(m.created * 1000).toISOString() }));
+    return { data, has_more: false, first_id: data[0]?.id ?? null, last_id: data.at(-1)?.id ?? null };
+  }
+  return payload;
+}
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -129,7 +146,8 @@ export function createApp(sessionOptions: ModelSessionOptions = {}): FetchApp {
   const pool = new SessionPool(sessionOptions);
 
   async function fetch(req: Request): Promise<Response> {
-    const { pathname } = new URL(req.url);
+    const url = new URL(req.url);
+    const { pathname } = url;
     const method = req.method.toUpperCase();
     const origin = req.headers.get("origin");
     const cors = corsHeaders(corsPolicy(), origin);
@@ -158,7 +176,34 @@ export function createApp(sessionOptions: ModelSessionOptions = {}): FetchApp {
     }
 
     if (method === "GET" && pathname === "/v1/models") {
-      return withCors(json(200, await buildModelsPayload()));
+      return withCors(json(200, await modelsPayloadFor({
+        url,
+        userAgent: req.headers.get("user-agent"),
+        anthropicVersion: req.headers.get("anthropic-version"),
+      })));
+    }
+
+    if (method === "POST" && pathname === "/v1/responses") {
+      let body: ResponsesRequest;
+      try {
+        body = ResponsesRequest.parse(await readFetchJson(req));
+      } catch (err: any) {
+        return withCors(
+          json(err instanceof RequestBodyError ? err.status : 400, { error: { message: err.message, type: "invalid_request_error" } }),
+        );
+      }
+      return withCors(await handleResponses(body, pool, { signal: req.signal, userAgent: req.headers.get("user-agent") }));
+    }
+
+    if (method === "POST" && (pathname === "/v1/messages" || pathname === "/v1/messages/count_tokens")) {
+      let body: MessagesRequest;
+      try {
+        body = MessagesRequest.parse(await readFetchJson(req));
+      } catch (err: any) {
+        return withCors(anthropicError(err instanceof RequestBodyError ? err.status : 400, err.message));
+      }
+      if (pathname === "/v1/messages/count_tokens") return withCors(json(200, { input_tokens: countTokens(body) }));
+      return withCors(await handleMessages(body, pool, { signal: req.signal, userAgent: req.headers.get("user-agent") }));
     }
 
     if (method === "POST" && pathname === "/v1/chat/completions") {
