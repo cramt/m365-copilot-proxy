@@ -19,6 +19,7 @@ on:
 permissions:
   contents: write
   packages: write
+  issues: write
 
 env:
   REGISTRY: ghcr.io
@@ -45,29 +46,114 @@ jobs:
       - name: Fetch upstream and merge
         id: sync
         run: |
+          set -euo pipefail
+
           git remote add upstream https://github.com/cramt/m365-copilot-proxy.git || true
           git fetch upstream main
 
           BEFORE=$(git rev-parse HEAD)
+          UPSTREAM=$(git rev-parse upstream/main)
 
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "Already up to date with upstream/main — no code update"
             echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          set +e
           git merge upstream/main --no-edit -m "chore: sync with upstream cramt/m365-copilot-proxy"
-          AFTER=$(git rev-parse HEAD)
+          MERGE_RC=$?
+          set -e
 
+          if [ "$MERGE_RC" -ne 0 ]; then
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+
+            {
+              echo "### Merge conflict while syncing upstream"
+              echo ""
+              echo "- **Local HEAD:** \`$BEFORE\`"
+              echo "- **upstream/main:** \`$UPSTREAM\`"
+              echo "- **Conflicting paths:**"
+              echo '```'
+              git diff --name-only --diff-filter=U || true
+              echo '```'
+              echo ""
+              echo "Resolve locally, then push to \`main\`. Nightly sync will resume once this is fixed."
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            # Abort the failed merge so the workspace is clean for later steps
+            git merge --abort || true
+
+            echo "::error::Merge conflict with upstream cramt/m365-copilot-proxy (main). See job summary for conflicting files."
+            exit 1
+          fi
+
+          AFTER=$(git rev-parse HEAD)
           if [ "$BEFORE" = "$AFTER" ]; then
             echo "Merge produced no new commit"
             echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           git push origin HEAD:main
           echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "conflict=false" >> "$GITHUB_OUTPUT"
           echo "Pushed upstream changes; Docker will build only if paths under packages/ (etc.) changed"
+
+      - name: Notify on merge conflict
+        if: failure() && steps.sync.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          TITLE="Upstream sync merge conflict ($(date -u +%Y-%m-%d))"
+          # Reuse an open conflict issue if one already exists (avoid spam)
+          EXISTING=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --state open \
+            --label "upstream-sync-conflict" \
+            --json number,title \
+            --jq '.[0].number // empty' || true)
+
+          BODY=$(cat <<EOF
+          ## Upstream sync failed with a merge conflict
+
+          Nightly/manual sync could not merge \`cramt/m365-copilot-proxy\` into this fork.
+
+          - **Workflow run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - **Branch:** \`main\`
+
+          ### What to do
+          1. Locally: \`git fetch upstream && git merge upstream/main\`
+          2. Resolve conflicts (especially fork-only files like \`Dockerfile\` / workflows)
+          3. Push to \`main\`
+
+          After that, the next scheduled sync should succeed.
+          EOF
+          )
+
+          # Ensure label exists
+          gh label create "upstream-sync-conflict" \
+            --repo "${{ github.repository }}" \
+            --color "D73A4A" \
+            --description "Nightly upstream sync hit a merge conflict" \
+            2>/dev/null || true
+
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "${{ github.repository }}" --body "$BODY"
+            echo "Updated existing issue #$EXISTING"
+          else
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --label "upstream-sync-conflict" \
+              --assignee "${{ github.repository_owner }}" \
+              --body "$BODY"
+          fi
 
   docker:
     name: Build multi-arch image
