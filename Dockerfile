@@ -5,6 +5,8 @@ FROM node:24-bookworm-slim AS build
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
+# Playwright is an optional browser-auth path; skip downloading browsers in CI/image builds
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN corepack enable
 
 WORKDIR /app
