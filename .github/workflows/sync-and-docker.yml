@@ -2,18 +2,18 @@ name: Sync upstream & build Docker
 
 on:
   schedule:
-    # Nightly at 02:00 UTC
+    # Nightly at 02:00 UTC — sync only; image builds only if upstream brought code changes
     - cron: "0 2 * * *"
   push:
     branches: [main]
     paths:
+      # Image rebuild only when runtime-relevant code changes
       - "Dockerfile"
       - ".dockerignore"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "packages/**"
-      - ".github/workflows/sync-and-docker.yml"
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
   sync:
     name: Sync with upstream
     runs-on: ubuntu-latest
-    # Only sync on schedule or manual dispatch (not on every push of our own commits)
+    # Nightly / manual: pull upstream. Do not run on ordinary pushes of our own commits.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout
@@ -50,31 +50,31 @@ jobs:
 
           BEFORE=$(git rev-parse HEAD)
 
-          # Prefer merge to preserve any local-only commits (Dockerfile, workflows)
           if git merge-base --is-ancestor upstream/main HEAD; then
-            echo "Already up to date with upstream/main"
+            echo "Already up to date with upstream/main — no code update"
             echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            git merge upstream/main --no-edit -m "chore: sync with upstream cramt/m365-copilot-proxy"
-            AFTER=$(git rev-parse HEAD)
-            if [ "$BEFORE" != "$AFTER" ]; then
-              git push origin HEAD:main
-              echo "changed=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "changed=false" >> "$GITHUB_OUTPUT"
-            fi
+            exit 0
           fi
+
+          git merge upstream/main --no-edit -m "chore: sync with upstream cramt/m365-copilot-proxy"
+          AFTER=$(git rev-parse HEAD)
+
+          if [ "$BEFORE" = "$AFTER" ]; then
+            echo "Merge produced no new commit"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "Pushed upstream changes; Docker will build only if paths under packages/ (etc.) changed"
 
   docker:
     name: Build multi-arch image
     runs-on: ubuntu-latest
-    needs: [sync]
-    # Run docker build when:
-    # - sync job was skipped (push to main / path filter) → treat as success via always()
-    # - or sync completed (schedule / dispatch)
-    if: |
-      always() &&
-      (needs.sync.result == 'success' || needs.sync.result == 'skipped')
+    # Only on push of image-relevant paths — never on schedule/dispatch alone.
+    # When nightly sync pushes real package changes, that push triggers this job.
+    if: github.event_name == 'push'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -100,8 +100,6 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
-            type=schedule,pattern=nightly
-            type=schedule,pattern={{date 'YYYYMMDD'}}
 
       - name: Build and push
         uses: docker/build-push-action@v6
