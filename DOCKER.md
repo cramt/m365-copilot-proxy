@@ -1,40 +1,36 @@
 # Docker
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are built by the
-[Docker nightly](.github/workflows/docker-nightly.yml) workflow and published to
-GitHub Container Registry:
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to
+`ghcr.io/cramt/m365-copilot-proxy`.
 
-```text
-ghcr.io/<owner>/m365-copilot-proxy:nightly
-ghcr.io/<owner>/m365-copilot-proxy:latest
-```
-
-On this fork the images are at `ghcr.io/maurerr/m365-copilot-proxy`.
-
-## Pull and run
-
-Credentials still go in `~/.config/opencode-m365/secrets.json` (see the main
-[README](README.md#2-configure-credentials)). Mount that directory into the
-container:
+## Run
 
 ```sh
-docker pull ghcr.io/maurerr/m365-copilot-proxy:nightly
-
 mkdir -p ~/.config/opencode-m365
-# create secrets.json as documented in the README
+# create secrets.json as described under "Configure credentials" in the README
 
-docker run --rm -p 4141:4141 \
+docker run --rm --init -p 127.0.0.1:4141:4141 \
+  --user "$(id -u):$(id -g)" \
   -v "$HOME/.config/opencode-m365:/home/nitro/.config/opencode-m365" \
-  ghcr.io/maurerr/m365-copilot-proxy:nightly
+  ghcr.io/cramt/m365-copilot-proxy:latest
 ```
 
 Point any OpenAI-compatible client at `http://localhost:4141/v1`.
 
-## Image details
+## Sign-in
 
-- Base: `node:24-alpine` runtime; app runs as non-root user `nitro`
-- Listens on `0.0.0.0:4141` (`HOST` / `PORT`)
-- Healthcheck hits `/health`
-- Tags: `nightly` (schedule / manual / this branch), `latest` (default branch),
-  `sha-<commit>`, and `YYYYMMDD` on scheduled runs
-- Rebuilds nightly at 02:00 UTC and on changes to `Dockerfile` / package sources
+The image ships Chromium for the automated (email + password + TOTP) sign-in
+(`secrets.json`). There is no display, so interactive approval does not work
+inside the container. For push-only MFA or FIDO2, sign in on a desktop first and
+mount the resulting `msal-cache.json`.
+
+## Network exposure
+
+Anyone who can reach the port spends your M365 account. The example publishes it
+on loopback only. To expose it further, set `M365_PROXY_KEY`.
+
+## Tags
+
+- `latest`: newest build from the default branch
+- `nightly`, `YYYYMMDD`: scheduled builds (02:00 UTC)
+- `sha-<commit>`: a specific commit
