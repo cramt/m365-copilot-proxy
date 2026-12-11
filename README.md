@@ -1,1 +1,3 @@
-PLACEHOLDER
+# m365-copilot-proxy
+
+PLACEHOLDER_FULL_README
