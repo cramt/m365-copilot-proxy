@@ -30,6 +30,9 @@ RUN pnpm --filter '@m365-copilot/proxy...' build \
 FROM node:24-alpine AS runtime
 WORKDIR /app
 
+# The automated (email + password + TOTP) sign-in drives a real browser
+RUN apk add --no-cache chromium
+
 RUN addgroup -S -g 1001 nodejs \
  && adduser -S -u 1001 -G nodejs -h /home/nitro nitro \
  && install -d -o nitro -g nodejs /home/nitro/.config /home/nitro/.config/opencode-m365
@@ -38,7 +41,11 @@ RUN addgroup -S -g 1001 nodejs \
 COPY --link --from=build /app/packages/proxy/.output ./.output
 COPY --link --from=build /app/packages/proxy/bin ./bin
 
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=4141
+# HOME is pinned so `--user` keeps finding the mounted config; XDG dirs give
+# Chromium somewhere writable under any UID
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=4141 \
+    HOME=/home/nitro CHROMIUM_PATH=/usr/bin/chromium-browser \
+    XDG_CONFIG_HOME=/tmp/.config XDG_CACHE_HOME=/tmp/.cache
 USER nitro
 EXPOSE 4141
 
