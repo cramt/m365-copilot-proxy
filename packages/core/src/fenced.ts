@@ -1197,6 +1197,12 @@ const FENCE_LINE = /^([ \t]*)(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
 // body ("ls -la```").
 const FENCE_OPEN_MIDLINE = /(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
 const FENCE_CLOSE_GLUED = /[^`\s](`{3,})[ \t]*$/;
+// A <tool_response> element, as the proxy writes a tool's result and as a model
+// writes one that it invents or quotes: its opening tag anywhere, the tag at
+// the start of a line, and its closing tag.
+const RESULT_OPEN = /<tool_(?:response|result)\b/i;
+const RESULT_START = /^[ \t]*<tool_(?:response|result)\b/i;
+const RESULT_CLOSE = /<\/tool_(?:response|result)>/i;
 // And a closer with the next sentence glued on: "```Raporu hazırlayabilmem için
 // önce…" (3 of 1,153 whole logged replies, every one a call that was dropped;
 // docs §51 F152).
@@ -1276,6 +1282,8 @@ interface FenceScan {
     nested: { info: string; start: number; inner: string } | null;
     /** The info word of the first line in its body that opens a tool fence. */
     toolInside: string | null;
+    /** Where that line starts, or -1. */
+    toolInsideAt: number;
   } | null;
 }
 
@@ -1330,6 +1338,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   const stack: OpenFence[] = [];
   let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
   let toolInside: string | null = null;
+  let toolInsideAt = -1;
   // Where a glued closer, or a closer with prose glued on, could end the open
   // top-level block if nothing else does: the first such line.
   let glued: { bodyEnd: number; end: number; next: number } | null = null;
@@ -1364,6 +1373,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
           open = null;
           glued = null;
           toolInside = null;
+          toolInsideAt = -1;
         }
       } else {
         // The fallback closers, at the outermost level. The prose one is checked
@@ -1379,7 +1389,10 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
             glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
           }
         }
-        if (f && !f.bare && isTool(f.info)) toolInside ??= f.info;
+        if (f && !f.bare && isTool(f.info) && toolInside === null) {
+          toolInside = f.info;
+          toolInsideAt = offset;
+        }
         const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
         if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
       }
@@ -1420,6 +1433,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       fence: stack[0].char.repeat(stack[0].len),
       nested: nested ? { info: nested.info, start: nested.start, inner: body(nested.bodyStart, text.length, nested.indent) } : null,
       toolInside,
+      toolInsideAt,
     },
   };
 }
@@ -1486,7 +1500,7 @@ function unclosedToolCall(
   scan: FenceScan,
   specs: Map<string, FencedToolSpec>,
   textLength: number,
-): { start: number; end: number; spec: FencedToolSpec; inner: string } | null {
+): { start: number; end: number; spec: FencedToolSpec; inner: string; info: string } | null {
   const u = scan.unclosed;
   if (!u) return null;
   const top = resolveSpec(specs, u.info);
@@ -1495,7 +1509,7 @@ function unclosedToolCall(
   if (!fence || !spec) return null;
   const inner = stripNativeCloser(fence.inner, spec.name, fence.info);
   if (inner === null) return null;
-  return { start: fence.start, end: textLength, spec, inner };
+  return { start: fence.start, end: textLength, spec, inner, info: fence.info };
 }
 
 function makeCall(name: string, args: Record<string, unknown>): ParsedToolCall {
@@ -1835,6 +1849,15 @@ export interface FencedParseResult {
 // between them, and a sign it is a correction (the first copy carried native
 // markup, or the gap says so). Different commands, or the same one without
 // such a sign, stay two calls.
+//
+// The gap is the text between the two copies as the model wrote it. With the
+// synthetic `reply` tool the model writes that sentence in a ```reply block,
+// and the parser reads the reply without its ```reply blocks that closed
+// (unwrapToolTextBlocks, `keep` false). So the caller passes the blocks that
+// it left out (`leftOut`), and a block that was between the two copies is
+// read as part of the gap, as written. Without it the two copies are two
+// calls: the first one is passed on, or, after a long lead-in or a heading,
+// the document guard returns the reply as text and nothing runs.
 const RESTATED_SIMILARITY = 0.85;
 const RESTATEMENT_GAP_CHARS = 300;
 const CORRECTION_WORDS = /\b(?:oops|sorry|apolog\w*|mistake|typo|wrong|malformed|broken|incorrect\w*|corrected|correctly|fixed|same command|re-?formatted|properly formatted|try(?:ing)? again|let me redo)\b/i;
@@ -1843,6 +1866,8 @@ interface ToolFence {
   start: number;
   end: number;
   name: string;
+  /** The word after the fence's backticks, as the model wrote it (```sh, ```Bash). */
+  info: string;
   args: Record<string, unknown>;
   /** The body ended in native-call markup, which was stripped. */
   hadNativeCloser: boolean;
@@ -1866,12 +1891,42 @@ function restates(prev: ToolFence, next: ToolFence, gap: string): boolean {
   return shared / Math.max(1, new Set([...a, ...b]).size) >= RESTATED_SIMILARITY;
 }
 
+/** A block that unwrapToolTextBlocks left out of its result (`keep` false):
+ *  the offset in that result of the line that follows the block (the result's
+ *  length for a block at its end), the block's lines as the model wrote them,
+ *  and the text that the block holds, which is what replaces the block with
+ *  `keep` true. `last` marks a block that stood after the result's last line:
+ *  the line break ahead of such a block is not in the result. */
+export interface LeftOutBlock {
+  at: number;
+  text: string;
+  holds: string;
+  last?: true;
+}
+
+/** `text` from `from` to `to` as the model wrote it: with each block that was
+ *  left out of `text` between those offsets inserted where it was. `leftOut`
+ *  is in the order of the text. */
+function textBetween(text: string, from: number, to: number, leftOut: readonly LeftOutBlock[]): string {
+  let out = "";
+  let cursor = from;
+  for (const block of leftOut) {
+    if (block.at < from || block.at > to) continue;
+    out += `${text.slice(cursor, block.at)}${block.text}\n`;
+    cursor = block.at;
+  }
+  return out + text.slice(cursor, to);
+}
+
 /** The closed tool fences in `text`, in order, a restated call replacing the
- *  one it corrects (its span then covers both copies and the gap). */
+ *  one it corrects (its span then covers both copies and the gap). `leftOut`
+ *  holds the blocks that the caller left out of `text`: one between two copies
+ *  is part of their gap. */
 function toolFences(
   text: string,
   specs: Map<string, FencedToolSpec>,
   scan = scanFences(text, (info) => resolveSpec(specs, info) !== undefined),
+  leftOut: readonly LeftOutBlock[] = [],
 ): ToolFence[] {
   const fences: ToolFence[] = [];
   for (const block of scan.blocks) {
@@ -1880,9 +1935,9 @@ function toolFences(
     const stripped = stripNativeCloser(block.inner, spec.name, block.info);
     const args = parseFencedInner(spec, stripped ?? block.inner);
     if (!args) continue;
-    const fence: ToolFence = { start: block.start, end: block.end, name: spec.name, args, hadNativeCloser: stripped !== null };
+    const fence: ToolFence = { start: block.start, end: block.end, name: spec.name, info: block.info, args, hadNativeCloser: stripped !== null };
     const prev = fences[fences.length - 1];
-    if (prev && restates(prev, fence, text.slice(prev.end, fence.start))) {
+    if (prev && restates(prev, fence, textBetween(text, prev.end, fence.start, leftOut))) {
       log.info(`Restated ${spec.name} call: running the corrected copy, not the first`);
       fences[fences.length - 1] = { ...fence, start: prev.start };
       continue;
@@ -1892,16 +1947,18 @@ function toolFences(
   return fences;
 }
 
-/** Parse all fenced tool calls whose info-string matches a known tool name. */
+/** Parse all fenced tool calls whose info-string matches a known tool name.
+ *  `leftOut`: the blocks that the caller left out of `text` (toolFences). */
 export function parseFencedToolCalls(
   text: string,
   specs: Map<string, FencedToolSpec>,
+  leftOut: readonly LeftOutBlock[] = [],
 ): FencedParseResult {
   const calls: ParsedToolCall[] = [];
   let leftover = text;
   const scan = scanFences(text, (info) => resolveSpec(specs, info) !== undefined);
 
-  for (const fence of toolFences(text, specs, scan)) {
+  for (const fence of toolFences(text, specs, scan, leftOut)) {
     calls.push(makeCall(fence.name, fence.args));
     leftover = leftover.replace(text.slice(fence.start, fence.end), "");
   }
@@ -1918,20 +1975,169 @@ export function parseFencedToolCalls(
   return { calls, leftover };
 }
 
+/** The word after the backticks of each call that parseFencedToolCalls reads in
+ *  `text`, in the order of its calls: what the model wrote (```sh, ```Bash),
+ *  which is the name that a note about that block has to use. */
+export function fencedCallNames(text: string, specs: Map<string, FencedToolSpec>): string[] {
+  const scan = scanFences(text, (info) => resolveSpec(specs, info) !== undefined);
+  const fences = toolFences(text, specs, scan);
+  if (fences.length > 0) return fences.map((fence) => fence.info);
+  const open = unclosedToolCall(scan, specs, text.length);
+  return open && parseFencedInner(open.spec, open.inner) ? [open.info] : [];
+}
+
 /** Where the first fence that parses as a real tool call starts and ends —
  *  the same acceptance rule as parseFencedToolCalls — or null if there is none.
  *  A restated call spans both copies, so the text after it is what follows the
- *  corrected one. */
+ *  corrected one. `leftOut` as for parseFencedToolCalls. */
 export function findFirstToolFence(
   text: string,
   specs: Map<string, FencedToolSpec>,
+  leftOut: readonly LeftOutBlock[] = [],
 ): { start: number; end: number } | null {
   const scan = scanFences(text, (info) => resolveSpec(specs, info) !== undefined);
-  const first = toolFences(text, specs, scan)[0];
+  const first = toolFences(text, specs, scan, leftOut)[0];
   if (first) return { start: first.start, end: first.end };
   const open = unclosedToolCall(scan, specs, text.length);
   if (open && parseFencedInner(open.spec, open.inner)) return { start: open.start, end: open.end };
   return null;
+}
+
+/** `text` ahead of its first tool call (findFirstToolFence) as the model wrote
+ *  it: with each block that the caller left out of `text` ahead of that call
+ *  put back where it was (`leftOut`, unwrapToolTextBlocks with `keep` false).
+ *  Null when `text` has no fenced call. */
+export function textAheadOfFirstToolFence(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+  leftOut: readonly LeftOutBlock[] = [],
+): string | null {
+  const first = findFirstToolFence(text, specs, leftOut);
+  return first ? textBetween(text, 0, first.start, leftOut) : null;
+}
+
+/** `text` with the words that follow the name on a ```name opening line moved
+ *  to a line of their own, for the tool `name` whose block is the model's own
+ *  text (unwrapToolTextBlocks). scanFences reads "```reply I'll list the
+ *  files." as prose, and the block's closing fence then opens a block that
+ *  holds whatever follows it: read that way, the scanner has no call for a
+ *  reply whose call stands after such a block. With the words on their own
+ *  line it reads the opening line as an opener, and the block ends at its
+ *  first bare fence, as a block without those words does. The handler compares
+ *  its own reading with the scanner's for this text too (proxy-lib parseReply). */
+export function withToolTextOpenersAlone(text: string, specs: Map<string, FencedToolSpec>, name: string): string {
+  if (!text.includes("```") && !text.includes("~~~")) return text;
+  let changed = false;
+  const lines = text.split("\n").map((raw) => {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const f = fenceLine(line);
+    if (!f || f.bare || resolveSpec(specs, f.info)?.name !== name) return raw;
+    const head = line.slice(0, line.indexOf(f.info, f.indent + f.len) + f.info.length);
+    const words = line.slice(head.length).trim();
+    if (!words) return raw;
+    changed = true;
+    return `${head}\n${" ".repeat(f.indent)}${words}${raw.endsWith("\r") ? "\r" : ""}`;
+  });
+  return changed ? lines.join("\n") : text;
+}
+
+/** Where an offset of `text` is in `written`, when `text` is `written` without
+ *  its blocks of a tool whose block is the model's own text
+ *  (unwrapToolTextBlocks with `keep` false) and `lineOf` gives for each line of
+ *  `text` the line of `written` that it came from. A line of `text` is that
+ *  line of `written` or the head of it, so the offset keeps its column. One
+ *  kind of line is neither: the words that stood after the name on the opening
+ *  line of a block that never closed, which are on a line of their own in
+ *  `text`. An offset in those words is found by the words. */
+export function offsetInWritten(text: string, offset: number, written: string, lineOf: readonly number[]): number {
+  if (written === text) return offset;
+  const head = text.slice(0, offset);
+  const lineStart = head.lastIndexOf("\n") + 1;
+  const line = lineStart === 0 ? 0 : head.split("\n").length - 1;
+  const source = lineOf[line] ?? line;
+  let start = 0;
+  for (let i = 0, at = 0; i < source && at >= 0; i++) {
+    at = written.indexOf("\n", start);
+    start = at < 0 ? written.length : at + 1;
+  }
+  let column = offset - lineStart;
+  const lineEnd = text.indexOf("\n", lineStart);
+  const here = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+  const sourceEnd = written.indexOf("\n", start);
+  const there = written.slice(start, sourceEnd < 0 ? written.length : sourceEnd);
+  if (!there.startsWith(here)) {
+    const words = here.trimStart();
+    const at = words ? there.indexOf(words) : -1;
+    if (at >= 0) column = at + Math.max(0, column - (here.length - words.length));
+  }
+  return Math.min(written.length, start + column);
+}
+
+/** What the model wrote after the first tool call of `text` (findFirstToolFence),
+ *  or null when `text` has no fenced call. `text` can be a reply without its
+ *  blocks of a tool whose block is the model's own text (unwrapToolTextBlocks
+ *  with `keep` false): `written` is then the reply as the model wrote it, and
+ *  `lineOf` gives for each line of `text` the line of `written` that it came
+ *  from (offsetInWritten). What follows the call's end in `written` is the
+ *  result: the ```reply blocks after the call, and the samples of a block that
+ *  never closed, are in it as they were written. */
+export function textAfterFirstToolFence(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+  leftOut: readonly LeftOutBlock[] = [],
+  written: string = text,
+  lineOf: readonly number[] = [],
+): string | null {
+  const first = findFirstToolFence(text, specs, leftOut);
+  return first ? written.slice(offsetInWritten(text, first.end, written, lineOf)) : null;
+}
+
+/** What the document guard measures in `text` when the caller left blocks out
+ *  of it (unwrapToolTextBlocks, `keep` false): the text ahead of the first tool
+ *  call (`before`), and the text outside every tool call (`outside`), each with
+ *  the text that a left-out block holds in the place where the block was. The
+ *  guard then reads a ```reply block's text as it reads prose: a heading or a
+ *  long text in a block is a sign of a document, as it is in prose. The calls
+ *  are still the ones in `text`: a tool block inside a block is in neither
+ *  result as a call, only as text. A block between two copies of a
+ *  restated call is inside that call's span, like the text between them, and
+ *  is in neither result. Null when `text` has no fenced call. */
+export function textAroundToolCalls(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+  leftOut: readonly LeftOutBlock[],
+): { before: string; outside: string } | null {
+  const scan = scanFences(text, (info) => resolveSpec(specs, info) !== undefined);
+  const spans: Array<{ start: number; end: number }> = toolFences(text, specs, scan, leftOut);
+  if (spans.length === 0) {
+    const open = unclosedToolCall(scan, specs, text.length);
+    if (!open || !parseFencedInner(open.spec, open.inner)) return null;
+    spans.push({ start: open.start, end: text.length });
+  }
+  let outside = "";
+  let before: string | null = null;
+  let cursor = 0;
+  let k = 0;
+  // `text` from the cursor to `to`, with what each block at those offsets holds
+  // ahead of the line that followed the block.
+  const copy = (to: number): void => {
+    for (; k < leftOut.length && leftOut[k].at <= to && !leftOut[k].last; k++) {
+      if (leftOut[k].at < cursor) continue; // inside the call before the cursor
+      outside += `${text.slice(cursor, leftOut[k].at)}${leftOut[k].holds}\n`;
+      cursor = leftOut[k].at;
+    }
+    outside += text.slice(cursor, to);
+    cursor = to;
+  };
+  for (const span of spans) {
+    copy(span.start);
+    before ??= outside;
+    cursor = span.end;
+  }
+  copy(text.length);
+  // The blocks after the last line, each on lines of its own.
+  for (; k < leftOut.length; k++) outside += `\n${leftOut[k].holds}`;
+  return { before: before ?? outside, outside };
 }
 
 /** Why a reply that tried to call a tool produced no call — or null when a call
@@ -1950,29 +2156,366 @@ export function findFirstToolFence(
  *  block that did close is an example in a document, and stays prose; so is
  *  one inside a ```markdown document that never closed, whose fences are its
  *  examples (asking about one spends a turn, and an answer without a call
- *  isn't passed on; hypotheses §68). */
+ *  isn't passed on; hypotheses §68).
+ *
+ *  `whole` is the reply that `text` was taken from, as the model wrote it,
+ *  when the caller left blocks out of `text` (unwrapToolTextBlocks with `keep`
+ *  false). The one-line fence is then asked about only when it is all that
+ *  the reply holds, with those blocks too. A model that uses the synthetic
+ *  `reply` tool writes its prose in a ```reply block, and a one-line fence
+ *  beside such a block is inline code beside prose, as it is in the same reply
+ *  written without the tool. Tested on `text` alone, it would be asked about,
+ *  which spends an upstream turn and takes the place of the forcing retry
+ *  (hypotheses §69 F194). */
 export function unreadableToolFence(
   text: string,
   specs: Map<string, FencedToolSpec>,
+  whole: string = text,
 ): { name: string; reason: string } | null {
+  const found = unreadableToolFenceIn(text, specs, whole);
+  return found && { name: found.name, reason: found.reason };
+}
+
+/** Where the tool block that unreadableToolFence names starts in `text`, or -1
+ *  when it names none. The text ahead of that place is what the model wrote
+ *  ahead of the block: for the text beside the call that the model sends when
+ *  the proxy asks about the block (proxy-lib parseReply). */
+export function unreadableToolFenceAt(text: string, specs: Map<string, FencedToolSpec>, whole: string = text): number {
+  return unreadableToolFenceIn(text, specs, whole)?.at ?? -1;
+}
+
+function unreadableToolFenceIn(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+  whole: string,
+): { name: string; reason: string; at: number } | null {
   const scan = scanFences(text, (info) => resolveSpec(specs, info) !== undefined);
-  let found: { name: string; reason: string } | null = null;
+  let found: { name: string; reason: string; at: number } | null = null;
   for (const block of scan.blocks) {
     const spec = resolveSpec(specs, block.info);
     if (!spec) continue;
     const stripped = stripNativeCloser(block.inner, spec.name, block.info);
     if (parseFencedInner(spec, stripped ?? block.inner)) return null;
-    found ??= { name: block.info, reason: spec.editPair ? "its SEARCH/REPLACE markers are missing" : "it could not be read" };
+    found ??= { name: block.info, reason: spec.editPair ? "its SEARCH/REPLACE markers are missing" : "it could not be read", at: block.start };
   }
   const open = unclosedToolCall(scan, specs, text.length);
   if (open && parseFencedInner(open.spec, open.inner)) return null;
   const u = scan.unclosed;
   if (u && resolveSpec(specs, u.info)) {
-    found ??= { name: u.info, reason: "its closing ``` never came on a line of its own" };
+    found ??= { name: u.info, reason: "its closing ``` never came on a line of its own", at: u.start };
   } else if (u?.toolInside && !/^(?:markdown|md)$/i.test(u.info)) {
-    found ??= { name: u.toolInside, reason: `it was inside a ${u.fence}${u.info} block that was never closed` };
+    found ??= { name: u.toolInside, reason: `it was inside a ${u.fence}${u.info} block that was never closed`, at: u.toolInsideAt < 0 ? u.start : u.toolInsideAt };
   }
-  const oneLine = /^`{3,}([A-Za-z0-9_.-]+)[ \t]+[^`\n]+?`{3,}$/.exec(text.trim());
-  if (oneLine && resolveSpec(specs, oneLine[1])) found ??= { name: oneLine[1], reason: "it was written on one line" };
+  const oneLine = whole.trim() === text.trim() ? /^`{3,}([A-Za-z0-9_.-]+)[ \t]+[^`\n]+?`{3,}$/.exec(text.trim()) : null;
+  if (oneLine && resolveSpec(specs, oneLine[1])) found ??= { name: oneLine[1], reason: "it was written on one line", at: text.length - text.trimStart().length };
   return found;
+}
+
+/** `text` with each block of the tool `name` replaced by the text it holds: for
+ *  a tool whose block is the model's own text, the synthetic `reply` tool
+ *  (tools.ts). The text around a block is kept. Words that follow the name on a
+ *  block's opening line are the block's first line, where scanFences reads such
+ *  a line as prose (docs/hypotheses.md §69 F192).
+ *
+ *  scanFences isn't used for this: it ends a block at the first bare fence line
+ *  inside it. A model writes its answer's code blocks inside the ```reply block
+ *  and opens some of them with a bare line (20 of 38 answers from
+ *  `claude-sonnet` and `claude-opus-4.8`, §69 F191): read that way, such an
+ *  answer ends at that line. So the end of a block is counted here, over the
+ *  lines up to the next ```name opener at its own level, or else to the end of
+ *  the text. Inside the block, an opener with an info string opens a block that
+ *  the next bare fence closes, nested as in scanFences. Of the bare fences left
+ *  over, the last one closes the ```name block when their number is odd: the
+ *  ones before it are pairs, blocks that open with a bare line. When their
+ *  number is even they are all such pairs, the ```name block never closed, and
+ *  it holds the rest of those lines.
+ *
+ *  One rule ends a block earlier. A block that holds no block of its own ends
+ *  at its first bare fence when a blank line follows that fence: the model
+ *  closed the block there, and a call or more of its text comes after it.
+ *  Without the rule, a bare fence later in the reply moves the counted end
+ *  past that fence. One in a call's body, or after a call, makes the call a
+ *  part of the block. Two around a sample in the text after the block make
+ *  the block's own fence and the sample's opening fence a pair, with the
+ *  sentence between them as its content, and the sample's lines text: for a
+ *  live reply of that form, the sample's lines are then the text beside the
+ *  call. A sample's opening fence has the sample's first line after it, in
+ *  each live block on record that holds a sample between bare fences and no
+ *  other block, those whose sample holds a tool block among them (F191). A
+ *  call after a block that the rule doesn't fit is read as part of the block
+ *  when a bare fence follows it (H69b).
+ *
+ *  Two things at the block's own level are not counted fence by fence. A block
+ *  of the other fence character that closes (~~~ … ~~~) is skipped whole: the
+ *  backtick fences inside it are its text. Counted as the ```name block's own,
+ *  two of them end the block inside a tilde block that follows it, and a tool
+ *  block further down that tilde block is a call: a guide's `rm -rf dist`. A
+ *  <tool_response> element that closes is skipped whole too. A result that the
+ *  model writes after its call can hold a fenced block, and those two fences
+ *  would move the counted end past the call (§69 F192). An element closes only
+ *  ahead of the next ```name opener at the block's level, where the block's
+ *  lines end: an opening tag in one block and a closing tag in a later one are
+ *  no element, and skipped as one they would take the first block's fence and a
+ *  call between the two blocks with them. An opener after prose
+ *  on its line ("Running it: ```bash") is not read inside or after the block:
+ *  three live answers show a fence that way ("Line 1:  ```bash"), and read as
+ *  an opener, that line would take the block's closing fence for its own. A
+ *  call that the model opens so after a block is read by the fence scanner
+ *  when the rule above ended the block, and is asked about otherwise (H69b).
+ *
+ *  What scanFences reads as a top-level opener is read so here too: one after
+ *  prose on its line ("Sure: ```reply"), and not a fence line whose text reads
+ *  as prose, unless its first word is a tool's name. Another top-level block is
+ *  copied as it is, with any ```name line in it. A ```name block that never
+ *  closed loses a closer glued to its last line ("…the answer.```").
+ *
+ *  One form reads two ways: a ```name block, then text that holds a block
+ *  between bare fences has the same fence lines as a ```name block that holds
+ *  such a block. The line after the block's first bare fence decides. With a
+ *  blank line there it is read the first way, by the rule above, and without
+ *  one the second way, as each live answer of that form was meant. Read
+ *  either way, no text is left out of the result. The handler reads the reply
+ *  with the fence scanner alone as well, and asks the model where the two
+ *  readings differ in the calls that they pass on (proxy-lib parseReply, §69
+ *  F194).
+ *
+ *  With `keep` false the result is the text in which a tool block can be a
+ *  call, for the parser. A block that closed is left out of it, with its text:
+ *  that text is the model's answer, and a tool block inside it is an example.
+ *  Read with the block in place, the scanner ends the block at a sample's bare
+ *  fence and reads the tool block in that sample as a call (9 live answers, §69
+ *  F195). A block that never closed stays as it was written, because its end is
+ *  unknown: the scanner reads a tool block inside it as nested (§69 F193). It
+ *  stays without the blocks between bare fences that it holds, though: those
+ *  are its samples, and the scanner would end the block at the first of them
+ *  too. The scanner can still end such a block, and then reads a tool block
+ *  after that place as a call: at native markup, at a closer glued to a line,
+ *  and at a fence that this count did not take for the block's end, which is
+ *  one inside a <tool_response> element or the bare fence after a longer
+ *  opener that never closed. `opened`, when given, is filled with the line of
+ *  the result at which each block that never closed opens: the handler passes
+ *  on a call from those lines only where the reading without the tool has the
+ *  same call (proxy-lib parseReply, §69 F194). `leftOut`, when given,
+ *  is filled with each block that closed and the offset in the result where it
+ *  was. Two readers use that list, and neither reads a call in it: the parser
+ *  reads a block that is between two copies of a call for the correction that
+ *  the model wrote there (toolFences), and the document guard reads the text
+ *  that the blocks hold as the reply's prose (textAroundToolCalls). `lineOf`,
+ *  when given, is filled with one number for each line of the result: the line
+ *  of `text` that the line is, or whose head or first words it is. With it a
+ *  reader finds in `text` where a call of the result ends, and so what the
+ *  model wrote after that call (textAfterFirstToolFence, §69 F193).
+ *
+ *  The scan for a block's end runs to the next ```name opener at the block's
+ *  level, and to the end of the text when a longer opener inside the block
+ *  never closes. The caller reads a text with 64 opening lines at most this
+ *  way (tools.ts, MAX_REPLY_BLOCKS), so the scans have no limit of their own
+ *  here. A block of the other fence character that never closes is looked up
+ *  to the end of the text MAX_RESCANS times at most. */
+export function unwrapToolTextBlocks(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+  name: string,
+  keep = true,
+  leftOut?: LeftOutBlock[],
+  lineOf?: number[],
+  opened?: number[],
+): string {
+  const lines = text.split("\n");
+  const noCr = (line: string): string => (line.endsWith("\r") ? line.slice(0, -1) : line);
+  // The blocks left out of the result (`keep` false): the result's line that follows each, its lines, and the text it holds.
+  const dropped: Array<{ line: number; text: string; holds: string }> = [];
+  const fences = lines.map((line) => fenceLine(noCr(line)));
+  const isTool = (info: string): boolean => resolveSpec(specs, info) !== undefined;
+  const isNamed = (info: string): boolean => resolveSpec(specs, info)?.name === name;
+  // Whether a blank line follows line `j`.
+  const blankFollows = (j: number): boolean => j + 1 < lines.length && lines[j + 1].trim() === "";
+  // Where the block of the other fence character that opens on line `j` closes, or -1 when it never does. Its
+  // own fences nest as the ```name block's do below.
+  const otherClose = (j: number): number => {
+    const first = fences[j]!;
+    const depth = [first.len];
+    for (let k = j + 1; k < lines.length; k++) {
+      const f = fences[k];
+      if (!f || f.char !== first.char || f.len < depth[depth.length - 1]) continue;
+      if (!f.bare) depth.push(f.len);
+      else if (depth.length > 1) depth.pop();
+      else return k;
+    }
+    return -1;
+  };
+  // For each such opener that never closes, the lines to the end of the text are read once. After MAX_RESCANS
+  // of them no more are looked up: the limit that scanFences has for its scans.
+  let unclosedOthers = 0;
+  // For each line, the nearest line from it on that holds a closing </tool_response> tag, or -1, and the nearest
+  // one that opens a ```name block. Built only for a text that holds an opening tag.
+  let resultEnds: number[] | null = null;
+  let namedFrom: number[] = [];
+  if (RESULT_OPEN.test(text)) {
+    resultEnds = new Array<number>(lines.length + 1).fill(-1);
+    namedFrom = new Array<number>(lines.length + 1).fill(-1);
+    for (let k = lines.length - 1; k >= 0; k--) {
+      resultEnds[k] = RESULT_CLOSE.test(lines[k]) ? k : resultEnds[k + 1];
+      const f = fences[k];
+      namedFrom[k] = f && !f.bare && isNamed(f.info) ? k : namedFrom[k + 1];
+    }
+  }
+  // Where the <tool_response> element that opens line `j` of the block `open` closes: the line of its closing
+  // tag, or -1 when line `j` opens none, closes it itself, or no closing tag follows ahead of the next ```name
+  // opener at the block's level. The block's lines end at that opener, and so does an element that began in them.
+  const resultClose = (j: number, open: FenceLine): number => {
+    if (!resultEnds || !RESULT_START.test(lines[j]) || RESULT_CLOSE.test(lines[j])) return -1;
+    const close = resultEnds[j + 1];
+    for (let k = namedFrom[j + 1]; k >= 0 && k < close; k = namedFrom[k + 1]) {
+      if (fences[k]!.char === open.char && fences[k]!.len >= open.len) return -1;
+    }
+    return close;
+  };
+  const out: string[] = [];
+  // For each line of the result, the line of `text` that it came from.
+  const source: number[] = [];
+  const put = (line: string, from: number): void => {
+    out.push(line);
+    source.push(from);
+  };
+  const copy = (from: number, to: number): void => {
+    for (let k = from; k < to; k++) put(lines[k], k);
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const line = noCr(lines[i]);
+    let open = fences[i];
+    if (open && !open.bare && !isTool(open.info) && looksLikeProse(line.slice(open.indent + open.len))) open = null;
+    let lead = "";
+    // The block's opening line as written, without the prose ahead of a mid-line opener.
+    let opener = lines[i];
+    if (!open) {
+      const mid = fences[i] ? null : FENCE_OPEN_MIDLINE.exec(line);
+      if (!mid) {
+        put(lines[i], i);
+        i++;
+        continue;
+      }
+      open = { indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false };
+      lead = line.slice(0, mid.index).trimEnd();
+      opener = lines[i].slice(mid.index);
+    }
+    const named = !open.bare && isNamed(open.info);
+    // The blocks open inside this one (their fence lengths), the bare fences
+    // outside them, and where the next ```name opener at this block's level is.
+    const inner: number[] = [];
+    const closers: number[] = [];
+    let next = lines.length;
+    let plain = true; // no block has opened inside this one
+    for (let j = i + 1; j < lines.length; j++) {
+      const f = fences[j];
+      if (named && inner.length === 0) {
+        // At the ```name block's own level, a block of the other fence character and a <tool_response> element
+        // are skipped whole when they close.
+        if (f && f.char !== open.char) {
+          const close = unclosedOthers < MAX_RESCANS ? otherClose(j) : -1;
+          if (close > j) {
+            j = close;
+            continue;
+          }
+          if (unclosedOthers < MAX_RESCANS) unclosedOthers++;
+        } else if (!f) {
+          const close = resultClose(j, open);
+          if (close > j) {
+            j = close;
+            continue;
+          }
+        }
+      }
+      if (!f || f.char !== open.char || f.len < (inner.length ? inner[inner.length - 1] : open.len)) continue;
+      if (!f.bare) {
+        if (named && inner.length === 0 && isNamed(f.info)) {
+          next = j;
+          break;
+        }
+        inner.push(f.len);
+        plain = false;
+      } else if (inner.length) {
+        inner.pop();
+      } else {
+        closers.push(j);
+        // Another block ends at its first closer. So does a ```name block that
+        // holds no block, when a blank line follows that closer.
+        if (!named || (plain && closers.length === 1 && blankFollows(j))) break;
+      }
+    }
+    if (!named) {
+      const end = closers.length ? closers[0] : lines.length - 1;
+      copy(i, end + 1);
+      i = end + 1;
+      continue;
+    }
+    const closed = closers.length % 2 === 1;
+    const end = closed ? closers[closers.length - 1] : next;
+    // The opening line up to the name, and the words after it: the block's first line.
+    const head = fences[i] ? line.slice(0, line.indexOf(open.info, open.indent + open.len) + open.info.length) : line;
+    const first = line.slice(head.length).trim();
+    // The text that the block holds, from its lines: the words on its opening
+    // line, and the lines without the block's own indent.
+    const dent = open.indent ? new RegExp(`^[ \\t]{0,${open.indent}}`) : null;
+    const held = (body: string[]): string[] => [...(first ? [first] : []), ...(dent ? body.map((l) => l.replace(dent, "")) : body)];
+    if (!keep) {
+      // For the parser: nothing of a block that closed. A block that never
+      // closed as it was written, with its first words on a line of their own,
+      // so that its opening line reads as an opener, and without its samples:
+      // its bare fences come in pairs, and each pair holds one.
+      if (closed) {
+        if (lead) put(lead, i);
+        dropped.push({
+          line: out.length,
+          text: [opener, ...lines.slice(i + 1, end + 1)].join("\n"),
+          holds: held(lines.slice(i + 1, end)).join("\n"),
+        });
+      } else {
+        opened?.push(out.length);
+        if (first) {
+          put(head, i);
+          put(" ".repeat(open.indent) + first, i);
+        } else {
+          put(lines[i], i);
+        }
+        let from = i + 1;
+        for (let k = 0; k + 1 < closers.length; k += 2) {
+          copy(from, closers[k]);
+          from = closers[k + 1] + 1;
+        }
+        copy(from, end);
+      }
+      i = closed ? end + 1 : end;
+      continue;
+    }
+    const body = lines.slice(i + 1, end);
+    if (!closed && open.char === "`") {
+      // "…the answer.```": the closer glued to the block's last line.
+      let last = body.length - 1;
+      while (last >= 0 && body[last].trim() === "") last--;
+      const glued = last >= 0 ? FENCE_CLOSE_GLUED.exec(noCr(body[last])) : null;
+      if (glued && glued[1].length >= open.len) body[last] = noCr(body[last]).trimEnd().slice(0, -glued[1].length);
+    }
+    if (lead) put(lead, i);
+    if (first) put(first, i);
+    body.forEach((l, k) => put(dent ? l.replace(dent, "") : l, i + 1 + k));
+    i = closed ? end + 1 : end;
+  }
+  const result = out.join("\n");
+  if (lineOf) for (const from of source) lineOf.push(from);
+  if (leftOut) {
+    // Each block's line in the result as an offset: the lines before it, and a newline after each.
+    let offset = 0;
+    let k = 0;
+    for (let n = 0; n <= out.length && k < dropped.length; n++) {
+      for (; k < dropped.length && dropped[k].line === n; k++) {
+        const block: LeftOutBlock = { at: Math.min(offset, result.length), text: dropped[k].text, holds: dropped[k].holds };
+        if (n === out.length && n > 0) block.last = true;
+        leftOut.push(block);
+      }
+      if (n < out.length) offset += out[n].length + 1;
+    }
+  }
+  return result;
 }

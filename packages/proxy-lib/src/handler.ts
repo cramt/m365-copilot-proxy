@@ -37,7 +37,15 @@ import {
   type PriorityAccessExhaustion,
   formatMessages,
   effectiveToolDefinitions,
-  firstToolCallSpan,
+  isSyntheticReply,
+  replyToolAnswer,
+  readWithoutReplyTool,
+  unwrapReplyBlocks,
+  withoutReplyBlocks,
+  withReplyOpenersAlone,
+  textAheadOfFirstToolCall,
+  firstToolCallStart,
+  unreadableToolCallAt,
   attachmentUrls,
   parseToolCalls,
   looksLikeConfabulation,
@@ -65,6 +73,7 @@ import {
   type CapturedImage,
   type ParseResult,
   type ParsedToolCall,
+  type LeftOutBlock,
 } from "@m365-copilot/core";
 import { ChatCompletionRequest } from "./schemas.js";
 import { toolTurnNarration } from "./narration.js";
@@ -126,10 +135,18 @@ const MIDTASK_FORCE_PROMPT =
 // Sent (in the same conversation) when the reply tried to call a tool but the
 // call couldn't be read (unreadableToolCall): a fence never closed, an edit
 // without its markers. Passed on as prose instead, it ends the harness's turn,
-// and the model reads the silence as having no tools.
-function unreadableCallPrompt(bad: { name: string; reason: string }): string {
-  return `(Note: your last reply had a \`\`\`${bad.name} block that couldn't be read as a tool call — ${bad.reason} — so nothing ran. If you meant to run it, send it again as one block: \`\`\`${bad.name} on its own line, then its content, then \`\`\` on a line of its own. If you didn't mean to, reply without it.)`;
+// and the model reads the silence as having no tools. Sent too when a tool
+// block reads two ways beside a ```reply block of the synthetic tool, as a call
+// or as part of the block's text (parseReply): `json` is such a call in the
+// JSON form, which has no fence to name.
+function unreadableCallPrompt(bad: { name: string; reason: string; json?: boolean }): string {
+  const what = bad.json ? `a \`${bad.name}\` call written as JSON` : `a \`\`\`${bad.name} block`;
+  const send = bad.json ? "send it as one block" : "send it again as one block";
+  return `(Note: your last reply had ${what} that couldn't be read as a tool call — ${bad.reason} — so nothing ran. If you meant to run it, ${send}: \`\`\`${bad.name} on its own line, then its content, then \`\`\` on a line of its own. If you didn't mean to, reply without it.)`;
 }
+
+/** What the note says about a tool block that reads two ways (parseReply). */
+const READS_TWO_WAYS = "it could be a call, or a part of the text in your ```reply block";
 
 // Forcing follow-up when the model CLAIMS it did a file change but ran no tool.
 const HALLUCINATION_FORCE_PROMPT =
@@ -186,6 +203,17 @@ const UNSTREAMED_BUDGET_WAIT_LIMIT_MS = 2 * 60_000;
 
 type ChatBody = z.infer<typeof ChatCompletionRequest>;
 type ParsedMessage = ChatBody["messages"][number];
+
+/** A request's own tool list, and the list that its prompt shows the model: the
+ *  same tools, plus the synthetic `reply` tool when that option is on (core
+ *  effectiveToolDefinitions). The second is built once per request, for the
+ *  prompt and for reading the reply: a ```reply block is the model's text only
+ *  when the prompt showed the tool. Calls are read with the first, and so is
+ *  everything else that concerns the client's tools, the document guard too. */
+interface RequestTools {
+  own: Parameters<typeof parseToolCalls>[1];
+  shown: Parameters<typeof parseToolCalls>[1];
+}
 
 /** Adapt only existing recovery triggers, never infer a trigger from a tool name. */
 function recoveryPrompt(body: ChatBody, reason: "confab" | "remote" | "halluc", everActed: boolean): string {
@@ -264,22 +292,34 @@ function replyKey(m: ParsedMessage | undefined): string | null {
  * real result as stale: "It looks like this tool response came in out of
  * context" (Sonnet 4.6: 9 of 56 bench runs ended that way without this note,
  * 0 of 70 with it; #31).
+ *
+ * `afterQuestion` is for one more case, which only the synthetic `reply` tool
+ * has: the proxy asked about a tool block that read two ways (parseReply), the
+ * model answered without a call, and the call that the reply itself had beside
+ * that block is passed on. The question said that nothing had run, and the
+ * model's last reply is its answer, which has no call. So the note says which
+ * block was not run and that the call of the reply before the question was,
+ * also when the whole of that reply ran (hypotheses §69 F194).
  */
 const TRAILING_NOTE_CHARS = 120;
-export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number, trailingChars = 0): string | null {
+export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number, trailingChars = 0, afterQuestion = false): string | null {
+  const reply = afterQuestion ? "your reply before that note" : "your previous reply";
+  // Each note starts with "only": after a question it follows the sentence about the block that was asked about.
+  const only = (rest: string): string =>
+    afterQuestion ? `(Note: the tool block that the last note asked about was not run. Only ${rest}` : `(Note: only ${rest}`;
   if (fabricated) {
-    return "(Note: only the first tool call in your previous reply was actually run. Everything you wrote after it, including the <tool_response> you wrote yourself, did not happen. Here is the real output of that first call:)";
+    return only(`the first tool call in ${reply} was actually run. Everything you wrote after it, including the <tool_response> you wrote yourself, did not happen. Here is the real output of that first call:)`);
   }
   const speculated = trailingChars >= TRAILING_NOTE_CHARS;
   if (droppedCalls > 0) {
     const rest = droppedCalls === 1 ? "the other one was not" : `the other ${droppedCalls} were not`;
     const tail = speculated ? " Anything you wrote after it was written before its result existed." : "";
-    return `(Note: only the first of the ${droppedCalls + 1} tool calls in your previous reply was run; ${rest}.${tail} Here is the real output of the first one:)`;
+    return only(`the first of the ${droppedCalls + 1} tool calls in ${reply} was run; ${rest}.${tail} Here is the real output of the first one:)`);
   }
   if (speculated) {
-    return "(Note: only the tool call in your previous reply was acted on; anything you wrote after it was written before its result existed. Here is the real output of that call:)";
+    return only(`the tool call in ${reply} was acted on; anything you wrote after it was written before its result existed. Here is the real output of that call:)`);
   }
-  return null;
+  return afterQuestion ? `(Note: the tool block that the last note asked about was not run. The tool call in ${reply} was run. Here is the real output of that call:)` : null;
 }
 
 // --- Session pool: maps conversation fingerprint → M365 session ---
@@ -577,6 +617,80 @@ type PartsOutcome = null | "lost" | { refused: TurnStream; label: string } | { e
 /** Requests sent in parts can re-send them: the plan, then one re-send. */
 const MAX_PARTS_SENDS = 2;
 
+/** What the handler asks the model about: a tool block that couldn't be read
+ *  as a call, with the reason for the note (unreadableCallPrompt). */
+interface Asked {
+  name: string;
+  reason: string;
+  /** A call in the JSON form, which has no fence. */
+  json?: boolean;
+  /** For a tool block that reads two ways (parseReply): what the model wrote to
+   *  the user ahead of that block, which is the text beside the call when the
+   *  model sends the block again. */
+  ahead?: string | null;
+  /** For a tool block that reads two ways: the calls of the reply ahead of it,
+   *  which both readings have. With M365_ALLOW_MULTI_TOOL they are passed on
+   *  with the calls of the model's answer to the question. */
+  agreed?: ParsedToolCall[];
+  /** For a tool block that reads two ways: the block is a call of the reading
+   *  without the reply tool only when the words on a ```reply block's opening
+   *  line stand on a line of their own (readsTwoWays). */
+  alone?: boolean;
+  /** For a tool block that reads two ways: whether the call that the reply has
+   *  beside the block is passed on when the model answers without a call. It is
+   *  when the reading without the reply tool passes on a call of this reply and
+   *  has the reply's call as its first tool block, the block in question not
+   *  counted. Where that reading has another tool block ahead of it, the count
+   *  took more than the block in question into a ```reply block, and the reply
+   *  goes out as text: after an example in an answer's sample, `echo first`, a
+   *  sample of its output and `echo second`, the second command would otherwise
+   *  run without the first. Where that reading passes on no call (a document,
+   *  or a reply that it returns as text), the reply goes out as text too: a
+   *  request without the option runs nothing of it, and after "I did not mean
+   *  to run anything" a guide's last example, `rm -rf dist`, is not run. */
+  keeps?: boolean;
+}
+
+/** A reply as parseReply returns it. */
+interface ReadReply {
+  parsed: ParseResult;
+  judged: string | null;
+  text: string;
+  /** The reply as the model wrote it, which is what the output ceiling measures
+   *  (outputFinishReason): `text` is shorter than it by the fence lines of each
+   *  ```reply block. For an answer in the JSON form it is `text`. */
+  measured: string;
+  outside: string;
+  acted: string;
+  /** How `acted` came from `text`, for a reply that passes on a call (core
+   *  withoutReplyBlocks): the ```reply blocks that closed, which `acted` is
+   *  without, and for each line of `acted` the line of `text` that it is. Both
+   *  are empty when `acted` is `text`. */
+  leftOut: readonly LeftOutBlock[];
+  lineOf: readonly number[];
+  /** What the model wrote to the user ahead of the reply's first call, for a
+   *  reply that holds a ```reply block: the reply up to that call, each block in
+   *  it replaced by its text. Null for a reply without such a block, and for one
+   *  that passes on no fenced call. */
+  ahead: string | null;
+  /** The reply is an answer in the JSON form of the synthetic tool: `outside` is
+   *  then the answer's text, and the text ahead of a block of it that couldn't be
+   *  read is what the model wrote ahead of that block. */
+  jsonAnswer: boolean;
+  /** A tool block that reads two ways, to ask about. Only when the caller can ask. */
+  twoWays: Asked | null;
+  /** Set when the reply was read as without the synthetic tool, because a tool
+   *  block read two ways and couldn't be asked about: whether that reading cut
+   *  the reply at a <tool_response> that the model wrote. Null otherwise. */
+  plainCut: boolean | null;
+  /** The two readings pass on the same call first, and the one without the
+   *  synthetic tool cut the reply at a <tool_response> after it. The handler's
+   *  own reading makes no cut when that tag stands in a ```reply block after the
+   *  call, and the next request's note still says that the model wrote a result
+   *  itself, as it does without the option (executedOnlyFirstNote). */
+  tagAfterCall: boolean;
+}
+
 /** Parse a tool-mode reply, with the document guard applied.
  *
  *  The shell-routing parser turns every ```bash block into a tool call, so a
@@ -596,16 +710,387 @@ const MAX_PARTS_SENDS = 2;
  *  `judged` is the text the give-up checks read. For a document it's only the
  *  opening paragraph: a give-up announces itself there, and everything after
  *  is document content ("if you can't access the API…") that must not trip a
- *  forcing retry. */
-function parseReply(text: string, tools: Parameters<typeof parseToolCalls>[1]): { parsed: ParseResult; judged: string | null } {
-  const effectiveTools = effectiveToolDefinitions(tools);
-  const parsed = parseToolCalls(text, effectiveTools);
-  if (isProseDocument(parsed, text, effectiveTools, { longAnswers: process.env.M365_LONG_ANSWER_GUARD === "1" })) {
-    log.info(`Response is a prose document (${parsed.toolCalls.length} embedded fences), returning as text instead of executing`);
+ *  forcing retry.
+ *
+ *  `text` is the reply as the handler reads it after this call. It is the reply
+ *  itself, except where the model used the synthetic `reply` tool
+ *  (M365_INJECT_REPLY_TOOL). A ```reply block is the model's text and not a
+ *  call, so the calls are read with the request's own list, as without the
+ *  option (core replyToolAnswer says what goes wrong otherwise), and in
+ *  `acted`: the reply without its ```reply blocks that closed. A tool block
+ *  inside such a block is an example in the model's answer. Read with the
+ *  block in place, the scanner ends the block at the bare fence that opens a
+ *  sample inside it and the example in that sample is run: 9 of the live
+ *  answers to a request that says "Don't run anything" (hypotheses §69 F195).
+ *
+ *  The parser also gets the blocks that are left out of `acted` (`leftOut`),
+ *  and reads one for a single comparison: whether a call restates the call
+ *  before it. The model writes "Oops… here is the same command" to the user, so
+ *  with the option on that sentence is in a ```reply block between the two
+ *  copies. Not read, the first copy is passed on, the one that the model
+ *  called wrong, or the two copies after a long lead-in are a document for the
+ *  guard, which returns the reply as text.
+ *
+ *  A reply that then has no call is the model's answer: it comes back as that
+ *  text, each ```reply block replaced by what it holds. Every check on a reply
+ *  without a call then reads it: the re-ask for an unreadable call, #172's rule
+ *  for the answer to that re-ask, the forcing retry, the remote-artifact check,
+ *  plainFileNames. Converted after those checks, such an answer would skip all
+ *  of them (§69 F192).
+ *
+ *  `outside` is the text that one more check reads: the one that looks for a
+ *  call the model meant and the parser couldn't read (unreadableToolCall). For
+ *  an answer it is `acted` with the text of a block that never closed in place
+ *  of that block.
+ *
+ *  `ahead` is what the model wrote to the user ahead of the reply's first call:
+ *  the reply up to that call, as it was written, with each ```reply block in it
+ *  replaced by its text. The text that goes out beside the call is read from it
+ *  (toolTurnNarration), and not from the whole reply with its blocks replaced
+ *  by their text. The first tool block of that text is an example when a
+ *  ```reply block ahead of the call holds one, and the sentence between the
+ *  block and the call would be left out. In a reply read as without the reply
+ *  tool it can be a block after the call, and a <tool_response> that the model
+ *  wrote after its call would go out as the text beside it (§69 F193).
+ *
+ *  The document guard counts the calls in `acted`, with the request's own
+ *  list, and measures the reply's text with the text of each left-out block in
+ *  the block's place: what it measures for the same reply written as prose. So
+ *  a sentence in a ```reply block and then calls is an action, as the sentence
+ *  and the calls are without the option, and a heading or a long text in a
+ *  block and then two calls is a document. Measured in `acted` alone, the
+ *  first of those two calls would be passed on: for a README written in two
+ *  blocks, its `npm install` example (§69 F193). A document goes out with its
+ *  ```reply blocks replaced by their text.
+ *
+ *  A reply that holds a ```reply block is read a second way too: as without
+ *  the synthetic tool (core readWithoutReplyTool), as with the option off.
+ *  There the fence scanner alone says where a block ends. The count of the
+ *  first reading takes a tool block for part of a ```reply block in forms
+ *  where the scanner has it at the top level: a block that never closed and
+ *  then a tool block, a block, a call and a bare fence after the call, and an
+ *  answer's sample between bare fences. An example in an answer and a call
+ *  beside a block have the same fence lines in those forms, so neither reading
+ *  is right for all of them: the first returns a call as text, and the second
+ *  runs an answer's example (§69 F194). So where the two readings differ in
+ *  what the handler does next (readsTwoWays), the reply comes back as the
+ *  first reading has it, and `twoWays` names the tool block to ask the model
+ *  about, with the re-ask for a call that couldn't be read (`canAsk`). Where
+ *  the caller can't ask, because that re-ask is off or was already sent for
+ *  this request, the reply is read the second way, as it is for a request
+ *  without the option. One difference gets no question: a call that the first
+ *  reading passes on, where the second passes on none and no reading of the
+ *  fence scanner has that call as its first tool block. Only the count has
+ *  such a call, from a ```reply block that it ended at another fence than the
+ *  scanner does, and the reply is read the second way without a question
+ *  (readsTwoWays names the readings of the scanner that can have the call). A
+ *  reply is a document only when it is one in both readings, and the guard
+ *  counts the second reading's tool blocks where that reading is a document
+ *  with more of them than the count has (`counted` below). `upstream` is the
+ *  reply before the cut at a <tool_response> that the model wrote: the second
+ *  reading makes that cut for itself. */
+function parseReply(text: string, tools: RequestTools, canAsk = false, upstream = text): ReadReply {
+  const leftOut: LeftOutBlock[] = [];
+  const lineOf: number[] = [];
+  const opened: number[] = [];
+  const acted = withoutReplyBlocks(text, tools.own, tools.shown, leftOut, lineOf, opened);
+  const read = parseToolCalls(acted, tools.own, leftOut);
+  const answer = replyToolAnswer(text, read, tools.own, tools.shown);
+  const longAnswers = process.env.M365_LONG_ANSWER_GUARD === "1";
+  const whole = unwrapReplyBlocks(text, tools.own, tools.shown);
+  // The other reading, for a reply that holds a ```reply block of the synthetic tool, or
+  // that is an answer in the tool's JSON form. It has its own cut at a <tool_response>
+  // that the model wrote: without the tool, an example in a block ahead of the tag is a
+  // call, and the reply ends at the tag.
+  const twice = whole !== text || answer !== null;
+  const plainText = twice ? truncateAtFabricatedToolResponse(upstream, tools.own, tools.own) : text;
+  const plain = twice ? readWithoutReplyTool(plainText, tools.own, { longAnswers }) : null;
+  // The text ahead of a reading's first call, as the model wrote it to the user.
+  const aheadOf = (reading: string, blocks: readonly LeftOutBlock[]): string | null => {
+    const written = textAheadOfFirstToolCall(reading, tools.own, blocks);
+    return written === null ? null : unwrapReplyBlocks(written, tools.own, tools.shown);
+  };
+  // What the document guard counts. The count of a block's end takes a tool block into a block when bare fences
+  // follow it, so the handler's reading can have fewer tool blocks than the reading without the reply tool: a
+  // README in two blocks, an example after each and a sample of output at the end has one, and is an action for
+  // the guard, which never takes one call for a document. Where that reading is a document whose first tool
+  // block is the handler's first call, the guard counts that reading's tool blocks, with the text measured as
+  // for the handler's own: the same reply written as prose is a document then, and its first example is no call.
+  const firstCall = read.toolCalls.find((c) => !isSyntheticReply(c, tools.own));
+  const sameFirst = !!plain?.document && !!firstCall && plain.found.length > 0
+    && firstCall.function.name === plain.found[0].function.name && firstCall.function.arguments === plain.found[0].function.arguments;
+  const counted = sameFirst && plain!.found.length > read.toolCalls.length ? { ...read, toolCalls: plain!.found } : read;
+  let mine: Omit<ReadReply, "twoWays" | "plainCut" | "tagAfterCall">;
+  if (answer !== null) {
+    log.info("Reply tool detected, converting to text response");
+    mine = {
+      parsed: { hasToolCalls: false, toolCalls: [], textContent: answer },
+      // An answer in a ```reply block whose samples hold two or more tool blocks is a
+      // document for the reading without the reply tool: the give-up checks read its
+      // opening paragraph alone there, and the rest is document content ("if you can't
+      // access the registry, use a mirror"). Read whole, such an answer would get a
+      // forcing retry, and the client the forced call in its place (§69 F194).
+      judged: whole !== text && plain?.document ? answer.split("```")[0].trim().split(/\n\s*\n/)[0] : answer,
+      text: answer,
+      measured: whole === text ? answer : text,
+      // The JSON form has no block: the check reads the answer, as it reads any reply without a call.
+      outside: whole === text ? answer : unwrapReplyBlocks(acted, tools.own, tools.shown),
+      acted,
+      leftOut,
+      lineOf,
+      ahead: null,
+      jsonAnswer: whole === text,
+    };
+  } else if (isProseDocument(counted, acted, tools.own, { longAnswers, leftOut }) && !(plain && plain.calls.length > 0)) {
+    log.info(`Response is a prose document (${counted.toolCalls.length} embedded fences), returning as text instead of executing`);
     const opening = text.split("```")[0].trim().split(/\n\s*\n/)[0];
-    return { parsed: { hasToolCalls: false, toolCalls: [], textContent: text }, judged: opening };
+    mine = { parsed: { hasToolCalls: false, toolCalls: [], textContent: whole }, judged: opening, text: whole, measured: text, outside: acted, acted, leftOut, lineOf, ahead: null, jsonAnswer: false };
+  } else {
+    // Beside a real call, the JSON form of the synthetic call isn't a call for the client.
+    const calls = read.toolCalls.filter((c) => !isSyntheticReply(c, tools.own));
+    const parsed = calls.length === read.toolCalls.length ? read : { ...read, toolCalls: calls };
+    // Without a ```reply block the text ahead of the call is found in the reply itself (toolTurnNarration).
+    mine = { parsed, judged: read.textContent, text, measured: text, outside: text, acted, leftOut, lineOf, ahead: whole === text ? null : aheadOf(acted, leftOut), jsonAnswer: false };
   }
-  return { parsed, judged: parsed.textContent };
+  // Whether the other reading's first tool block stands ahead of the handler's first call in the reply, for a
+  // document of that reading (readsTwoWays). Only fenced calls have a place: -1 for a call in the JSON form.
+  const firstAhead = (): boolean | null => {
+    if (!plain?.document || mine.parsed.toolCalls.length === 0) return null;
+    const own = firstToolCallStart(mine.acted, tools.own, { written: mine.text, lineOf: mine.lineOf, leftOut: mine.leftOut });
+    const theirs = firstToolCallStart(plainText, tools.own);
+    return own < 0 || theirs < 0 ? null : theirs < own;
+  };
+  // Whether two readings pass on the same calls: the first one, or every one with M365_ALLOW_MULTI_TOOL.
+  const passSame = (a: ParsedToolCall[], b: ParsedToolCall[]): boolean => {
+    const same = (x: ParsedToolCall, y: ParsedToolCall): boolean => x.function.name === y.function.name && x.function.arguments === y.function.arguments;
+    if (!process.env.M365_ALLOW_MULTI_TOOL) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
+    return a.length === b.length && a.every((call, i) => same(call, b[i]));
+  };
+  // Whether the handler passes on a call from the lines of a block that never closed, or from the lines after
+  // it: one that it doesn't read in the text ahead of the first such block. That block stays in `acted` as it
+  // was written, and the scanner reads a tool block inside it as nested. It can still end the block at a place
+  // that the count did not take for the block's end: a closer glued to a line, a fence inside a <tool_response>
+  // element, or the bare fence after a longer opener that never closed. The tool block after that place is then
+  // a call of the handler's reading.
+  let after: boolean | null = null;
+  const afterOpen = (): boolean => {
+    if (after !== null) return after;
+    if (opened.length === 0 || mine.parsed.toolCalls.length === 0) return (after = false);
+    const head = acted.split("\n").slice(0, opened[0]).join("\n");
+    const ahead = parseToolCalls(head, tools.own, leftOut.filter((block) => block.at <= head.length));
+    return (after = !passSame(mine.parsed.toolCalls, ahead.toolCalls.filter((c) => !isSyntheticReply(c, tools.own))));
+  };
+  // The reading without the reply tool once more, for a reply in which a ```reply opening line holds words: with
+  // those words on a line of their own, so that the scanner reads the line as an opener (core
+  // withReplyOpenersAlone). Null when no opening line holds words: that reading is then `plain` itself. Null too
+  // for a call from a block that never closed (`afterOpen`): this reading has the same lines for that block as
+  // the handler's own, so it is no second reading for such a call.
+  const split: { text: string | null } = { text: null };
+  const alone = (): ReturnType<typeof readWithoutReplyTool> | null => {
+    if (afterOpen()) return null;
+    const moved = withReplyOpenersAlone(upstream, tools.own, tools.shown);
+    if (moved === upstream) return null;
+    split.text = truncateAtFabricatedToolResponse(moved, tools.own, tools.own);
+    return readWithoutReplyTool(split.text, tools.own, { longAnswers });
+  };
+  // Such a call goes out unasked only where the reading without the reply tool passes on the same calls, as it
+  // does for a closer glued to a line. Otherwise the reply is read that way, as it is for a request without the
+  // option: a tool block that follows "Don't run it yet" in a block that never closed is not run (§69 F194).
+  const differ = plain ? readsTwoWays(mine.parsed.toolCalls, plain, firstAhead(), alone) : null;
+  const twoWays = plain && differ === null && afterOpen() && !passSame(mine.parsed.toolCalls, plain.calls) ? "plain" : differ;
+  if (!plain || twoWays === null) {
+    const tagAfterCall = !!plain && plain.calls.length > 0 && mine.parsed.toolCalls.length > 0 && plainText !== upstream;
+    // What the model wrote after its own result is not passed on, as without the option:
+    // with M365_ALLOW_MULTI_TOOL that leaves out the calls after a tag in a ```reply block.
+    const parsed = tagAfterCall && mine.parsed.toolCalls.length > plain.calls.length
+      ? { ...mine.parsed, toolCalls: mine.parsed.toolCalls.slice(0, plain.calls.length) }
+      : mine.parsed;
+    return { ...mine, parsed, twoWays: null, plainCut: null, tagAfterCall };
+  }
+  // The reply as the reading without the reply tool has it, which is how a request without the option reads it.
+  const asPlain = (): ReadReply => {
+    if (plain.calls.length === 0) {
+      // That reading passes on no call, and the reply goes out as it was written. For a document the give-up
+      // checks read its opening paragraph alone, and for any other reply all of its text.
+      const document = plain.document || plain.parsed.hasToolCalls;
+      return {
+        parsed: document ? { hasToolCalls: false, toolCalls: [], textContent: plainText } : plain.parsed,
+        judged: plain.document ? plainText.split("```")[0].trim().split(/\n\s*\n/)[0] : document ? plainText : plain.parsed.textContent,
+        text: plainText,
+        measured: plainText,
+        outside: plainText,
+        acted: plainText,
+        leftOut: [],
+        lineOf: [],
+        ahead: null,
+        jsonAnswer: false,
+        twoWays: null,
+        plainCut: plainText !== upstream,
+        tagAfterCall: false,
+      };
+    }
+    return {
+      parsed: { ...plain.parsed, toolCalls: plain.calls },
+      judged: plain.parsed.textContent,
+      text: plainText,
+      measured: plainText,
+      outside: plainText,
+      acted: plainText,
+      leftOut: [],
+      lineOf: [],
+      ahead: aheadOf(plainText, []),
+      jsonAnswer: false,
+      twoWays: null,
+      plainCut: plainText !== upstream,
+      tagAfterCall: false,
+    };
+  };
+  if (twoWays === "plain") {
+    log.info("The call beside a ```reply block is no tool block of the fence scanner's reading: reading the reply as without the reply tool");
+    return asPlain();
+  }
+  // The question is about a tool block that the other reading has, as a call or in a document (readsTwoWays): the
+  // text ahead of it is that reading's. Any other question is that reading's own, about a block that it can't
+  // read: the text ahead of that block is the reply's up to it, each ```reply block in it replaced by its text.
+  // Looked for in the whole reply read that way, the first tool block can be an example in a later ```reply
+  // block, and the text beside the call that the model then sends would be text that follows the block in
+  // question (§69 F193).
+  const theirs = twoWays.reason === READS_TWO_WAYS;
+  if (canAsk) {
+    const ahead = theirs
+      ? aheadOf(twoWays.alone && split.text !== null ? split.text : plainText, [])
+      : whole !== text && plain.asksAt >= 0
+        ? unwrapReplyBlocks(plainText.slice(0, plain.asksAt), tools.own, tools.shown)
+        : undefined;
+    return { ...mine, twoWays: ahead === undefined ? twoWays : { ...twoWays, ahead }, plainCut: null, tagAfterCall: false };
+  }
+  if (!theirs) return { ...mine, twoWays: null, plainCut: null, tagAfterCall: false };
+  log.info("A tool block reads two ways beside a ```reply block, and it can't be asked about: reading the reply as without the reply tool");
+  return asPlain();
+}
+
+/** Whether the two readings of a reply differ in what the handler does next
+ *  (parseReply): `mine` are the calls that the handler's reading passes on,
+ *  `plain` is the reading without the synthetic tool. They differ when that
+ *  reading passes on a call that the handler's doesn't pass on in its place
+ *  (the first call; every call with M365_ALLOW_MULTI_TOOL), or when it asks
+ *  about a tool block and the handler's has no call. The result is then what
+ *  to ask the model about.
+ *
+ *  They differ in one more case, where the handler's reading passes on a call
+ *  and that reading passes on none. The call goes out unasked, with a null
+ *  result, only when a reading of the fence scanner has it as its first tool
+ *  block. A call that only the count of a ```reply block's end has is not
+ *  passed on: the count ends a block at another fence than the model meant in
+ *  forms that have the fence lines of an answer with samples. Two readings of
+ *  the scanner can have the call.
+ *
+ *  That reading can have it as the first tool block of a document: the guard
+ *  counts the fence lines of a ```reply block as code there, and the same
+ *  reply written as prose is an action without the option too. Where its
+ *  document has another tool block ahead of the handler's call, the count has
+ *  taken the reply's first tool block for a part of the block's text, when a
+ *  bare fence follows it (a sample, or a fenced block in the body of the
+ *  call), and has left a later tool block as the reply's call. Passed on
+ *  unasked, the later call would run and the one that the model wrote ahead of
+ *  it would not. An answer whose sample holds an example ahead of the reply's
+ *  call has the same fence lines, so the model is asked about that tool block.
+ *  `firstAhead` says whether that reading's first tool block starts ahead of
+ *  the handler's first call in the reply, or is null when one of the two is a
+ *  call in the JSON form.
+ *
+ *  Or that reading has the call once the words on a ```reply block's opening
+ *  line stand on a line of their own (`alone`, core withReplyOpenersAlone).
+ *  As written, the scanner reads such an opening line as prose and the block's
+ *  closing fence as the opening of a block that holds the call. Where the
+ *  reading from that text has another call first, the count has left out a
+ *  tool block ahead of the handler's call here too, and the model is asked
+ *  about it: after a sentence, `cat > app.conf <<'EOF' …` on the line after
+ *  the block, a sample and `cat app.conf`, the second command would otherwise
+ *  run without the first.
+ *
+ *  Where no reading of the scanner has the call, the result is "plain": the
+ *  reply is read as without the reply tool, which returns it as text or asks
+ *  about a tool block that it can't read (hypotheses §69 F194).
+ *
+ *  With M365_ALLOW_MULTI_TOOL every call of the handler's reading goes out, so
+ *  a reading of the scanner has to pass on each of them. Where the handler has
+ *  calls after those that the reading without the reply tool passes on, they go
+ *  out when the reading with the words of an opening line on their own line
+ *  passes on the same calls. Otherwise the result is "plain" here too, and the
+ *  calls that both readings have go out: a tool block after an example whose
+ *  opener follows prose on its line ("Line 1:  ```bash") stands after the
+ *  counted end of the block, and for the scanner inside a block that the
+ *  example's closing fence opened. */
+function readsTwoWays(
+  mine: ParsedToolCall[],
+  plain: ReturnType<typeof readWithoutReplyTool>,
+  firstAhead: boolean | null = null,
+  alone: () => ReturnType<typeof readWithoutReplyTool> | null = () => null,
+): Asked | "plain" | null {
+  const multi = !!process.env.M365_ALLOW_MULTI_TOOL;
+  const same = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
+  // Whether the handler's first call is the first of a reading's tool blocks, the block `asked` not counted.
+  const firstWithout = (blocks: ParsedToolCall[], asked: ParsedToolCall): boolean => {
+    const next = blocks.find((call) => call !== asked && !same(call, asked));
+    return mine.length > 0 && next !== undefined && same(next, mine[0]);
+  };
+  // The tool block `theirs[i]`, to ask about: it has the fence word `written[i]`, or none in the JSON form.
+  const about = (theirs: ParsedToolCall[], written: Array<string | null>, i: number): Asked => {
+    const agreed = mine.slice(0, i);
+    const word = written[i];
+    // The handler's first call is kept when a reading of the scanner has it first, this block not counted:
+    // the reading that has the block, or the one with the words of an opening line on their own line. Otherwise
+    // the count took another tool block into a ```reply block too. It is kept only where the reading without
+    // the reply tool passes on a call itself. Where that reading has none (a document, or a reply that it
+    // returns as text), a request without the option runs nothing: after an answer that declines the block in
+    // question, the reply goes out as text, and no other tool block of it is run.
+    let keeps = plain.calls.length > 0 && firstWithout(theirs, theirs[i]);
+    if (!keeps && plain.calls.length > 0 && mine.length > 0) {
+      const moved = alone();
+      if (moved) keeps = firstWithout(moved.calls.length > 0 ? moved.calls : moved.found, theirs[i]);
+    }
+    return word === null ? { name: theirs[i].function.name, reason: READS_TWO_WAYS, json: true, agreed, keeps } : { name: word, reason: READS_TWO_WAYS, agreed, keeps };
+  };
+  // Whether a reading passes on each call of the handler's, in the handler's order, and no other.
+  const sameList = (calls: ParsedToolCall[]): boolean => calls.length === mine.length && mine.every((call, i) => same(call, calls[i]));
+  if (plain.calls.length > 0) {
+    const passed = multi ? plain.calls.length : 1;
+    for (let i = 0; i < passed; i++) {
+      if (!(i < mine.length && same(mine[i], plain.calls[i]))) return about(plain.calls, plain.written, i);
+    }
+    // With M365_ALLOW_MULTI_TOOL the handler's reading can have calls after those. They go out when the reading
+    // with the words of an opening line on their own line passes on the same calls, and otherwise the reply is
+    // read as without the reply tool, which passes on the calls that both readings have.
+    if (multi && mine.length > plain.calls.length && !sameList(alone()?.calls ?? [])) return "plain";
+    return null;
+  }
+  if (mine.length === 0) return plain.asks;
+  if (plain.document && plain.found.length > 0) {
+    if (same(mine[0], plain.found[0])) {
+      // The later calls, which go out with M365_ALLOW_MULTI_TOOL. That reading has another tool block ahead of
+      // one of them when its own order has the handler's call after the block.
+      const passed = Math.min(multi ? mine.length : 1, plain.found.length);
+      for (let i = 1; i < passed; i++) {
+        if (same(mine[i], plain.found[i])) continue;
+        return plain.found.some((call, k) => k > i && same(call, mine[i])) ? about(plain.found, plain.foundWritten, i) : null;
+      }
+      return null;
+    }
+    // That reading has another tool block ahead of the handler's first call: the one that the count left out.
+    // The two places in the reply say so (`firstAhead`), or for a call in the JSON form that reading's own order.
+    if (firstAhead !== null ? firstAhead : plain.found.some((call, k) => k > 0 && same(call, mine[0]))) return about(plain.found, plain.foundWritten, 0);
+  }
+  const moved = alone();
+  if (moved && moved.calls.length > 0) {
+    if (!same(mine[0], moved.calls[0])) return { ...about(moved.calls, moved.written, 0), alone: true };
+    // With M365_ALLOW_MULTI_TOOL every call of the handler's goes out, so that reading has to pass on each.
+    return !multi || sameList(moved.calls) ? null : "plain";
+  }
+  if (moved && moved.found.length > 0 && same(mine[0], moved.found[0])) {
+    return !multi || (mine.length <= moved.found.length && mine.every((call, i) => same(call, moved.found[i]))) ? null : "plain";
+  }
+  return "plain";
 }
 
 /** M365's web client renders `<File>notlar.docx</File>` as a file chip, and its
@@ -686,6 +1171,7 @@ export async function handleChatCompletion(
     tools: promptMode === "lean" ? leanHarnessTools(request.tools) : request.tools,
   };
   if (promptMode !== "off") log.debug(`Harness prompt: ${promptMode}`);
+  const tools: RequestTools = { own: body.tools, shown: effectiveToolDefinitions(body.tools) };
   // The model ID names a backend: Chat, or the agent runtime's Cowork / Code (core backends.ts).
   const route = resolveModelRoute(request.model);
   if (route.error) {
@@ -800,7 +1286,7 @@ export async function handleChatCompletion(
   // long for one turn (cut shorter once M365 has failed to keep a long opening
   // of this model's), with `then` after it.
   const formatWhole = (variant = framingVariant, then?: string | null): string => {
-    const plan = planFullPrompt(body.messages, body.tools, body.tool_choice, session.conversationId, variant, turnLimit(pool, model, chat));
+    const plan = planFullPrompt(body.messages, tools.shown, body.tool_choice, session.conversationId, variant, turnLimit(pool, model, chat));
     pendingParts = plan.parts;
     partsCarryHistory = plan.parts.length > 0;
     const prompt = then ? `${plan.final}\n\n${then}` : plan.final;
@@ -1103,6 +1589,27 @@ export async function handleChatCompletion(
 
       let fullText = "";
       let tagAt = -1; // where the invented <tool_response> starts, once seen
+      // Whether the prompt showed the synthetic `reply` tool: only then can a reply hold a tool block that
+      // reads two ways (parseReply).
+      const showsReplyTool = tools.shown !== tools.own;
+      // Where the stop sequence starts in the reply so far, or -1.
+      // A tool block that the count takes for a ```reply block's text is a call in
+      // the reading without the reply tool (parseReply), and the tag after that call
+      // is a stop sequence there. So the stop reads the reply that way too, and takes
+      // the earlier of the two places. Read with the count alone, such a turn would
+      // run to its end, where a request without the option is stopped at the tag: an
+      // invented session of minutes, longer than a client's timeout (#65). The later
+      // place can be the tag of a ```reply block that is still open. Once that block
+      // closes, the place is the tag of the next one, so a session whose invented
+      // results stand in such blocks would never be 2,000 characters past it. The
+      // stopped reply is still read both ways: asked about where the handler can
+      // ask, and read as without the tool elsewhere (hypotheses §69 F194).
+      const stopSequenceAt = (sofar: string): number => {
+        const at = fabricatedToolResponseAt(sofar, tools.own, tools.shown);
+        if (!showsReplyTool) return at;
+        const plain = fabricatedToolResponseAt(sofar, tools.own, tools.own);
+        return at < 0 ? plain : plain < 0 ? at : Math.min(at, plain);
+      };
       let forwarded = false; // some of this attempt's text has reached the client
       if (!refused) try {
         for await (const delta of copilotStream) {
@@ -1125,8 +1632,17 @@ export async function handleChatCompletion(
           const sofar = (copilotStream.fullText?.length ?? 0) > fullText.length ? copilotStream.fullText! : fullText;
           // Look for the tag only when this delta (or its seam with the last one) can hold it.
           if (tagAt < 0 && /<tool_/i.test(fullText.slice(Math.max(0, fullText.length - delta.length - 16)))) {
-            tagAt = fabricatedToolResponseAt(sofar, body.tools);
+            tagAt = stopSequenceAt(sofar);
           }
+          // With the reply tool, the tag is looked for once more in what has arrived
+          // since. Where a ```reply block ends is counted over its bare fences, and
+          // at the tag an answer that quotes a call and its result in a sample has
+          // one of them: read then, the block has ended and the example is a call
+          // ahead of the tag. Once the sample's closing fence is there, the tag is
+          // inside the block for the handler's reading, and the turn continues when
+          // the reading without the reply tool has no call ahead of the tag either
+          // (hypotheses §69 F194).
+          if (tagAt >= 0 && sofar.length - tagAt >= stopAfter && showsReplyTool) tagAt = stopSequenceAt(sofar);
           if (tagAt >= 0 && sofar.length - tagAt >= stopAfter) {
             log.info(`Model is writing its own <tool_response> after its call — stopping the turn ${sofar.length} chars in (tag at ${tagAt})`);
             earlyStop.abort();
@@ -1537,14 +2053,13 @@ export async function handleChatCompletion(
   // out the whole (up to ~160s) M365 turn and risking a read-timeout.
   type Produced =
     | { kind: "error"; resp: Response }
-    | { kind: "text"; text: string }
+    | { kind: "text"; text: string; measured?: string }
     | { kind: "tools"; toolCalls: ReturnType<typeof parseToolCalls>["toolCalls"]; narration?: string | null };
 
   // `onDelta` streams text to the client live (non-tool path only — see produce's
   // caller). Tool mode ignores it: the raw text is parsed for tool-call fences and
   // can't be shown verbatim, so it stays fully buffered.
   async function produce(onDelta?: (delta: string) => void): Promise<Produced> {
-  const effectiveTools = effectiveToolDefinitions(body.tools);
   if (run) {
     // M365 never saw the write; the next delta starts at the run's result.
     conv.sentMessageCount = body.messages.length;
@@ -1569,7 +2084,7 @@ export async function handleChatCompletion(
     let cutFabricated = false;
     let droppedCalls = 0;
     const stopAtFabricatedResult = (raw: string): string => {
-      const cut = truncateAtFabricatedToolResponse(raw, body.tools);
+      const cut = truncateAtFabricatedToolResponse(raw, tools.own, tools.shown);
       cutFabricated = cut !== raw;
       if (cutFabricated) log.info(`Model wrote its own <tool_response> — cut ${raw.length - cut.length} fabricated chars (stop sequence)`);
       return cut;
@@ -1577,13 +2092,28 @@ export async function handleChatCompletion(
     const result = await runBuffered();
     if ("error" in result) return failedRequest(result.error);
     conv.sentMessageCount = body.messages.length;
-    let fullText = stopAtFabricatedResult(result.fullText);
-    // The reply that answered the client, for what the model says beside its call
-    // (toolTurnNarration): a re-ask's answer talks to the proxy, not the user.
-    let saidIn = fullText;
-
-    log.debug("Raw response (tool mode):", trunc(fullText, 1000));
-    let { parsed, judged } = parseReply(fullText, body.tools);
+    // An upstream reply after the cut, as parseReply reads it. When parseReply read it as
+    // without the synthetic tool, the cut is that reading's.
+    const readReply = (upstream: string, canAsk = false): ReadReply & { raw: string } => {
+      const raw = stopAtFabricatedResult(upstream);
+      const reply = parseReply(raw, tools, canAsk, upstream);
+      if (reply.plainCut !== null) cutFabricated = reply.plainCut;
+      else if (reply.tagAfterCall) cutFabricated = true;
+      return { ...reply, raw };
+    };
+    const first = readReply(result.fullText, !process.env.M365_NO_FENCE_RETRY);
+    const raw = first.raw;
+    log.debug("Raw response (tool mode):", trunc(raw, 1000));
+    let { parsed, judged, text: fullText, measured, outside, acted, leftOut, lineOf, twoWays } = first;
+    // The reply that answered the client, as the model wrote it, for what the
+    // model says beside its call (toolTurnNarration): a re-ask's answer talks to
+    // the proxy, not the user. `saidAhead` is that reply's text ahead of its own
+    // first call, when it holds a ```reply block and a call that was read (parseReply).
+    let saidIn = raw;
+    let saidAhead = first.ahead;
+    // Set when a call of the first reply is passed on after the model answered the
+    // proxy's question about another tool block without a call (executedOnlyFirstNote).
+    let afterQuestion = false;
     log.info(`Parse result: hasToolCalls=${parsed.hasToolCalls}, count=${parsed.toolCalls.length}`);
 
     // The reply tried to call a tool, but the call couldn't be read: ask for it
@@ -1591,13 +2121,21 @@ export async function handleChatCompletion(
     // Transport/filter retries (Bing overflow, Apology, Disengaged) already ran
     // inside runBuffered above; the forcing retry below is skipped after this
     // re-ask, while strippedTypeMember still guards any PowerShell call it
-    // returns. Off with M365_NO_FENCE_RETRY=1.
-    const unreadable = parsed.hasToolCalls || process.env.M365_NO_FENCE_RETRY ? null : unreadableToolCall(fullText, body.tools);
+    // returns. Off with M365_NO_FENCE_RETRY=1. The check reads the reply without
+    // its ```reply blocks that closed (`outside`), and gets the reply as written
+    // too: a one-line fence is asked about only when the reply holds nothing
+    // else, and beside a block it is inline code, as beside prose (§69 F194).
+    // For an answer in the JSON form of the synthetic tool the check reads the answer's text, and
+    // the text ahead of the block that it names is what the model wrote ahead of that block. The
+    // reply as written is one JSON object, which would go out whole as the text beside the call.
+    const unread = twoWays || parsed.hasToolCalls || process.env.M365_NO_FENCE_RETRY ? null : unreadableToolCall(outside, body.tools, raw);
+    const unreadable: Asked | null = twoWays ?? (unread && first.jsonAnswer ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) } : unread);
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
       text = unreadableCallPrompt(unreadable);
       // The answer's chain of thought is held until the answer has been read (below).
       heldReasoning = [];
+      const askedIn = session.conversationId;
       const retry = await runBuffered(undefined, { forcing: true });
       if ("error" in retry) {
         releaseReasoning(false);
@@ -1605,14 +2143,43 @@ export async function handleChatCompletion(
       }
       conv.sentMessageCount = body.messages.length;
       const firstCut = cutFabricated;
-      const answer = stopAtFabricatedResult(retry.fullText);
-      const reread = parseReply(answer, body.tools);
+      const reread = readReply(retry.fullText);
+      const answer = reread.raw;
       log.info(`After asking again: hasToolCalls=${reread.parsed.hasToolCalls}, count=${reread.parsed.toolCalls.length}`);
       log.debug("Answer to the re-ask:", trunc(answer, 1000));
-      releaseReasoning(reread.parsed.hasToolCalls);
-      if (reread.parsed.hasToolCalls) {
-        fullText = answer;
-        ({ parsed, judged } = reread);
+      // The question's turn can end in another conversation than the one that holds
+      // the first reply: runBuffered re-sends the whole request in a fresh one after
+      // a Disengaged turn, an apology, a failed turn or a lost history. A call that
+      // the first reply had beside the block in question is then not passed on: its
+      // result would go to a conversation that never made that call. The fresh
+      // conversation's reply is the model's reply to the request (§69 F194).
+      const moved = parsed.hasToolCalls && session.conversationId !== askedIn;
+      releaseReasoning(reread.parsed.hasToolCalls || moved);
+      if (reread.parsed.hasToolCalls && !moved) {
+        // The call is the answer's. For a block that read two ways, the text
+        // ahead of that block in the first reply is known (parseReply). For a
+        // block that couldn't be read it is looked for there (toolTurnNarration).
+        // When the answer sends the call that the first reply itself had beside
+        // the block in question, the text ahead of that call stays.
+        const sameCall = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
+        // With M365_ALLOW_MULTI_TOOL the question can be about a later call of the
+        // reply. The calls ahead of it read one way, and they go out ahead of the
+        // answer's calls, in the first reply's order and each once: the question
+        // said that nothing had run, so the model may send them again, some of them,
+        // or the block in question alone. With the answer's calls alone, a call that
+        // both readings pass on would be left out, and with the answer's copy of an
+        // earlier call after a later one, `cp a.txt build/` would run ahead of
+        // `mkdir -p build`.
+        const agreed = unreadable.agreed ?? [];
+        const own = parsed.toolCalls[0];
+        if (agreed.length === 0 && !(own && sameCall(own, reread.parsed.toolCalls[0]))) saidAhead = unreadable.ahead ?? null;
+        ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = reread);
+        if (agreed.length > 0) parsed = { ...parsed, toolCalls: [...agreed, ...parsed.toolCalls.filter((again) => !agreed.some((call) => sameCall(call, again)))] };
+      } else if (moved) {
+        log.info("The question's turn was re-sent in a fresh conversation — passing on that conversation's reply, and not the first reply's call");
+        saidIn = reread.raw;
+        saidAhead = reread.ahead;
+        ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = reread);
       } else {
         // An answer without a call replies to the note ("That `bash` block was part
         // of the README text…"), which the client never saw, and its chain of
@@ -1620,7 +2187,22 @@ export async function handleChatCompletion(
         // the client gets the first reply and neither of them, as it would have
         // without the re-ask (§68 F190).
         cutFabricated = firstCut;
-        log.info("The answer to the re-ask has no call — passing on the first reply");
+        if (parsed.hasToolCalls && unreadable.keeps === false) {
+          // The reading without the reply tool has another tool block ahead of the first
+          // reply's call, beside the one that the model has now declined. The count took
+          // that one into a ```reply block too, and the question was about one block: the
+          // call is not passed on, and the reply goes out as text (§69 F194).
+          log.info("The answer to the re-ask has no call, and the first reply's call follows another tool block that reads two ways — passing on the first reply as text");
+          // The reply has calls, so the check for a remote artifact in place of a call is not for it.
+          const said = unwrapReplyBlocks(raw, tools.own, tools.shown);
+          parsed = { hasToolCalls: false, toolCalls: [], textContent: null };
+          judged = said;
+          fullText = said;
+          measured = raw;
+        } else {
+          afterQuestion = parsed.hasToolCalls;
+          log.info(`The answer to the re-ask has no call — passing on the first reply${afterQuestion ? ", with the call that it had beside the block in question" : ""}`);
+        }
       }
     }
 
@@ -1651,10 +2233,11 @@ export async function handleChatCompletion(
       const retry = await runBuffered(undefined, { forcing: true });
       if ("error" in retry) return { kind: "error", resp: retry.error };
       conv.sentMessageCount = body.messages.length;
-      fullText = stopAtFabricatedResult(retry.fullText);
       // The first reply gave up, so what this one says is the model's to the user.
-      saidIn = fullText;
-      ({ parsed, judged } = parseReply(fullText, body.tools));
+      const forced = readReply(retry.fullText);
+      saidIn = forced.raw;
+      saidAhead = forced.ahead;
+      ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = forced);
       log.info(`After forcing retry: hasToolCalls=${parsed.hasToolCalls}, count=${parsed.toolCalls.length}`);
     }
 
@@ -1686,18 +2269,16 @@ export async function handleChatCompletion(
     // file 4 times in 4 that way (§40 F111). Don't run such a command: ask once,
     // in the same conversation, for it with full type names. If it comes back
     // damaged again, fail closed.
-    const firstRealCall = parsed.toolCalls.find(tc => tc.function.name !== "reply");
-    const damaged = firstRealCall ? strippedTypeMember(firstRealCall, body.tools) : null;
+    const damaged = parsed.hasToolCalls ? strippedTypeMember(parsed.toolCalls[0], body.tools) : null;
     if (damaged) {
       log.info(`PowerShell command lost a [Type]: before ${damaged} to M365's post-processing — not running it, asking for it again`);
       text = strippedTypeMemberPrompt(damaged);
       const retry = await runBuffered(undefined, { forcing: true });
       if ("error" in retry) return { kind: "error", resp: retry.error };
       conv.sentMessageCount = body.messages.length;
-      fullText = stopAtFabricatedResult(retry.fullText);
-      ({ parsed, judged } = parseReply(fullText, body.tools));
-      const retriedCall = parsed.toolCalls.find(tc => tc.function.name !== "reply");
-      const still = retriedCall ? strippedTypeMember(retriedCall, body.tools) : null;
+      ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = readReply(retry.fullText));
+      afterQuestion = false; // the call is now the one of the model's last reply
+      const still = parsed.hasToolCalls ? strippedTypeMember(parsed.toolCalls[0], body.tools) : null;
       log.info(`After the damaged-command retry: hasToolCalls=${parsed.hasToolCalls}, damaged=${still ?? "no"}`);
       if (still) {
         return {
@@ -1725,37 +2306,10 @@ export async function handleChatCompletion(
       }
     }
 
-    // Handle "reply" tool calls — convert to plain text
-    const replyCall = parsed.toolCalls.find(tc => tc.function.name === "reply");
-    const replyText = (call: typeof replyCall): string | null => {
-      if (!call) return null;
-      try {
-        const args = JSON.parse(call.function.arguments);
-        const value = args.text || args.message || args.content;
-        return typeof value === "string" ? value : null;
-      } catch {
-        return null;
-      }
-    };
+    // The calls here are the client's own: a ```reply block of the synthetic
+    // tool is text (parseReply), and the text of one ahead of the call is sent
+    // with it (below).
     if (parsed.hasToolCalls) {
-      const realToolCalls = parsed.toolCalls.filter(tc => tc.function.name !== "reply");
-
-      if (replyCall && realToolCalls.length === 0) {
-        let replyText: string;
-        try {
-          const args = JSON.parse(replyCall.function.arguments);
-          replyText = args.text || args.message || args.content || fullText;
-        } catch {
-          replyText = fullText;
-        }
-        log.info("Reply tool detected, converting to text response");
-        return { kind: "text", text: replyText };
-      }
-
-      if (realToolCalls.length > 0) {
-        parsed.toolCalls = realToolCalls;
-      }
-
       // Enforce one tool call per turn unless explicitly opted out. M365 — the
       // reasoning tones especially — batches its whole plan into a single
       // response. Executing a batch runs later steps on guessed state and lets a
@@ -1790,27 +2344,41 @@ export async function handleChatCompletion(
         rewriteNote = `(Note: your command was ${asScript.length.toLocaleString("en-US")} characters, longer than the ~8,000 the Windows command line carries, so it would have been cut off. It was saved unchanged to \`${asScript.path}\` and run from there; this is its output:)`;
       }
       // The model's server-side history holds more than what runs; say so on
-      // the turn that carries the real result (executedOnlyFirstNote).
-      const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, textAfterFirstToolCall(fullText, body.tools).length)].filter(Boolean);
+      // the turn that carries the real result (executedOnlyFirstNote). The text
+      // after the call is what follows, in the reply as the model wrote it, the
+      // call that was read: the first one of `acted`. Looked for in the reply as
+      // written, the first tool block is the fence scanner's: an example in a
+      // ```reply block's sample, after which the note would say that text followed
+      // a call that had none, or no block at all when words follow `reply` on a
+      // block's opening line, and the note would be left out (hypotheses §69 F193).
+      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut });
+      const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, after.length, afterQuestion)].filter(Boolean);
       conv.pendingNote = notes.length ? notes.join("\n") : null;
       const fixed = parsed.toolCalls.map((c) => millisecondArgsFixed(c, body.tools));
       if (fixed.some((c, i) => c !== parsed.toolCalls[i])) log.info("A millisecond argument under 1000 read as seconds (e.g. Bash timeout: 30)");
       // What the model said it's doing goes beside the call, as Codex shows its own
       // models' commentary; the text after the call stays stripped (above).
-      // Unwrap only a leading reply fence in the original answer. The usual
-      // narration rules still discard post-call claims and re-ask commentary.
-      const saidCall = parseReply(saidIn, body.tools).parsed.toolCalls[0];
-      const saidReply = saidCall?.function.name === "reply" ? replyText(saidCall) : null;
-      const span = saidReply !== null ? firstToolCallSpan(saidIn, effectiveTools) : null;
-      const narrationSource = span
-        ? saidIn.slice(0, span.start) + saidReply + saidIn.slice(span.end)
-        : saidIn;
+      // With the synthetic `reply` tool the model writes that text in a ```reply
+      // block before the call, so the reply is read with those blocks replaced
+      // by their text, once: `saidIn` is the reply as the model wrote it. The
+      // call is found in the text it was read from, and the text ahead of it is
+      // `saidAhead` when that reply's own call was read: the first tool block of
+      // the reply with its blocks replaced can be an example from a block, or a
+      // block after the call (parseReply). The usual rules still leave out what
+      // follows the call, the answer to a re-ask, and text that tells the user
+      // to run the block.
       const narration = process.env.M365_NO_NARRATION
         ? null
-        : toolTurnNarration(fullText, body.tools, narrationSource);
+        : toolTurnNarration(acted, body.tools, unwrapReplyBlocks(saidIn, tools.own, tools.shown), saidAhead);
       return { kind: "tools", toolCalls: fixed, narration };
     }
-    return { kind: "text", text: plainFileNames(fullText) };
+    // The output ceiling measures the reply as the model wrote it: the text of an
+    // answer in a ```reply block is shorter by the block's two fence lines, and
+    // measured on that text, an answer that reached the ceiling with them would end
+    // as "stop", where the same reply to a request without the option, which goes
+    // out with the fence lines, ends as "length" (hypotheses §69 F192).
+    const passedOn = plainFileNames(fullText);
+    return measured === fullText ? { kind: "text", text: passedOn } : { kind: "text", text: passedOn, measured: plainFileNames(measured) };
   } else {
     // No tools — stream deltas live (onDelta) while buffering for the retry logic.
     const result = await runBuffered(onDelta);
@@ -1860,7 +2428,7 @@ export async function handleChatCompletion(
   const usage = (reply: string) => {
     const tokens = reportsUsage()
       ? {
-        prompt: (promptTokens ??= estimateTokens(formatMessages(body.messages, body.tools, body.tool_choice, undefined, framingVariant))),
+        prompt: (promptTokens ??= estimateTokens(formatMessages(body.messages, tools.shown, body.tool_choice, undefined, framingVariant))),
         completion: estimateTokens(reply),
       }
       : undefined;
@@ -1884,7 +2452,7 @@ export async function handleChatCompletion(
     }
     return jsonResponse(200, {
       id: completionId, object: "chat.completion", created, model: responseModel(),
-      choices: [{ index: 0, message: { role: "assistant", content: p.text, ...thought }, finish_reason: outputFinishReason(p.text, chat) }],
+      choices: [{ index: 0, message: { role: "assistant", content: p.text, ...thought }, finish_reason: outputFinishReason(p.measured ?? p.text, chat) }],
       usage: usage(p.text),
     });
   }
@@ -1990,7 +2558,7 @@ export async function handleChatCompletion(
           const remainder = p.text.startsWith(sent) ? p.text.slice(sent.length) : "";
           if (!p.text.startsWith(sent)) log.info(`Streamed prefix diverged from final text (sent ${sent.length}, final ${p.text.length} chars) — not re-sending to avoid duplication`);
           if (remainder) send({ ...base, choices: [{ index: 0, delta: { content: remainder }, finish_reason: null }] });
-          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: outputFinishReason(p.text, chat) }], ...(includeUsage ? { usage: usage(p.text) } : {}) });
+          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: outputFinishReason(p.measured ?? p.text, chat) }], ...(includeUsage ? { usage: usage(p.text) } : {}) });
         }
       } catch {
         // client likely disconnected mid-emit — nothing more to do

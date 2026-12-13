@@ -43,6 +43,19 @@ describe("toolTurnNarration", () => {
     expect(toolTurnNarration(again, tools, "```bash\nls -la\n```")).toBe("List everything");
   });
 
+  it("reads the prose from the text ahead of the call when the caller has it, and looks for no call in the reply (§69 F193)", () => {
+    const call = "```bash\n# List the files\nls\n```";
+    // The reply with its ```reply blocks replaced by their text: its first tool block is an example from a block.
+    const said = "An example:\n```bash\nnpm test\n```\n\nNow the listing.\n" + call;
+    expect(toolTurnNarration(call, tools, said)).toBe("An example:");
+    expect(toolTurnNarration(call, tools, said, "An example:\n```bash\nnpm test\n```\n\nNow the listing.\n")).toBe("Now the listing.");
+    // The usual rules read that text: a citation is dropped, and text that tells the user to run the block.
+    expect(toolTurnNarration(call, tools, said, "Checking the folder. [1](https://contoso-my.sharepoint.com/a.pdf)\n")).toBe("Checking the folder.");
+    expect(toolTurnNarration(call, tools, said, "Run this to list the files.\n")).toBe("List the files");
+    expect(toolTurnNarration(call, tools, said, "")).toBe("List the files");
+    expect(toolTurnNarration("No call here.", tools, said, "Now the listing.\n")).toBeNull();
+  });
+
   it("drops text that tells the user to run the block themselves — the harness runs it (§64 F183)", () => {
     const block = "\n\n```bash\nls\n```";
     for (const said of [

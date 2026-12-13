@@ -3,14 +3,25 @@ import {
   buildSpecMap,
   currentFramingVariant,
   deriveFencedSpec,
+  fencedCallNames,
   findFirstToolFence,
+  offsetInWritten,
   unreadableToolFence,
+  unreadableToolFenceAt,
   formatFencedToolDefinitions,
   parseFencedToolCalls,
   renderFencedCall,
+  textAfterFirstToolFence,
+  textAheadOfFirstToolFence,
+  textAroundToolCalls,
   transcriptStyleForVariant,
   unwrapCodeModeShellScript,
+  unwrapToolTextBlocks,
+  withToolTextOpenersAlone,
+  type LeftOutBlock,
 } from "./fenced.js";
+
+export type { LeftOutBlock };
 
 const log = createLogger("tools");
 
@@ -173,15 +184,27 @@ export function formatToolResponse(m: Message, history: Message[]): string {
   return `<tool_response tool="${name}"${argAttr}>\n${getMessageContent(m)}\n</tool_response>`;
 }
 
+const REPLY_TOOL = "reply";
+
+/** Whether a tool name is `reply` in any letter case. A fence's info word
+ *  resolves to a tool ignoring case (fenced.ts, resolveSpec), so a request's
+ *  own `Reply` tool takes a ```reply block. A direct caller's tool list can hold
+ *  a tool without a string name (the proxy's request schema rejects one): that
+ *  tool is not named `reply`. */
+const namesReply = (name: unknown): boolean => typeof name === "string" && name.toLowerCase() === REPLY_TOOL;
+
 /**
  * Inject a synthetic `reply(text)` tool that the model calls instead of
  * answering in prose. Wired by the handler (which converts `reply` back to a
  * plain assistant message), so it's invisible to the client. Off by default —
  * set `M365_INJECT_REPLY_TOOL=1` to enable.
  *
- * Why this matters: M365 mostly disobeys "only emit JSON" when the right
- * answer is text. Routing text through a `reply()` call makes EVERY turn a
- * tool call, which is a much cleaner contract for the model to follow.
+ * Why it was added (June 9 2026, with the JSON tool format): M365 mostly
+ * disobeyed "only emit JSON" when the right answer was text, and with a
+ * `reply()` call for text every turn came back as a tool call (5 of 5,
+ * hypotheses §1.1). With the fenced format a prose answer ends the turn as
+ * text with the tool or without it, and how often a model writes the block
+ * differs by model (§69 F191; H69a asks whether the tool is still wanted).
  *
  * Tradeoff: adds 1 tool to the prompt, which nudges the Disengaged-filter
  * threshold a tiny bit. Safe with lean toolsets (<= ~10 tools).
@@ -189,11 +212,11 @@ export function formatToolResponse(m: Message, history: Message[]): string {
 function maybeInjectReplyTool(tools: ToolDef[]): ToolDef[] {
   const enabled = process.env.M365_INJECT_REPLY_TOOL || currentFramingVariant() === "reply_tool";
   if (!enabled) return tools;
-  if (tools.some((t) => t.function.name === "reply")) return tools;
+  if (tools.some((t) => namesReply(t.function.name))) return tools;
   const replyTool: ToolDef = {
     type: "function",
     function: {
-      name: "reply",
+      name: REPLY_TOOL,
       description:
         "Send a plain-text answer to the user. Use this whenever you would otherwise reply in prose.",
       parameters: {
@@ -207,13 +230,192 @@ function maybeInjectReplyTool(tools: ToolDef[]): ToolDef[] {
 }
 
 /**
- * Return the exact tool specifications used in the prompt. The proxy parser
- * must use this same view when an opt-in synthetic reply tool is enabled;
- * otherwise a fenced `reply` block is advertised to the model but discarded
- * as prose on the way back to the client.
+ * The tool list that the prompt shows: the request's own, with the synthetic
+ * `reply` tool added when that option is on. The handler builds it once per
+ * request, for the prompt and to know that the model was shown the tool: only
+ * then is a ```reply block the model's text (unwrapReplyBlocks). Calls are
+ * still read with the request's own list, in the reply without its ```reply
+ * blocks that closed (replyToolAnswer says why). A request with no tools, or an
+ * empty list, gets none added: the handler doesn't parse that request's reply.
  */
 export function effectiveToolDefinitions(tools?: ToolDef[]): ToolDef[] | undefined {
-  return tools ? maybeInjectReplyTool(tools) : tools;
+  return tools && tools.length > 0 ? maybeInjectReplyTool(tools) : tools;
+}
+
+/** Whether the name `reply` is the proxy's own for this request: the synthetic
+ *  tool, or its JSON form, which a model can write without being shown the
+ *  tool. A request that has a tool of that name, in any letter case, owns the
+ *  name: a call to it is a call like any other, and goes to the client. */
+function replyIsSynthetic(tools?: ToolDef[]): boolean {
+  return !(tools ?? []).some((t) => namesReply(t.function.name));
+}
+
+/** Whether a parsed call is the proxy's own `reply` and not a call for the
+ *  client. `tools` is the request's own list. */
+export function isSyntheticReply(call: ParsedToolCall, tools?: ToolDef[]): boolean {
+  return call.function.name === REPLY_TOOL && replyIsSynthetic(tools);
+}
+
+/** The most ```reply opening lines that a text is read with as blocks of the
+ *  model's text. A text with more of them is read as it is written, as it is
+ *  for a request without the synthetic tool. The fence scanner reads a block
+ *  that never closed to the end of the text before it takes a closer glued to
+ *  a line ("…the answer.```") for the block's end, and then reads the rest
+ *  again (fenced.ts, scanFences). The text that the calls are read in holds
+ *  each ```reply block that never closed, so a reply that repeats such a block
+ *  takes one scan for each: without this limit the handler takes 2.9 s for
+ *  2,000 repeats of a four-line unit (50,000 characters), and with it 8 ms.
+ *  With 64 blocks a reply of 150,000 characters takes it 52 ms at most. No
+ *  live reply on record holds more than one opening line (hypotheses §69
+ *  F191). */
+const MAX_REPLY_BLOCKS = 64;
+const REPLY_OPENER = /(?:`{3,}|~{3,})[ \t]*reply\b/gi;
+
+/** Whether the ```reply blocks of `text` are read as the model's text: when the
+ *  prompt showed the synthetic tool (`shown`), the request has no tool of that
+ *  name (`tools`, its own list), and `text` holds no more than
+ *  MAX_REPLY_BLOCKS opening lines. */
+function readsReplyBlocks(text: string, tools: ToolDef[] | undefined, shown: ToolDef[] | undefined): boolean {
+  if (!replyIsSynthetic(tools) || !shown?.some((t) => t.function.name === REPLY_TOOL)) return false;
+  return (text.match(REPLY_OPENER)?.length ?? 0) <= MAX_REPLY_BLOCKS;
+}
+
+/** `text` with its ```reply blocks read as the model's text (fenced.ts,
+ *  unwrapToolTextBlocks): replaced by that text (`keep`), or left out. Only
+ *  when the synthetic tool is in `shown`, the list that the prompt showed, and
+ *  `text` holds no more than MAX_REPLY_BLOCKS of them; otherwise `text` as it
+ *  is. `tools` is the request's own list. */
+function readReplyBlocks(
+  text: string,
+  tools: ToolDef[] | undefined,
+  shown: ToolDef[] | undefined,
+  keep: boolean,
+  leftOut?: LeftOutBlock[],
+  lineOf?: number[],
+  opened?: number[],
+): string {
+  if (!readsReplyBlocks(text, tools, shown)) return text;
+  return unwrapToolTextBlocks(text, buildSpecMap(shown!), REPLY_TOOL, keep, leftOut, lineOf, opened);
+}
+
+/** `text` with each ```reply block replaced by the text it holds, when the
+ *  prompt showed the synthetic tool (`shown`) and `text` holds no more than
+ *  MAX_REPLY_BLOCKS opening lines; otherwise `text` as it is. `tools` is the
+ *  request's own list. */
+export function unwrapReplyBlocks(
+  text: string,
+  tools?: ToolDef[],
+  shown: ToolDef[] | undefined = effectiveToolDefinitions(tools),
+): string {
+  return readReplyBlocks(text, tools, shown, true);
+}
+
+/** `text` without its ```reply blocks that closed, and the text they hold, under
+ *  the same condition: the part of a reply in which a tool block can be a call.
+ *  The parser reads the calls in this text. A tool block inside a ```reply
+ *  block that closed is an example in the model's answer: it is not a call, and
+ *  one that can't be read is not a call to ask for again. Read with the block
+ *  in place, the fence scanner ends it at the bare fence that opens a sample
+ *  inside it, and the tool block in that sample is a call (hypotheses §69
+ *  F193). A block that never closed stays as it was written: where it ends is
+ *  unknown, and the scanner reads a tool block inside it as nested. Only the
+ *  blocks between bare fences that it holds are left out: its samples.
+ *
+ *  `leftOut`, when given, is filled with the blocks that closed and the offset
+ *  in the result where each was. parseToolCalls has a parameter for that list:
+ *  a call that the model writes again as a correction replaces the first copy
+ *  when the text between the two says so, and with this tool that text is in a
+ *  ```reply block.
+ *
+ *  `lineOf`, when given, is filled with one number for each line of the result:
+ *  the line of `text` that it came from. It stays empty when the prompt didn't
+ *  show the tool, and the result is then `text` itself. textAfterFirstToolCall
+ *  finds with it where a call of the result ends in `text`.
+ *
+ *  `opened`, when given, is filled with the line of the result at which each
+ *  block that never closed opens. The scanner can end such a block at a place
+ *  that the count did not take for its end, and the handler passes on a call
+ *  from those lines only where the reading without the reply tool has the same
+ *  call (proxy-lib parseReply, hypotheses §69 F194). */
+export function withoutReplyBlocks(
+  text: string,
+  tools?: ToolDef[],
+  shown: ToolDef[] | undefined = effectiveToolDefinitions(tools),
+  leftOut?: LeftOutBlock[],
+  lineOf?: number[],
+  opened?: number[],
+): string {
+  return readReplyBlocks(text, tools, shown, false, leftOut, lineOf, opened);
+}
+
+/** `text` with the words that follow `reply` on a ```reply block's opening line
+ *  moved to a line of their own, under the same condition; otherwise `text` as
+ *  it is. The fence scanner reads such an opening line as prose, and the
+ *  block's closing fence as the opening of a block that holds the call after
+ *  it, so the reading without the reply tool has no call for that reply
+ *  (readWithoutReplyTool). Read from this text it has the call that the same
+ *  reply without those words gives it. The handler asks that reading whether a
+ *  call of its own is the reply's first tool block before it passes the call on
+ *  (proxy-lib parseReply, hypotheses §69 F194). */
+export function withReplyOpenersAlone(
+  text: string,
+  tools?: ToolDef[],
+  shown: ToolDef[] | undefined = effectiveToolDefinitions(tools),
+): string {
+  if (!readsReplyBlocks(text, tools, shown)) return text;
+  return withToolTextOpenersAlone(text, buildSpecMap(shown!), REPLY_TOOL);
+}
+
+/** The text that one `reply` call carries, or null. */
+function replyCallText(call: ParsedToolCall): string | null {
+  try {
+    const args = JSON.parse(call.function.arguments);
+    const value = args.text || args.message || args.content;
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The answer that a reply holds when it calls no tool of the request's and is
+ * written with the proxy's own `reply`, or null: a reply with a real call, a
+ * reply without the tool, or a request that has its own `reply` tool.
+ *
+ * `parsed` is the reply without its ```reply blocks that closed
+ * (withoutReplyBlocks), parsed with the request's own list, as without the
+ * option. A ```reply block is not a call there, and the parser reads the calls
+ * beside it as it reads them beside any text. Parsed with the list that the
+ * prompt shows, the block counts as a call, and what the parser does only
+ * when it has found no call, or between two calls, doesn't work beside one:
+ * a call ending in native markup and no closing fence, the JSON and
+ * ```tool_call forms, a restated call, and the document guard's count
+ * (hypotheses §69 F193).
+ *
+ * Such a reply is the model's answer in text. The caller treats it as a reply
+ * without a call, so that every check on such a reply reads the answer: the
+ * re-ask for an unreadable call, the forcing retry, the remote-artifact check.
+ * The answer is the reply with its ```reply blocks replaced by their text
+ * (unwrapReplyBlocks), so text beside a block, a second block, and a code block
+ * inside one are all kept, and a block that never closed is the answer too.
+ * The JSON form ({"tool":"reply","arguments":{"text":…}}), which the parser
+ * does read as a call, gives the text of its calls.
+ */
+export function replyToolAnswer(
+  text: string,
+  parsed: ParseResult,
+  tools?: ToolDef[],
+  shown: ToolDef[] | undefined = effectiveToolDefinitions(tools),
+): string | null {
+  if (!replyIsSynthetic(tools)) return null;
+  if (parsed.toolCalls.some((c) => c.function.name !== REPLY_TOOL)) return null;
+  const unwrapped = unwrapReplyBlocks(text, tools, shown);
+  if (unwrapped !== text && unwrapped.trim()) return unwrapped.trim();
+  if (!parsed.hasToolCalls) return null;
+  const texts = parsed.toolCalls.map(replyCallText).filter((t): t is string => t !== null);
+  // JSON calls without text: the reply as it is, and never a `reply` call for
+  // the client, which has no such tool.
+  return texts.length > 0 ? texts.join("\n\n") : text.trim() || null;
 }
 
 /**
@@ -491,20 +693,49 @@ const ANY_FENCE = /```[A-Za-z0-9_.-]+[ \t]*\r?\n[\s\S]*?```/;
  * Everything from the invented tag onward is fabricated, so cut there and keep
  * the head — but only when the head holds a real call to one of `tools` (any
  * fence, if no tools are given): a tag after prose or a ```python illustration
- * is not a model predicting ITS OWN call's result.
+ * is not a model predicting ITS OWN call's result. Nor is a tag inside a
+ * ```reply block of the synthetic tool, after an example in that block: the
+ * tag and the call ahead of it are looked for as the handler reads a reply, in
+ * the text without its ```reply blocks (withoutReplyBlocks; `shown` is the tool
+ * list that the prompt showed).
+ *
+ * That text is taken from the whole of `text`, and not from the head alone.
+ * Where a ```reply block ends is counted over its bare fences
+ * (unwrapToolTextBlocks), and the head ahead of a tag that an answer quotes in
+ * a sample holds one bare fence of the block, the one that opens the sample:
+ * counted in the head alone, the block ends there, the example in the sample
+ * stands outside it as a call, and the answer is cut at the tag with that
+ * example passed on (hypotheses §69 F193). In the whole reply the tag is inside
+ * the block, or inside a sample of a block that never closed, and neither is
+ * in the text that the calls are read in. The place is a stop sequence only
+ * when the reply cut there still holds a call, since the cut reply is what the
+ * handler reads next.
  */
-export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[]): string {
-  const i = fabricatedToolResponseAt(text, tools);
+export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[], shown?: ToolDef[]): string {
+  const i = fabricatedToolResponseAt(text, tools, shown);
   return i < 0 ? text : text.slice(0, i).trimEnd();
 }
 
 /** Where the stop sequence starts in `text` (see truncateAtFabricatedToolResponse), or -1. */
-export function fabricatedToolResponseAt(text: string, tools?: ToolDef[]): number {
+export function fabricatedToolResponseAt(text: string, tools?: ToolDef[], shown?: ToolDef[]): number {
   const i = text.search(SELF_WRITTEN_RESULT);
   if (i < 0) return -1;
-  const head = text.slice(0, i);
-  const acted = tools && tools.length > 0 ? parseToolCalls(head, tools).hasToolCalls : ANY_FENCE.test(head);
-  return acted ? i : -1;
+  if (!tools || tools.length === 0) return ANY_FENCE.test(text.slice(0, i)) ? i : -1;
+  const lineOf: number[] = [];
+  const acted = withoutReplyBlocks(text, tools, shown, undefined, lineOf);
+  // Where no ```reply block of the synthetic tool is left out of the reply or changed, the tag is its first one.
+  let cut = i;
+  if (acted !== text) {
+    const at = acted.search(SELF_WRITTEN_RESULT);
+    if (at < 0 || !parseToolCalls(acted.slice(0, at), tools).hasToolCalls) return -1;
+    cut = offsetInWritten(acted, at, text, lineOf);
+  }
+  // The reply cut there is what the handler reads next, so the call is looked for in it, read the same way.
+  // The cut reply and the whole one can differ in where a ```reply block ends: a tilde block that opens ahead
+  // of the tag and closes after it is skipped whole in the whole reply, and in the cut one its backtick fences
+  // are counted. The cut reply is then an answer without a call, and no tag in it follows a call of it.
+  const head = text.slice(0, cut);
+  return parseToolCalls(withoutReplyBlocks(head, tools, shown), tools).hasToolCalls ? cut : -1;
 }
 
 /**
@@ -531,20 +762,41 @@ export function fabricatedToolResponseAt(text: string, tools?: ToolDef[]): numbe
  * (#33). The documents this guard exists for announce themselves
  * before their first fence (a title, an intro, example code), so the preamble
  * decides.
+ *
+ * `options.leftOut` holds the ```reply blocks of the synthetic tool that the
+ * caller left out of `text` (withoutReplyBlocks). A model that uses that tool
+ * writes its prose in those blocks, so for a reply with two or more calls the
+ * guard measures the text ahead of the first call, and the text beside the
+ * calls, with the text that each block holds in the block's place: what it
+ * measures for the same reply written as prose. Measured without it, a block
+ * with a heading or a long text and then two tool blocks is an action, and a
+ * README written in two blocks has its first example passed on as a call
+ * (hypotheses §69 F193). The calls are the ones in `text`: a tool block
+ * inside a block that closed is an example, and counts as text only.
  */
 export function isProseDocument(
   parsed: ParseResult,
   text?: string,
   tools?: ToolDef[],
-  options: { longAnswers?: boolean } = {},
+  options: { longAnswers?: boolean; leftOut?: readonly LeftOutBlock[] } = {},
 ): boolean {
   if (!parsed.hasToolCalls) return false;
-  if (parsed.toolCalls.length === 1) return options.longAnswers === true && isAnswerWithTrailingExample(text, tools);
+  if (parsed.toolCalls.length === 1) return options.longAnswers === true && isAnswerWithTrailingExample(text, tools, options.leftOut);
+  let prose = parsed.textContent ? parsed.textContent.trim() : "";
   if (text !== undefined && tools && tools.length > 0) {
-    const first = findFirstToolFence(text, buildSpecMap(tools));
-    if (first && !looksLikeDocumentPreamble(text.slice(0, first.start))) return false;
+    const specs = buildSpecMap(tools);
+    const blocks = options.leftOut ?? [];
+    const around = blocks.length > 0 ? textAroundToolCalls(text, specs, blocks) : null;
+    if (around) {
+      if (!looksLikeDocumentPreamble(around.before)) return false;
+      prose = cleanLooseText(around.outside) ?? "";
+    } else {
+      const first = findFirstToolFence(text, specs, blocks);
+      if (first && !looksLikeDocumentPreamble(text.slice(0, first.start))) return false;
+      // Calls in the JSON form have no place in `text` to measure from: the blocks' text is prose beside them.
+      if (blocks.length > 0) prose = [prose, ...blocks.map((block) => block.holds)].join("\n").trim();
+    }
   }
-  const prose = parsed.textContent ? parsed.textContent.trim() : "";
   // Distinguish a coding-agent ACTION turn from a written DOCUMENT.
   //   ACTION  (execute it): a short preamble + a couple command fences, e.g. Claude's
   //           "I'll inspect the files first.\n```bash ls```\n```bash cat```" — common,
@@ -563,9 +815,9 @@ export function isProseDocument(
  *  is a possible example, but cannot be distinguished from an action by shape.
  *  Only a conservative subset of plain prose and headings/table rows is admitted;
  *  markup, code, and text following the call keep it an action. */
-function isAnswerWithTrailingExample(text?: string, tools?: ToolDef[]): boolean {
+function isAnswerWithTrailingExample(text?: string, tools?: ToolDef[], leftOut?: readonly LeftOutBlock[]): boolean {
   if (text === undefined || !tools || tools.length === 0) return false;
-  const first = findFirstToolFence(text, buildSpecMap(tools));
+  const first = findFirstToolFence(text, buildSpecMap(tools), leftOut);
   if (!first) return false;
   if (text.slice(first.end).trim() !== "") return false;
   const preamble = text.slice(0, first.start);
@@ -636,18 +888,95 @@ function looksLikeDocumentPreamble(preamble: string): boolean {
   return /^#{1,6}\s/m.test(preamble) || preamble.includes("```") || preamble.trim().length >= 200;
 }
 
+/** A reply as the handler reads it without the synthetic `reply` tool, which is
+ *  how a reply to a request without the option is read.
+ *  `calls` are the calls that go to the client after the document guard: none
+ *  for a document, and none for a reply that calls nothing but `reply` in the
+ *  JSON form. `written` has, for each of them, the word after its fence's
+ *  backticks, or null for a call in the JSON form. `asks` is the tool block
+ *  that the handler asks about when the reply has no call (unreadableToolCall),
+ *  and `asksAt` where that block starts in `text`, or -1.
+ *  `document` says that the reply has calls and the guard took it for a
+ *  document: the give-up checks then read its opening paragraph alone.
+ *  `found` and `foundWritten` are the calls that the parser read, and the word
+ *  of each, whatever the guard says: for a document they are its tool blocks,
+ *  which go to no client, and for any other reply they are `calls` and
+ *  `written`.
+ *
+ *  The handler compares this reading with its own when a reply holds a
+ *  ```reply block (parseReply). The two differ where the count that ends such
+ *  a block takes a tool block for part of it (fenced.ts, unwrapToolTextBlocks):
+ *  a block that never closed and then a tool block, or a block, a call and a
+ *  bare fence after the call. This reading passes that tool block on, or asks
+ *  about it, and the other one returns the reply as text. Where this
+ *  reading has a document, the handler compares its own calls with `found`:
+ *  the count can take the reply's first tool block for a part of a block's
+ *  text and leave a later one as the reply's call (hypotheses §69 F194). */
+export function readWithoutReplyTool(
+  text: string,
+  tools?: ToolDef[],
+  options: { longAnswers?: boolean } = {},
+): {
+  parsed: ParseResult;
+  calls: ParsedToolCall[];
+  written: Array<string | null>;
+  asks: { name: string; reason: string } | null;
+  asksAt: number;
+  document: boolean;
+  found: ParsedToolCall[];
+  foundWritten: Array<string | null>;
+} {
+  const parsed = parseToolCalls(text, tools);
+  const document = parsed.hasToolCalls && isProseDocument(parsed, text, tools, options);
+  // One word for each fenced call, in the parser's order. Calls in the JSON form have none.
+  const names = parsed.hasToolCalls && tools && tools.length > 0 ? fencedCallNames(text, buildSpecMap(tools)) : [];
+  const fenced = names.length === parsed.toolCalls.length;
+  const found: ParsedToolCall[] = [];
+  const foundWritten: Array<string | null> = [];
+  parsed.toolCalls.forEach((call, i) => {
+    if (isSyntheticReply(call, tools)) return;
+    found.push(call);
+    foundWritten.push(fenced ? names[i] : null);
+  });
+  if (!parsed.hasToolCalls || document) {
+    return { parsed, calls: [], written: [], asks: unreadableToolCall(text, tools), asksAt: unreadableToolCallAt(text, tools), document, found, foundWritten };
+  }
+  return { parsed, calls: found, written: foundWritten, asks: null, asksAt: -1, document: false, found, foundWritten };
+}
+
 /** Why a reply that tried to call one of these tools produced no call, or null
- *  (see unreadableToolFence). */
-export function unreadableToolCall(text: string, tools?: ToolDef[]): { name: string; reason: string } | null {
-  return tools && tools.length > 0 ? unreadableToolFence(text, buildSpecMap(tools)) : null;
+ *  (see unreadableToolFence). `whole` is the reply as the model wrote it, when
+ *  `text` is that reply without its ```reply blocks (withoutReplyBlocks): a
+ *  one-line fence is asked about only when it is all that the reply holds. */
+export function unreadableToolCall(text: string, tools?: ToolDef[], whole: string = text): { name: string; reason: string } | null {
+  return tools && tools.length > 0 ? unreadableToolFence(text, buildSpecMap(tools), whole) : null;
+}
+
+/** Where the tool block that unreadableToolCall names starts in `text`, or -1. */
+export function unreadableToolCallAt(text: string, tools?: ToolDef[], whole: string = text): number {
+  return tools && tools.length > 0 ? unreadableToolFenceAt(text, buildSpecMap(tools), whole) : -1;
 }
 
 /** The text a reply carries after its first tool call (trimmed), or "" —
- *  used to tell the model its tail was written before the call ran. */
-export function textAfterFirstToolCall(text: string, tools?: ToolDef[]): string {
+ *  used to tell the model its tail was written before the call ran.
+ *
+ *  `from` says where `text` came from when it is a reply without its ```reply
+ *  blocks of the synthetic tool (withoutReplyBlocks): the reply as the model
+ *  wrote it, the line of that reply for each line of `text`, and the blocks
+ *  that were left out. The call is then the first one of `text`, which is the
+ *  one that the handler passes on, and the result is what follows that call in
+ *  the reply as written, with every ```reply block after it. The call is not
+ *  looked for in the reply as written, where the fence scanner alone says
+ *  which tool block is the first: an example in an answer's sample between
+ *  bare fences, or no block at all when words follow `reply` on a block's
+ *  opening line (hypotheses §69 F193). */
+export function textAfterFirstToolCall(
+  text: string,
+  tools?: ToolDef[],
+  from?: { written: string; lineOf: readonly number[]; leftOut: readonly LeftOutBlock[] },
+): string {
   if (!tools || tools.length === 0) return "";
-  const first = findFirstToolFence(text, buildSpecMap(tools));
-  return first ? text.slice(first.end).trim() : "";
+  return (textAfterFirstToolFence(text, buildSpecMap(tools), from?.leftOut, from?.written, from?.lineOf) ?? "").trim();
 }
 
 /** Where a reply's first tool call starts and ends, by the parser's own rule
@@ -657,13 +986,51 @@ export function firstToolCallSpan(text: string, tools?: ToolDef[]): { start: num
   return findFirstToolFence(text, buildSpecMap(tools));
 }
 
-export function parseToolCalls(text: string, tools?: ToolDef[]): ParseResult {
+/** Where the first fenced call of a reply starts in the reply as the model
+ *  wrote it, or -1 when it has none. `from` is as for textAfterFirstToolCall:
+ *  `text` is then the reply without its ```reply blocks of the synthetic tool
+ *  (withoutReplyBlocks), and the call that is looked for is the first one of
+ *  that text. The handler compares this place for its own reading and for the
+ *  reading without the tool: a tool block that the second one has ahead of the
+ *  first one's call is a block that the count took for a part of a ```reply
+ *  block's text (hypotheses §69 F194). */
+export function firstToolCallStart(
+  text: string,
+  tools?: ToolDef[],
+  from?: { written: string; lineOf: readonly number[]; leftOut: readonly LeftOutBlock[] },
+): number {
+  if (!tools || tools.length === 0) return -1;
+  const first = findFirstToolFence(text, buildSpecMap(tools), from?.leftOut);
+  if (!first) return -1;
+  return from ? offsetInWritten(text, first.start, from.written, from.lineOf) : first.start;
+}
+
+/** The text of a reply ahead of its first fenced call, as the model wrote it,
+ *  or null when the reply has no fenced call. `leftOut` holds the ```reply
+ *  blocks that the caller left out of `text` (withoutReplyBlocks): each one
+ *  ahead of the call is put back where it was. The samples that
+ *  withoutReplyBlocks takes out of a block that never closed are in neither,
+ *  and are not in the result. The handler reads what the model says beside its
+ *  call from this text, with its ```reply blocks replaced by their text
+ *  (proxy-lib parseReply). It doesn't look for the call in the whole reply read
+ *  that way, where an example inside a block is a tool block too: the text
+ *  beside the call would be the text ahead of that example, and for a reply
+ *  read as without the reply tool it could be text that follows the call
+ *  (hypotheses §69 F193). */
+export function textAheadOfFirstToolCall(text: string, tools?: ToolDef[], leftOut: readonly LeftOutBlock[] = []): string | null {
+  if (!tools || tools.length === 0) return null;
+  return textAheadOfFirstToolFence(text, buildSpecMap(tools), leftOut);
+}
+
+/** `leftOut`: the ```reply blocks that the caller left out of `text`
+ *  (withoutReplyBlocks), read only where one is between two copies of a call. */
+export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readonly LeftOutBlock[]): ParseResult {
   // Fenced is the format: parse ```toolname blocks first. Needs the tool schemas
   // to map header/body args. The JSON parse below is only a tolerance fallback for
   // when M365 ignores the contract and emits a `{"tool":...}` object anyway.
   const specMap = tools && tools.length > 0 ? buildSpecMap(tools) : null;
   if (specMap) {
-    const { calls, leftover } = parseFencedToolCalls(text, specMap);
+    const { calls, leftover } = parseFencedToolCalls(text, specMap, leftOut);
     if (calls.length > 0) {
       return { hasToolCalls: true, toolCalls: calls, textContent: cleanLooseText(leftover) };
     }
@@ -671,8 +1038,19 @@ export function parseToolCalls(text: string, tools?: ToolDef[]): ParseResult {
 
   // The spec map carries the shell aliases too, so a JSON call naming a leaked
   // runtime tool (`container.exec`) resolves to the harness shell tool here.
-  const resolveName = (raw: unknown): string | undefined =>
-    typeof raw === "string" ? (specMap?.get(raw)?.name ?? raw) : undefined;
+  // The name `reply` is that of the request's own tool of that name in another
+  // letter case (`Reply`), as a ```reply fence is (fenced.ts, resolveSpec): the
+  // handler leaves the name to such a request (isSyntheticReply), and under
+  // the name as the model wrote it the call would reach the client as one to
+  // a tool that it doesn't have (hypotheses §69 F192). Two such tools leave
+  // the name as written.
+  const ownReply = (tools ?? []).filter((t) => namesReply(t.function.name));
+  const resolveName = (raw: unknown): string | undefined => {
+    if (typeof raw !== "string") return undefined;
+    const exact = specMap?.get(raw)?.name;
+    if (exact !== undefined) return exact;
+    return raw === REPLY_TOOL && ownReply.length === 1 ? ownReply[0].function.name : raw;
+  };
 
   const toolCalls: ParsedToolCall[] = [];
 

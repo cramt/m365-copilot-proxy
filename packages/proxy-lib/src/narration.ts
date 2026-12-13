@@ -55,12 +55,18 @@ function capped(text: string): string {
  * from when the call came from the proxy's re-ask of a damaged or unreadable call:
  * the re-ask's answer talks to the proxy ("Resending with the full .NET type
  * name…"), the first reply to the user (§64 F181).
+ *
+ * `ahead` is the text of `saidIn` ahead of its own first call, when the caller read
+ * that call itself: the prose is then read from it, and no call is looked for in
+ * `saidIn`. With the synthetic `reply` tool `saidIn` is the reply with its
+ * ```reply blocks replaced by their text, and an example inside a block is a tool
+ * block of that text, as the call is (handler.ts parseReply, §69 F193).
  */
-export function toolTurnNarration(reply: string, tools?: Tools, saidIn: string = reply): string | null {
+export function toolTurnNarration(reply: string, tools?: Tools, saidIn: string = reply, ahead: string | null = null): string | null {
   const block = toolBlock(reply, tools);
   if (!block) return null;
-  const lead = saidIn === reply ? block.start : ((toolBlock(saidIn, tools) ?? firstFence(saidIn))?.start ?? saidIn.length);
-  const said = leadIn(saidIn.slice(0, lead)).replace(CITATION, "").trim();
+  const lead = (): number => (saidIn === reply ? block.start : ((toolBlock(saidIn, tools) ?? firstFence(saidIn))?.start ?? saidIn.length));
+  const said = leadIn(ahead ?? saidIn.slice(0, lead())).replace(CITATION, "").trim();
   if (said && !tellsUserToRunIt(said)) return capped(said);
   const comments = openingComments(reply.slice(block.start, block.end));
   return comments && !tellsUserToRunIt(comments) ? capped(comments) : null;
