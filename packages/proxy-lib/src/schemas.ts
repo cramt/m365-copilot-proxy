@@ -60,6 +60,9 @@ export const ChatCompletionRequest = z.object({
   stream_options: z.object({ include_usage: z.boolean().optional() }).optional(),
   temperature: z.number().optional(),
   max_tokens: z.number().optional(),
+  // The newer name of max_tokens (pi sends this one). M365 has no output setting;
+  // a "length" answer reports it as reached (handler.ts, usage).
+  max_completion_tokens: z.number().optional(),
   tools: z.array(ToolDefinition).optional(),
   tool_choice: z.union([
     z.enum(["auto", "none", "required"]),
