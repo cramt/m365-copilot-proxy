@@ -631,6 +631,9 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       const short = await send("A short answer.", { max_completion_tokens: 16384 });
       expect(short.finish).toBe("stop");
       expect(short.completion).toBeLessThan(100);
+      // M365_REPORT_USAGE=0 keeps its zeros, limit or not.
+      vi.stubEnv("M365_REPORT_USAGE", "0");
+      expect((await send(long, { max_completion_tokens: 16384 })).completion).toBe(0);
     });
 
     it(`forces a call after a give-up written in a reply block, stream=${stream}`, async () => {

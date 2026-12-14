@@ -2403,16 +2403,17 @@ export async function handleChatCompletion(
   // "length" and reports this limit as reached: pi reads a "length" stop below its
   // limit as a context overflow, drops the answer and compacts, and with nothing to
   // compact it ends with no answer at all (exit 0, empty output, under `pi -p`).
+  // M365_REPORT_USAGE=0 keeps its zeros: pi then still drops such answers.
   const requestedMax = body.max_completion_tokens ?? body.max_tokens;
   const usage = (reply: string, finish?: "stop" | "length") => {
-    let tokens = reportsUsage()
+    const tokens = reportsUsage()
       ? {
         prompt: (promptTokens ??= estimateTokens(formatMessages(body.messages, tools.shown, body.tool_choice, undefined, framingVariant))),
         completion: estimateTokens(reply),
       }
       : undefined;
-    if (finish === "length" && requestedMax !== undefined && requestedMax > 0) {
-      tokens = { prompt: tokens?.prompt ?? 0, completion: Math.max(tokens?.completion ?? 0, requestedMax) };
+    if (tokens && finish === "length" && requestedMax !== undefined && requestedMax > 0) {
+      tokens.completion = Math.max(tokens.completion, requestedMax);
     }
     return buildUsage(lastThrottle, lastContentOrigin, lastMessageType, lastScores, lastTurnCount, lastMetering, tokens, requestCredits);
   };
