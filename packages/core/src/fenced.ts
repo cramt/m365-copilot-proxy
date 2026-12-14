@@ -724,6 +724,15 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  pi each; relay_batch took 26% fewer bench turns (2.10 vs 2.85 per task,
  *  p = 10⁻⁵) and 14% fewer in real pi (3.0 vs 3.5, p = 0.008).
  *
+ *  `Gpt_62_Chat` (gpt-6.2) defaults to `relay_batch`, benched the same way: with
+ *  the agent on a premium account, the only kind served, on the paid scenario,
+ *  where the proxy routes it (docs §71). Of eight framings, the `<system>`-tagged
+ *  ones gave up on 25 of 50 tasks ("I can't directly edit `config.json` here")
+ *  and tripped the JailBreak Classifier 12 times; the user-voice ones did
+ *  neither. The finalists, relay_batch and relay, solved 20/20 on the bench and
+ *  10/10 in real pi each; relay_batch took 19% fewer bench turns (2.15 vs 2.65
+ *  per task, p = 5·10⁻⁴) and 41% fewer in real pi (3.0 vs 5.1, p = 4·10⁻⁵).
+ *
  *  `Claude_Auto` (`claude-auto`, Opus 5.5 by self-ID, over StreamHub) defaults to
  *  `relay_batch`, Opus's own default: it runs agent-less, next to M365's code
  *  interpreter, which the user-voice note tells it not to use. 10/10 on the
@@ -744,6 +753,7 @@ export function defaultFramingForTone(tone?: string): string | undefined {
   if (tone === "Gpt_62_Astra_Reasoning") return "relay_batch";
   if (tone === "Gpt_6_Astra_Reasoning") return "relay_batch";
   if (tone === "Gpt_63_Astra_Reasoning") return "relay_batch";
+  if (tone === "Gpt_62_Chat") return "relay_batch";
   if (tone === "Claude_Fable") return "relay_batch";
   return undefined;
 }

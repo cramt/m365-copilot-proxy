@@ -44,6 +44,7 @@ const MODEL_DISPLAY_NAMES: Record<string, string> = {
   "gpt-6-sol": "GPT-6.0 Sol",
   "gpt-6.1-sol": "GPT-6.1 Sol",
   "gpt-6.3-astra": "GPT-6.3 Astra (premium)",
+  "gpt-6.2": "GPT-6.2 (premium)",
   "gpt-5.6-think-deeper": "GPT-5.6 Think Deeper",
   "gpt-5.6": "GPT-5.6 Quick",
   "gpt-5.6-quick": "GPT-5.6 Quick",

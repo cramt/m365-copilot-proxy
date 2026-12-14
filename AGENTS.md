@@ -284,8 +284,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   So routing follows the **model ID** (`getScenarioForModel`, `PAID_SCENARIO_MODELS`), and so does
   the framing default (`defaultFramingForModel`). Never add `Claude_Sonnet` to
   `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 (and spends its
-  budget). `Claude_Sonnet_5` is in that set because nothing maps it for 4.6. A liveness probe can't
-  see this (all are `DeepLeo`); only self-ID can. See docs/hypotheses.md §21, §26, #37.
+  budget). `Claude_Sonnet_5` is in that set because nothing maps it for 4.6, and so is `Gpt_62_Chat`
+  (`gpt-6.2`): on the included scenario it answers as `Gpt_5_5_Chat` does there, not as the GPT-6.2 its
+  selector item names (§71 F202). A liveness probe can't see this (all are `DeepLeo`); a self-ID or a
+  question about recent events can. See docs/hypotheses.md §21, §26, §71, #37.
 - **Sonnet 5 has its own tools in a remote sandbox (Sonnet 5.5 too) and reads `<system>` tags as an injection.**
   Nothing client-side disables `bash_tool`/`create_file` (`/home/claude`), and a `<system>` block in
   the user turn makes it disregard the framing and work there ("no such file"). Its default is the
@@ -326,8 +328,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   same `InternalError` as a rare transient (§23 F52). Run
   `agent-tone-probe.mjs` on **both** kinds of account before classifying a new tone: a non-premium account
   that gets the licence refusal with the agent too, as for `Gpt_63_Astra_Reasoning` (`gpt-6.3-astra`, §70
-  F197), puts the tone in neither set; that tone serves with the agent on a premium account and defaults to
-  `relay_batch` (F200). Agent-less, GPT-6
+  F197) and `Gpt_62_Chat` (`gpt-6.2`, §71 F203), puts the tone in neither set; each serves with the agent on
+  a premium account and defaults to `relay_batch` (§70 F200, §71 F206). Agent-less, GPT-6
   Sol has its own sandbox that `M365_NO_CODE_INTERPRETER` does not remove; only the user-voice framings
   get it to solve (60/60 vs ≤6/10), though it still looks into the sandbox on some tasks, harmlessly.
   relay wins with the agent too (30/30), and its default is now
@@ -382,7 +384,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `progressOnlyTurn` in `handler.ts` stops there with a 502 `scenario_not_served` that names
   `M365_SCENARIO`. Don't send it down the empty-reply retries, and don't count it with `noteOutcome(true)`:
   it isn't the thread-rate throttle. The empty-reply path re-checks the tool agent only for a turn that
-  carried it (#150).
+  carried it (#150). A premium account got the same turn, with `turnState: Failed`, from `Gpt_62_Chat` on the
+  paid scenario in 3 of 298 sweep turns with the agent, and the retry answered each (§71 F205). For that tone a
+  non-premium account gets the model refusal, so agent-less the 502 and its advice would be wrong (H71c, #215).
 - **StreamHub turns are Work IQ turns unless `M365_WORK_IQ=0`.** They are the web client's request with its
   Work IQ switch on (`officeweb` and the `bizchat-as-gpt-scenario` entry), and M365 then searches the
   user's OneDrive and SharePoint on its own and answers from them, other people's documents included.

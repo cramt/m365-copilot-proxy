@@ -120,6 +120,15 @@ const TONES = [
   { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — included scenario: expect DeepLeo on a premium account, PremiumModelUnavailableForLicense on a non-premium one", ...INCLUDED },
   { tone: "Gpt_63_Astra_Reasoning", note: "PAID scenario: serves too on a premium account", ...PAID },
 
+  // GPT-6.2 (`Gpt_62_Chat`, §71), the web client's "GPT-6.2" item. On
+  // 2026-12-14 it served a premium account on both scenarios and over
+  // StreamHub. It self-IDed as GPT-6.2 on the paid scenario and under
+  // `officeweb`, and as the GPT-5 chat model on the included one. A non-premium
+  // account was refused it on every route (PremiumModelUnavailableForLicense).
+  // The proxy routes it on the paid scenario (PAID_SCENARIO_TONES).
+  { tone: "Gpt_62_Chat", note: "included scenario: DeepLeo on a premium account (self-IDs as the GPT-5 chat model), PremiumModelUnavailableForLicense on a non-premium one", ...INCLUDED },
+  { tone: "Gpt_62_Chat", note: "gpt-6.2 — PAID scenario: expect DeepLeo on a premium account (self-IDs as GPT-6.2)", ...PAID },
+
   // Claude_Fable: present in the real web client's tone list (§12.6 decompile)
   // alongside Claude_Sonnet. It self-identified as GPT-5 for months (§10), so it
   // stayed out of MODEL_TONES; it serves Fable 5.1 now and is mapped as
