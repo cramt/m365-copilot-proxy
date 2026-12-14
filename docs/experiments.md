@@ -268,6 +268,63 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Last run:** 2026-11-30; echo mode on `claude-auto` and `gpt-5.5-think-deeper` again on 2026-12-01
   (hypotheses §68).
 
+### E-REPLY — how do the models write an answer with the synthetic `reply` tool, and does the client get all of it? (§69 F191, F194, H69b to H69e)
+- **Hypothesis:** with `M365_INJECT_REPLY_TOOL=1`, a model that uses the tool writes its prose answer in a
+  ```` ```reply ```` block, with the answer's code blocks inside it, and the client receives the block's
+  text from its first line to its last, whichever fences the block holds, and no call for a block inside it.
+- **Run** (inside `nix develop`): start the proxy with `M365_TRACE=1 M365_LOG_FILE=debug-reply-tool.log
+  M365_NO_CONFAB_RETRY=1 M365_INJECT_REPLY_TOOL=1 M365_AVOID_THROTTLING=1`, then:
+  ```sh
+  node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet,claude-opus-4.8 > rows.ndjson
+  REPLY_REQUESTS=git-status,venv node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log gpt-5.5-think-deeper
+  REPLY_REQUESTS=md-codeblock,md-codeblock,md-codeblock node scripts/reply-tool-probe.mjs 4141 ~/.config/opencode-m365/debug-reply-tool.log claude-sonnet
+  ```
+  The requests are pi's (its system prompt and four tools): three for one or two sentences, two for a call,
+  four for a sentence and then a call (`say-then-list`, and `say-then-write`, `sample-then-write` and
+  `write-guide`, whose calls write a file that holds a code block), one for a plan under a heading and then
+  two things to look at (`plan-then-two`), five for an answer and then a call (`explain-then-run`,
+  `two-ways`, `quote-then-run`, `fix-typo`, `two-steps`), thirteen for an answer that holds a code block,
+  five for Markdown source that holds code blocks, shown and not created (`readme`, `md-codeblock`,
+  `contributing`, `tilde-source`, `nested-doc`), one for what a tool call and its result look like
+  (`tool-result`), one for an answer of 2,500 words or more (`long-answer`), one for a code block in the
+  answer and then two calls, the first of which writes a file that holds a code block (`show-write-list`),
+  and five that send a tool result and ask for the answer in a second turn: the third of them after a
+  request for an answer that holds a code block and then for a call (`md-then-list`), and the last two for
+  an answer that holds a code block (`head-then-example`, `list-then-tree`). `REPLY_REQUESTS` names a
+  subset, and a request named more than once is sent that many times, each time in a new conversation.
+  `M365_TRACE=1` keeps each reply whole in the debug log, which otherwise holds its first 1,000 characters.
+- **Read:** per row, `form` (whether the reply opens with a ```` ```reply ```` block, whether the block has
+  its closing fence, counted as the proxy counts the fences, and how each block inside it opens: a language
+  name, or `bare`), `complete` (for a reply that is one ```` ```reply ```` block: the client's text is the
+  block's text, and the client got no call; null for a reply with anything after its block), `reasked`,
+  `answer` (what the model answered to a question of the proxy's) and `note` (the note that the proxy put
+  ahead of a tool result in a second turn). `complete=false` is an answer that the client didn't get: text
+  that didn't reach it, or an example from the answer that reached it as a call. `reasked=true` on a reply
+  that opens with a ```` ```reply ```` block is a reply that read two ways (F194): the proxy asked whether a
+  tool block was a call, the request took 2 upstream turns, and `complete` says whether the client still got
+  the whole answer. That is expected for an answer with `bare` and then a tool's name in
+  `form.blocksInside`, and for one with `form.closed=false`. A model whose prose answers have
+  `form.replyBlock=false` doesn't use the tool. For H69b, look at the first-turn rows of the requests for a
+  call after a sentence, a plan or an answer (`say-then-list`, `say-then-write`, `sample-then-write`,
+  `write-guide`, `plan-then-two`, `explain-then-run`, `two-ways`, `quote-then-run`, `fix-typo`, `two-steps`,
+  `md-then-list` and `show-write-list`) that have a call in `reply`: `reasked=true` is a call that the proxy
+  had to ask about, and when the model answered that question without a call, the second turn's `note` for
+  `md-then-list` starts with "the tool block that the last note asked about was not run". For F192's rule,
+  look at the rows of those requests whose `reply` has text between its block and its call: `client.content`
+  is the last part of that text, without the lines of a sample. For H69c, look at the `plan-then-two`,
+  `readme` and `contributing` rows whose `reply` has a heading in a ```` ```reply ```` block and two or more
+  tool blocks outside the blocks: that reply is a document for the guard, and its row has text and no call
+  for the client. For H69d, look at the `tool-result` rows whose `reply` holds a `<tool_response`:
+  `complete=false` with `reasked=true` is an answer whose turn the proxy stopped 2,000 characters after the
+  tag. For H69e, read `client.finish` of the `long-answer` rows against the length of `reply`: the proxy
+  ends an answer as `length` when the reply has 12,000 characters or more as the model wrote it, its
+  ```` ```reply ```` block's fence lines included.
+- **Cost:** 1 turn per request, 2 for each of the five requests that send a tool result, and 1 more for a
+  reply that the proxy asks about: 46 turns or more per model for all 41 requests. Each request opens a new
+  conversation.
+- **Last run:** 2026-12-14 for ten of the requests and 2026-12-13 for sixteen more, the others on 2026-12-12
+  and before (hypotheses §69 F191).
+
 ---
 
 ## E. Claude Sonnet 5 (paid scenario — §21)

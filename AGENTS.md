@@ -212,7 +212,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   M365's citation links are dropped from it, and after a re-ask for a damaged or unreadable call it is the
   first reply's text, not the re-ask's answer ("Resending with…", §64 F181). Text telling the user to run,
   paste or open a terminal themselves is dropped too (`tellsUserToRunIt`); `sentence` asks in the first
-  person, since "what you're about to do" drew it after a failed run (3 of 3, §64 F183).
+  person, since "what you're about to do" drew it after a failed run (3 of 3, §64 F183). With
+  `M365_INJECT_REPLY_TOOL=1` the text of a ```` ```reply ```` block before the call is that text too (§69).
 - **`claude-opus` is entitlement-gated and separately metered.** The WS `scenario` decides which
   model serves: `Claude_Opus` is Opus 5.5 on `OfficeWebPaidCopilot` and another model, Opus 4.8 (below), on
   `OfficeWebIncludedCopilot` (`getScenarioForModel`, derived per-turn from the model ID).
@@ -441,6 +442,92 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   call's opener). A tool fence inside a block that never closed is asked for again, or read when a
   native closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is
   an example and stays prose (hyp §67 F189).
+- **The synthetic `reply` tool's block is the model's answer in text, and no call: read it before the
+  checks, read the calls with the request's own list and outside the blocks that closed, and ask where a
+  tool block could be either.** `M365_INJECT_REPLY_TOOL=1` (or the `reply_tool` framing variant) adds a
+  `reply` tool to the tools that the prompt shows, and `claude-sonnet` and `claude-opus-4.8` then write
+  nearly every prose answer in a ```` ```reply ```` block, with the answer's code blocks inside it (52 of 53
+  and 23 of 23; `gpt-5.5-think-deeper` 1 of 12, §69 F191). The handler builds the shown list once per
+  request (`effectiveToolDefinitions`), for the prompt and to know that a ```` ```reply ```` block is the
+  proxy's. `parseReply` returns a reply that passes on no call as its text, each block replaced by what it
+  holds (`replyToolAnswer`), ahead of the checks on a reply without a call, so the forcing retry, the
+  remote-artifact 502, the re-ask for a call that couldn't be read and #172's rule read the answer. Keep
+  that order, and keep all of the reply: the text beside a block and a second block are part of the answer,
+  so don't pass on the first `reply` call's text in its place. Count where a block ends
+  (`unwrapToolTextBlocks` in `fenced.ts`), and don't scan for it: `scanFences` ends a block at the first
+  bare fence inside it, and the models open code blocks inside their answer with a bare ```` ``` ```` line
+  (20 of 38 answers). Of the bare fences that close no block inside, the last one closes the ```` ```reply
+  ```` block when their number is odd, and an even number means that it never closed. One rule ends a block
+  earlier: a block that holds no block ends at its first bare fence when a blank line follows that fence.
+  The model closed the block there, and a call comes after it (20 of the 33 live replies with a call after a
+  block; the other 13 hold a code block and end at their own closing fence), or more of the reply's text.
+  Don't ask for a tool block after the blank line: where a sentence and a sample between bare fences come
+  after it, the count to the last bare fence takes the block's fence and the sample's opening fence for a
+  pair, and the sample's lines go out as the text beside the call (a `claude-sonnet` reply of Dec 13). A
+  sample's own opening fence has the sample's first line after it, in each of the 40 live blocks that hold a
+  sample and no other block (§69 F191, F192). The words after `reply` on the opening line are the block's
+  first line. At the block's own level, skip a block of the other fence character (`~~~` … `~~~`) and a
+  `<tool_response>` element whole when they close: the backtick fences inside them are their text, and
+  counted, two of them end the block inside a tilde block that follows it, where a guide's `rm -rf dist` is
+  then a call, or put its end after the call that an invented result follows (§69 F192). An element closes
+  only ahead of the next ```` ```reply ```` opener at the block's level: an opening tag in one block and a
+  closing tag in a later one are no element, and skipped as one they take the first block's fence and the
+  call between the two blocks with them. Parse the calls with the request's own list, in the reply without
+  its blocks that closed (`withoutReplyBlocks`). Don't give the parser the shown list: a block then counts
+  as a call, and beside one the parser reads no call that ends in native markup without a closing fence and
+  none in the JSON or ```` ```tool_call ```` form, compares a restated call with the block, and the document
+  guard counts one call more. Don't give it the blocks that closed either: a tool block inside one is an
+  example in the answer. A block that never closed stays in the parser's text as it was written, without its
+  samples between bare fences, and a tool block inside it nests. The scanner can still end such a block at a
+  place that the count did not take for its end (a closer glued to a line, a fence inside a
+  `<tool_response>` element, the bare fence after a longer opener that never closed), and the tool block
+  after that place is then a call of the handler's reading. Don't confirm such a call with
+  `withReplyOpenersAlone`: that reading has the same lines for the block, so it is no second reading. A call
+  that the handler doesn't read in the text ahead of the first block that never closed goes out only where
+  the reading without the tool passes on the same calls, as for a closer glued to a line, and otherwise the
+  reply is read as without the tool: with the scanner's end for such a block, `rm -rf dist` after "Don't run
+  it yet" is a call, where the proxy at `82177f0` asks about it (§69 F194). The blocks that are left out are
+  read in three places only: between two copies of a restated call, for the correction that the model wrote
+  there (`leftOut`); by the document guard, which measures the text of each block in the block's place, as
+  for the same reply written as prose (`textAroundToolCalls`), and counts the tool blocks of the reading
+  without the tool where that reading is a document with the handler's first call as its first tool block
+  and more tool blocks than the count has (a README in two blocks, an example after each and a sample of
+  output at the end has one call for the count, and its `npm install` is an example); and for the text
+  beside the call, which is the reply up to the call that was read, with its blocks replaced by their text
+  (`textAheadOfFirstToolCall`). What the model wrote after the call, for the next request's note, is found
+  in the reply as written (`textAfterFirstToolCall`), and the output ceiling measures the reply as written
+  too, so `finish_reason` is the same with the option on and off (§69 F192, F193). The count and the scanner
+  place a tool block differently in three forms: a block that never closed and then a tool block; a block, a
+  call and a bare fence after the call, which is the call's own closing fence when its opener follows prose
+  on its line; and an answer's sample between bare fences. An example and a call have the same fence lines
+  there, so don't decide those forms with one reading: the scanner alone runs an answer's example (9 of the
+  live answers to "How do I write a fenced code block in Markdown […] Don't run anything"), and the count
+  alone returns a call as text. `parseReply` reads such a reply as without the tool too
+  (`readWithoutReplyTool`), and where the two readings differ in the calls that go to the client
+  (`readsTwoWays`) the handler asks the model once, with the re-ask for a call that couldn't be read. Where
+  it can't ask (`M365_NO_FENCE_RETRY=1`, or the reply is itself the answer to a re-ask or a forcing retry)
+  it reads the reply as without the tool. Don't pass on a call that only the count has: where the reading
+  without the tool passes on none, the handler's call goes to the client only when a reading of the scanner
+  has it as its first tool block, in a document or with the words of a block's opening line on a line of
+  their own (`withReplyOpenersAlone`), and otherwise the reply is read as without the tool. When the model
+  answers the question without a call, the first reply's call is passed on under the same condition, the
+  block in question not counted, and otherwise the reply goes out as text: the count then took two tool
+  blocks into a block, and the question was about one. Pass that call on only where the reading without the
+  tool passes on a call of the reply itself. Where that reading has none (a document, or a reply that it
+  returns as text), a request without the option runs nothing of the reply, so the reply goes out as text:
+  after "I did not mean to run anything", a guide's last example (`rm -rf dist`) is not run. The cut at a
+  `<tool_response>` reads where a block ends in the whole reply and is made only where the cut reply still
+  holds a call, and the early stop reads the reply both ways and stops at the earlier of the two places. The
+  question costs an upstream turn: those 9 of the 42 distinct answers to that request, and each model that
+  was asked live answered that it had not meant to run anything (7 of 7, §69 F194, F195). With
+  `M365_ALLOW_MULTI_TOOL` every call of the handler's reading goes out, so don't pass on its calls after
+  those that the reading without the tool passes on unless the reading with the words on their own line
+  passes on the same calls. Read a text with more than 64 ```` ```reply ```` opening lines as it is written
+  (`MAX_REPLY_BLOCKS` in `tools.ts`): `scanFences` reads to the end of the text for each block that never
+  closed and ends in a closer glued to a line, and without the limit 2,000 such blocks in 50,000 characters
+  take the handler 2.9 s; no live reply holds more than one opening line. Nothing is added to an empty tool
+  list, and a request's own tool named `reply`, in any letter case, is that request's, whose calls go to the
+  client (`isSyntheticReply`). `scripts/reply-tool-probe.mjs` repeats the runs (E-REPLY).
 - **Array/object tool params come back in two shapes; the parser reads both.** The tools block shows
   `edits: <edits>`. Opus writes inline JSON (`edits: [{…}]`); Sonnet 4.6 writes a YAML block list under
   an empty `edits:`, which used to arrive as `edits: []` — 44 of its 47 pi `edit` calls, each a wasted
