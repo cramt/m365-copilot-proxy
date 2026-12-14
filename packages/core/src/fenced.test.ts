@@ -887,6 +887,15 @@ describe("defaultFramingForTone", () => {
     expect(defaultFramingForModel("gpt-6.3-astra")).toBe("relay_batch");
   });
 
+  it("gives gpt-6.2 relay_batch: it tied relay on solves and took 19% fewer bench turns, 41% fewer in pi (§71 F206)", () => {
+    // The `<system>`-tagged framings, baseline among them, gave up on 25 of 50 tasks (F205).
+    expect(defaultFramingForTone("Gpt_62_Chat")).toBe("relay_batch");
+    expect(defaultFramingForModel("gpt-6.2")).toBe("relay_batch");
+    // The other chat tones keep baseline.
+    expect(defaultFramingForTone("Gpt_5_5_Chat")).toBeUndefined();
+    expect(defaultFramingForModel("gpt-5.5")).toBeUndefined();
+  });
+
   it("gives both Opus models relay_batch — no jailbreak trips, and fewest turns (§24 F56, F60)", () => {
     // minimal 12/30 and baseline 8/30 tasks Disengaged, the user-voice relays 0.
     // relay_batch: 2.30 turns per bench task vs relay's 3.65 — and Opus 5.5's

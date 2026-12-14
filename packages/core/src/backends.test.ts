@@ -73,6 +73,12 @@ describe("model IDs with a backend", () => {
     expect(ids).toContain("gpt-6.2-astra(chat)_272k_credit");
   });
 
+  it("lists gpt-6.2 on Chat with the GPT-6.x window and without _credit: the selector's GPT-6.2 item carries no credits mark (§71)", () => {
+    const ids = listModelEntries(["chat"]).map(formatModelId);
+    expect(ids).toContain("gpt-6.2(chat)_272k");
+    expect(resolveModelRoute("gpt-6.2(chat)_272k")).toMatchObject({ backend: "chat", model: "gpt-6.2" });
+  });
+
   it("lists only real Chat models, and every listed ID routes back to its entry", () => {
     process.env.M365_BACKENDS = "chat,cowork,code";
     const chatIds = new Set(getAvailableModels());
