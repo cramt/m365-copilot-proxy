@@ -2542,7 +2542,9 @@ export async function handleChatCompletion(
           if (!p.text.startsWith(sent)) log.info(`Streamed prefix diverged from final text (sent ${sent.length}, final ${p.text.length} chars) — not re-sending to avoid duplication`);
           if (remainder) send({ ...base, choices: [{ index: 0, delta: { content: remainder }, finish_reason: null }] });
           const finish = outputFinishReason(p.measured ?? p.text, chat);
-          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }], ...(includeUsage ? { usage: usage(p.text, finish) } : {}) });
+          // A "length" answer carries its usage even unasked: pi with supportsUsageInStreaming:false
+          // sends no include_usage, reads the missing usage as 0 output, and drops the answer.
+          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }], ...(includeUsage || finish === "length" ? { usage: usage(p.text, finish) } : {}) });
         }
       } catch {
         // client likely disconnected mid-emit — nothing more to do

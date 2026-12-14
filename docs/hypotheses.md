@@ -1384,7 +1384,12 @@ turns): `length` + estimated usage → empty; `length` + usage at the asked limi
 the whole answer, "Response was truncated" on stderr, exit 1, one call. **Fix:** a
 `length` answer reports `completion_tokens` = the client's `max_completion_tokens`
 (or `max_tokens`), the schema keeps `max_completion_tokens`
-(test: "reports the client's output limit as reached").
+(test: "reports the client's output limit as reached"). **Second half (same day, live):** the fix alone still lost a
+39,939-char and a 93,513-char Astra answer, because the user's pi config sets
+`compat.supportsUsageInStreaming: false`: pi sends no `include_usage`, the stream carried no
+usage, and pi recorded 0 output (session file: `stopReason: length`, `usage.output: 0`,
+then a `context_edit` dropping it). A streamed `length` answer now carries its usage even
+unasked.
 
 **Raw data.** `scripts/input-size-out/<ts>/`, `scripts/output-ceiling-out/<ts>/`.
 

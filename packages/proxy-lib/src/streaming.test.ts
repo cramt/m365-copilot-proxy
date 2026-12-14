@@ -595,11 +595,11 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
     // pi reads a "length" stop below its own output limit as a context overflow: it drops the
     // answer, and under `pi -p` it prints nothing (Dec 14 2026, a 12,151-char review lost).
     it.skipIf(!(ceiling >= 100))(`reports the client's output limit as reached on a "length" answer, stream=${stream}`, async () => {
-      const send = async (reply: string, limits: { max_completion_tokens?: number; max_tokens?: number }) => {
+      const send = async (reply: string, limits: { max_completion_tokens?: number; max_tokens?: number }, askUsage = true) => {
         scripted.queue = [{ fullText: reply }];
         const response = await handleChatCompletion(ChatCompletionRequest.parse({
           model: "gpt-5.6-think-deeper", stream, ...limits,
-          ...(stream ? { stream_options: { include_usage: true } } : {}),
+          ...(stream && askUsage ? { stream_options: { include_usage: true } } : {}),
           messages: [{ role: "user", content: "write the review" }],
         }), new SessionPool());
         if (!stream) {
@@ -622,6 +622,9 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       expect(cut.content).toBe(long);
       // The older name of the same limit.
       expect((await send(long, { max_tokens: 9000 })).completion).toBe(9000);
+      // Usage not asked for (pi with supportsUsageInStreaming:false): a "length" answer still carries it.
+      expect((await send(long, { max_completion_tokens: 16384 }, false)).completion).toBe(16384);
+      if (stream) expect((await send("A short answer.", { max_completion_tokens: 16384 }, false)).completion).toBeUndefined();
       // No limit asked: the estimate stands.
       expect((await send(long, {})).completion).toBeLessThan(16384);
       // An answer under the ceiling keeps its estimate.
