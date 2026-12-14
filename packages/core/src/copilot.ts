@@ -162,6 +162,19 @@ const MODEL_TONES: Record<string, string> = {
   "gpt-6.2-sol": "Gpt_62_Sol_Reasoning",
   "gpt-6.2-astra": "Gpt_62_Astra_Reasoning",
 
+  // GPT-6.3 Astra. StreamHub's validator rejected the tone on 2026-11-17 (docs
+  // §45 F121); on 2026-12-14 it served a premium account on Chathub's included
+  // and paid scenarios and over StreamHub, and self-IDed as the GPT-6 reasoning
+  // model with a 2025-12 cutoff. The web client's model selector doesn't list
+  // it. A non-premium account is refused it on both scenarios
+  // (`PremiumModelUnavailableForLicense`), and that account's metering map
+  // carries `GPT63AstraQuery*` at 0; a premium account's maps have no such
+  // key, and its turns lowered none (docs §70 F196). Routed on the included
+  // scenario, like GPT-6.2 Astra. The tool agent serves it on both scenarios on
+  // a premium account, and a non-premium account gets the licence refusal with
+  // the agent too, not the dead route (F197), so it is in neither agent set.
+  "gpt-6.3-astra": "Gpt_63_Astra_Reasoning",
+
   // GPT-6 Astra, a usage-billed (Copilot credits) model. Gated like
   // `Gpt_6_Reasoning`: the BotConnection apology on the included scenario,
   // served on the paid one (PAID_SCENARIO_TONES) and over StreamHub (F121). The
@@ -671,7 +684,7 @@ export function meteredBudgetOf(model: string): MeteredBudget | null {
   return null;
 }
 
-/** The env var naming a budget's fallback model. GPT-6.1 Sol's and GPT-6.2 Sol's budgets have none. */
+/** The env var naming a budget's fallback model. The GPT-6.x Sol and GPT-6.3 Astra budgets have none. */
 export const PRIORITY_ACCESS_FALLBACK_ENV: Readonly<Partial<Record<MeteredBudget, string>>> = {
   opus: "M365_OPUS_FALLBACK_MODEL",
   "sonnet-5.5": "M365_SONNET_FALLBACK_MODEL",

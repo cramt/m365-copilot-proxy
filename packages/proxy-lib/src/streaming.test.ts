@@ -3151,6 +3151,16 @@ describe("Priority access (Opus 5.5, Sonnet 5.5): OutOfCredits, remembering it, 
     expect(usage.x_m365_gpt62sol_daily_remaining).toBe(39);
     expect(usage.x_m365_gpt62sol_weekly_remaining).toBe(71);
     expect(usage.x_m365_opus_daily_remaining).toBeUndefined();
+    expect(usage.x_m365_gpt63astra_daily_remaining).toBeUndefined();
+  });
+
+  it("reports GPT-6.3 Astra's allowances in usage when the map has them (§70 F196)", async () => {
+    // Both keys at 0, as a non-premium account's map had them on 2026-12-14.
+    scripted.queue = [{ fullText: "```bash\nls\n```", metering: { GPT63AstraQueryDaily: 0, GPT63AstraQueryWeekly: 0 } }];
+    const usage = (await (await send("gpt-6.3-astra")).json()).usage;
+    expect(usage.x_m365_gpt63astra_daily_remaining).toBe(0);
+    expect(usage.x_m365_gpt63astra_weekly_remaining).toBe(0);
+    expect(usage.x_m365_gpt62sol_daily_remaining).toBeUndefined();
   });
 
   it("keeps the Sonnet 5.5 and Opus walls apart", async () => {

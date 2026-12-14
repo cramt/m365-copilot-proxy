@@ -882,6 +882,11 @@ describe("defaultFramingForTone", () => {
     }
   });
 
+  it("gives gpt-6.3-astra relay_batch: it tied relay on solves and took 26% fewer bench turns (§70 F200)", () => {
+    expect(defaultFramingForTone("Gpt_63_Astra_Reasoning")).toBe("relay_batch");
+    expect(defaultFramingForModel("gpt-6.3-astra")).toBe("relay_batch");
+  });
+
   it("gives both Opus models relay_batch — no jailbreak trips, and fewest turns (§24 F56, F60)", () => {
     // minimal 12/30 and baseline 8/30 tasks Disengaged, the user-voice relays 0.
     // relay_batch: 2.30 turns per bench task vs relay's 3.65 — and Opus 5.5's

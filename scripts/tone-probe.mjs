@@ -112,6 +112,14 @@ const TONES = [
   { tone: "Gpt_6_Astra_Reasoning", note: "included scenario: expect the BotConnection apology", ...INCLUDED },
   { tone: "Gpt_6_Astra_Reasoning", note: "gpt-6-astra — PAID scenario: expect DeepLeo (uses credits)", ...PAID },
 
+  // GPT-6.3 Astra (§70): StreamHub's validator rejected it on 2026-11-17 (§45
+  // F121); on 2026-12-14 it was LIVE on both scenarios on a premium account,
+  // whose metering map has no GPT63AstraQuery key, and a non-premium account
+  // was refused it on both (PremiumModelUnavailableForLicense). The web client's
+  // model selector doesn't list it. The proxy routes it on the included scenario.
+  { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — included scenario: expect DeepLeo on a premium account, PremiumModelUnavailableForLicense on a non-premium one", ...INCLUDED },
+  { tone: "Gpt_63_Astra_Reasoning", note: "PAID scenario: serves too on a premium account", ...PAID },
+
   // Claude_Fable: present in the real web client's tone list (§12.6 decompile)
   // alongside Claude_Sonnet. It self-identified as GPT-5 for months (§10), so it
   // stayed out of MODEL_TONES; it serves Fable 5.1 now and is mapped as

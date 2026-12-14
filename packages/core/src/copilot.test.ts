@@ -279,6 +279,27 @@ describe("GPT-6.2 Sol and Astra, GPT-6 Astra, Claude Fable (§45)", () => {
   });
 });
 
+describe("GPT-6.3 Astra (§70)", () => {
+  it("routes gpt-6.3-astra on the included scenario, with no budget in meteredBudgetOf", () => {
+    // Both scenarios served it on a premium account, whose metering map has no GPT63AstraQuery
+    // key; a non-premium account is refused it on both (F196).
+    expect(getAvailableModels()).toContain("gpt-6.3-astra");
+    expect(getToneForModel("gpt-6.3-astra")).toBe("Gpt_63_Astra_Reasoning");
+    expect(PAID_SCENARIO_TONES.has("Gpt_63_Astra_Reasoning")).toBe(false);
+    expect(getScenarioForModel("gpt-6.3-astra")).toEqual(INCLUDED);
+    expect(meteredBudgetOf("gpt-6.3-astra")).toBeNull();
+  });
+
+  it("sends its tool requests with the agent, which served it on both scenarios (F197)", () => {
+    resetAgentRoutes();
+    expect(AGENTLESS_TOOL_TONES.has("Gpt_63_Astra_Reasoning")).toBe(false);
+    expect(PREMIUM_ONLY_AGENT_TONES.has("Gpt_63_Astra_Reasoning")).toBe(false);
+    expect(toneUsesToolAgent("Gpt_63_Astra_Reasoning")).toBe(true);
+    expect(requestUsesAgent("gpt-6.3-astra", true)).toBe(true);
+    expect(requestUsesAgent("gpt-6.3-astra", false)).toBe(false);
+  });
+});
+
 describe("Opus routing", () => {
   afterEach(() => {
     delete process.env.M365_SCENARIO;
@@ -386,13 +407,15 @@ describe("Opus routing", () => {
     delete process.env.M365_SONNET_FALLBACK_MODEL;
   });
 
-  it("has no fallback for GPT-6.1 Sol's or GPT-6.2 Sol's budget, whatever the other variables say", () => {
+  it("has no fallback for the GPT-6.x Sol or GPT-6.3 Astra budgets, whatever the other variables say", () => {
     expect(PRIORITY_ACCESS_FALLBACK_ENV["gpt-6.1-sol"]).toBeUndefined();
     expect(PRIORITY_ACCESS_FALLBACK_ENV["gpt-6.2-sol"]).toBeUndefined();
+    expect(PRIORITY_ACCESS_FALLBACK_ENV["gpt-6.3-astra"]).toBeUndefined();
     process.env.M365_OPUS_FALLBACK_MODEL = "claude-opus-4.8";
     process.env.M365_SONNET_FALLBACK_MODEL = "claude-sonnet-5";
     expect(priorityAccessFallbackModel("gpt-6.1-sol")).toBeNull();
     expect(priorityAccessFallbackModel("gpt-6.2-sol")).toBeNull();
+    expect(priorityAccessFallbackModel("gpt-6.3-astra")).toBeNull();
     delete process.env.M365_OPUS_FALLBACK_MODEL;
     delete process.env.M365_SONNET_FALLBACK_MODEL;
   });
