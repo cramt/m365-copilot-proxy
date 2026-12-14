@@ -108,6 +108,13 @@ obeys the note: under relay_batch GPT-6.1 Sol went into its sandbox on 0/40 task
 earlier bench and pi), GPT-6 Sol on 6/20 (25/100 overall), and under `honest` 3/40 vs
 17/20. The user-voice note is what makes both solve; how literally a model takes it is per model, and
 doesn't cost solves either way.
+GPT-6.3 Astra (hyp §70) serves premium accounts only. Benched with the agent on a premium account, on the
+included scenario, it gave up and tripped the jailbreak classifier under the `<system>`-tagged framings, as
+GPT-6 Sol did with the agent (22 of 50 tasks failed there, hyp §23 F51), on fewer tasks: the five
+`<system>`-tagged framings of eight gave up on 6 of 50 tasks ("I can't access or modify the project files
+in this session") and tripped the classifier 10 times, and the three user-voice ones did neither. Its
+finalists, `relay_batch` and `relay`, solved 20/20 bench tasks and 10/10 real-pi runs each, and
+`relay_batch` took 26% fewer bench turns (p = 10⁻⁵), so it defaults to `relay_batch`.
 
 ## Claude Opus: when every framing solves, count the Disengages
 
@@ -204,7 +211,7 @@ the harness's own system prompt becomes `<harness_system_prompt>`.
 **The default is model-aware** (`defaultFramingForModel`, falling back to `defaultFramingForTone`).
 `Claude_Opus` (Opus 4.8 and 5.5), `Claude_Sonnet` (as Sonnet 4.6), `Gpt_6_Reasoning`,
 `Gpt_6_Sol_Reasoning` (hyp §28) and
-`Gpt_61_Sol_Reasoning` (GPT-6.1 Sol, hyp §27) and `Gpt_5_6_Reasoning` (GPT-5.6 Think Deeper, hyp §58 F159: 20/20 at 2.30 turns a task vs relay's 2.85 and baseline's 19/20) → `relay_batch`; Sonnet 5 (`claude-sonnet-5`, its own `Claude_Sonnet_5` tone since 2026-10-06) and
+`Gpt_61_Sol_Reasoning` (GPT-6.1 Sol, hyp §27), `Gpt_5_6_Reasoning` (GPT-5.6 Think Deeper, hyp §58 F159: 20/20 at 2.30 turns a task vs relay's 2.85 and baseline's 19/20), `Gpt_63_Astra_Reasoning` (GPT-6.3 Astra, hyp §70 F200), `Claude_Auto` (hyp §62 F176), and unbenched `Gpt_62_Sol_Reasoning`, `Gpt_62_Astra_Reasoning`, `Gpt_6_Astra_Reasoning` and `Claude_Fable` (hyp §45) → `relay_batch`; Sonnet 5 (`claude-sonnet-5`, its own `Claude_Sonnet_5` tone since 2026-10-06) and
 Sonnet 5.5 (`claude-sonnet-5.5`, `Claude_Sonnet` on the paid scenario, keyed on the model ID;
 inherits Sonnet 5's relay, hyp §26) → `relay` — though on the bench relay_batch cut its turns by a
 third (3.35 → 2.20, 40/40, both paths, hyp §30); real pi decides, ~90 budget units. **Every other model keeps `baseline` byte-for-byte** (including

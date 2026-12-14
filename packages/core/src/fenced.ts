@@ -715,6 +715,15 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  benched best on it, and the harness runs used it — Codex on GPT-6.2 Sol 3/3,
  *  Claude Code and Codex on Fable 3/3 each, over StreamHub (docs §45 F123).
  *
+ *  `Gpt_63_Astra_Reasoning` (gpt-6.3-astra) defaults to `relay_batch`, benched
+ *  with the agent on a premium account, the only kind served, on the included
+ *  scenario (docs §70). Of eight framings, the `<system>`-tagged ones gave up on
+ *  6 of 50 tasks ("I can't access … the project files") and tripped the
+ *  JailBreak Classifier 10 times; the user-voice ones did neither. The
+ *  finalists, relay_batch and relay, solved 20/20 on the bench and 10/10 in real
+ *  pi each; relay_batch took 26% fewer bench turns (2.10 vs 2.85 per task,
+ *  p = 10⁻⁵) and 14% fewer in real pi (3.0 vs 3.5, p = 0.008).
+ *
  *  `Claude_Auto` (`claude-auto`, Opus 5.5 by self-ID, over StreamHub) defaults to
  *  `relay_batch`, Opus's own default: it runs agent-less, next to M365's code
  *  interpreter, which the user-voice note tells it not to use. 10/10 on the
@@ -734,6 +743,7 @@ export function defaultFramingForTone(tone?: string): string | undefined {
   if (tone === "Gpt_62_Sol_Reasoning") return "relay_batch";
   if (tone === "Gpt_62_Astra_Reasoning") return "relay_batch";
   if (tone === "Gpt_6_Astra_Reasoning") return "relay_batch";
+  if (tone === "Gpt_63_Astra_Reasoning") return "relay_batch";
   if (tone === "Claude_Fable") return "relay_batch";
   return undefined;
 }

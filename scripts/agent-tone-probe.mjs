@@ -99,6 +99,9 @@ export const DEFAULT_CELLS = [
   // one (#23) — the proxy learns which at runtime (PREMIUM_ONLY_AGENT_TONES).
   { tone: "Gpt_6_Sol_Reasoning", note: "gpt-6-sol — agent only on a premium account" },
   { tone: "Gpt_61_Sol_Reasoning", note: "gpt-6.1-sol — agent only on a premium account", ...INCLUDED },
+  // Serves with the agent on a premium account; a non-premium account is
+  // refused the model by licence, with the agent too (§70 F197).
+  { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — premium accounts only, the agent on both scenarios", ...INCLUDED },
   // One tone, two models agent-less: Sonnet 4.6 included, Sonnet 5.5 paid
   // (§26). Sonnet 5 has its own tone now, paid only (included is Sonnet 4.6).
   { tone: "Claude_Sonnet", note: "claude-sonnet (Sonnet 4.6 agent-less)", ...INCLUDED },

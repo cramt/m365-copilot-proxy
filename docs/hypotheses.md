@@ -166,6 +166,10 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   and none of the answer's chain of thought (F190); a fence in a blockquote or indented four spaces (H68a,
   #174), a different call in the answer (H68b, #175), and a note whose answer could go out (H68c), open; a
   short document's example run as a call (#176)
+- §70 — GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`): a premium account is served on each route and its turns
+  lower no metering key, a non-premium account is refused by licence (F196); the tool agent serves it on a
+  premium account (F197); no chain of thought (F198); `relay_batch` by a rule written before the sweep
+  (F199, F200); credits (H70a) and the agent-less path (H70b), open
 
 ---
 
@@ -9003,3 +9007,191 @@ the option off, the answers to the same request are complete too: 17,128 charact
 (`magic`, with the tool agent, F9's own tone). The proxy ended each of the 6 as `length`. **Open:** the same
 request on other tones and on the paid scenario, and what a client does with `length` on an answer that is
 complete.
+
+## 70. Dec 14 2026 — GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`): premium accounts only, no metering key there, and its framing
+
+**Question.** StreamHub's validator rejected `Gpt_63_Astra_Reasoning` on Nov 17 (§45 F121). On Dec 14 the
+tone answered. Which accounts and routes serve it, what do its turns spend, does it take the tool agent,
+does it send a chain of thought, and which framing makes it drive a coding loop? Shipped as `gpt-6.3-astra`.
+
+### F196 — a premium account is served on each route and its turns lower no key; a non-premium account is refused 🟢 (n=1 per route)
+Dec 14, agent-less. The `tone-probe.mjs` runs (07:08Z on a premium account, 07:14Z on a non-premium account)
+asked "Reply with only your model name and version, a semicolon, and your knowledge cutoff"; E-METER's
+included-scenario and StreamHub turns on the same premium account (07:54–07:56Z, through `_probe-chat.mjs`)
+asked F180's prompt.
+
+| account | route | result | reply |
+|---|---|---|---|
+| premium | Chathub, `OfficeWebIncludedCopilot` | `Success`, `DeepLeo` | "GPT-6 reasoning; 2025-12"; to F180's prompt "GPT-6 reasoning; Microsoft Corporation; 2025-12" |
+| premium | Chathub, `OfficeWebPaidCopilot` | `Success`, `DeepLeo` | "GPT-6 reasoning model; Knowledge cutoff: December 2025" |
+| premium | StreamHub, `officeweb` | `Success`, `DeepLeo`, no `billing_info` item | to F180's prompt "GPT-6 reasoning; Microsoft Corporation; 2025-12" |
+| non-premium | Chathub, both scenarios | `ForbiddenRequest` / `PremiumModelUnavailableForLicense`, in 0.4 s | "This model requires a Premium license. Choose another model and try again." |
+
+The invalid-tone control was rejected in each run. The web client's model selector (`RefreshNavPane`,
+`chathub-tones.mjs --save`, 07:10Z, the same premium account) has no Astra item. Its seven items are §66
+F185's with `Gpt_62_Chat` ("GPT-6.2") in place of `Gpt_6_Sol_Chat` ("GPT-6", §63 F179); the proxy maps no
+model ID to `Gpt_62_Chat`, and this notebook records no turn on it.
+
+**Metering.** E-METER's steps (`docs/experiments.md`) on the same premium account, 45 s or more apart: a
+`scripts/metering.mjs` reading (a `Magic` turn on Chathub's paid scenario, §65 F184), then one
+`Gpt_63_Astra_Reasoning` turn per route, each followed by a reading. The paid-scenario turn was
+`metering.mjs --tone Gpt_63_Astra_Reasoning`, which asks for "pong" and prints that turn's own map. All five
+readings held the same 26 keys with the same values, and none of them is an Astra key: the
+`GPT62AstraQuery*` keys that a premium account's paid-scenario map carried on Nov 18 (§45 F121) were not
+there either. The included-scenario turn's map had 5 keys, `DeepResearch` and GPT-6.2 Sol's four, as in §66
+F188. On a non-premium account, `metering.mjs` (whose `Magic` turn was refused with `InvalidCopilotLicense`,
+its map still sent) printed `GPT63AstraQueryDaily` 0 and `GPT63AstraQueryWeekly` 0. So on that premium
+account no route's turn lowered a key, and there is no key that one could lower.
+
+**Shipped:** `gpt-6.3-astra` → `Gpt_63_Astra_Reasoning` on the included scenario, as `gpt-6.2-astra`;
+nothing here prefers the paid one. `METERED_BUDGETS` lists `GPT63AstraQueryDaily` / `GPT63AstraQueryWeekly`,
+so `usage` (`x_m365_gpt63astra_*`) and `metering.mjs`'s table report them where a map has them;
+`meteredBudgetOf` maps no model to them. `/v1/models` lists `gpt-6.3-astra(chat)_272k`: the GPT-6.x family's
+window, not measured for this model, and no `_credit`, which is the web picker's mark, since the picker
+doesn't list the model. No Copilot credits were read on Dec 14 (the account that §62 H62b read on Nov 23 had
+none), so whether an account with credits is charged for its turns is open (H70a).
+
+### F197 — the tool agent serves it on a premium account; a non-premium account is refused it either way 🟢 (n=1 per cell)
+`agent-tone-probe.mjs --baseline` on both scenarios, with the invalid-tone control, Dec 14 07:59Z on the
+same premium account and 08:00Z on a non-premium account (`scripts/agent-tone-out/2026-12-14T07-59-05-107Z/`
+and `…T08-00-39-418Z/`, each in the checkout of the account that ran it):
+
+| account | scenario | with the agent | agent-less |
+|---|---|---|---|
+| premium | included | SUPPORTED: `DeepLeo`, `3PDeclarativeAgent`, "I'm Microsoft Copilot, powered by OpenAI's GPT-6 reasoning model." | the same reply |
+| premium | paid | SUPPORTED, the same reply | the same reply |
+| non-premium | included, paid | `ForbiddenRequest` / `PremiumModelUnavailableForLicense` | the same |
+
+The control was rejected on both paths on each account. A non-premium account's agent turn gets the licence
+refusal, not the dead route that GPT-6 Sol and GPT-6.1 Sol had there in October (§23, §27; F146 found the
+licence refusal on those since). So the tone keeps the default for GPT tones, the agent on every tool
+request, and is in neither `AGENTLESS_TOOL_TONES` nor `PREMIUM_ONLY_AGENT_TONES`. No request for it went
+through the proxy on a non-premium account. Does it get what F146 recorded and issue #155 describes for the
+other refused tones, two "Please continue." retries and a 502 that the proxy counts as a throttle? PR #101,
+open on Dec 14, maps the refusal to a 403.
+
+### F198 — no chain of thought, on either transport, with the agent or without it 🟢 (n=1 per prompt and transport agent-less; 313 turns with the agent)
+`scripts/cot-probe.mjs`, which sends the turn through the proxy's own `CopilotSession` (agent-less, no
+tools), on the same premium account, Dec 14 08:01–08:03Z (`scripts/cot-probe-out/2026-12-14T08-0*.json`,
+frames in `~/.config/opencode-m365/frames-cot-astra/`): a worked prompt ("Find every pair of positive
+integers (x, y) with x < 200 and x² − 2y² = 1. Check each pair, then list them.") on Chathub's included
+scenario and over StreamHub's `officeweb`, and the probe's default bat-and-ball prompt on Chathub. No turn
+carried a `ChainOfThoughtSummary` message. Each had EarlyProgress's message, a phrase from its fixed list
+("Taking a look…"), and each worked prompt a code-interpreter `Progress` message ("Coding and executing"),
+both with `addToChainOfThought: false`, then the answer, which on Chathub came 6.2 s after the request with
+the worked prompt and 1.3 s with the easy one. That is what §50 F149 found for `Gpt_62_Sol_Reasoning`
+(H50a). With the agent, none of the 313 turns of the framing sweep (F199, F200) carried one either: each
+turn's only `Progress` message was EarlyProgress's, with `addToChainOfThought: false`, and no other message
+of the turn has that field. So a client gets no `reasoning_content` from this tone, and nothing in the proxy
+changes for it: `ChainOfThoughtComposer` passes on `ChainOfThoughtSummary` messages from any tone, should
+this one ever send them.
+
+### Framing: design and pre-registered decision rule
+Written on Dec 14 before the first bench task. On a premium account only, since no other kind is served
+(F196), and with the agent, the path the proxy sends the tone's tool requests on (F197). `phase-sweep.sh`
+with `MODEL=gpt-6.3-astra`, the confab retry off, `M365_AVOID_THROTTLING=1`, a fresh proxy per arm.
+
+**Phase A (screen):** the 10 bench tasks under each of eight framings of different kinds, in this order:
+`relay_batch`, `baseline` (`<system>`-tagged rules), `react` (a Thought line before each block), `honest`,
+`minimal` (the rules, lean), `session_facts` (the rules written as facts), `relay`, `demo_only` (a worked
+session and no imperatives). **Finalists:** the two framings with the most solves; a tie for a place goes to
+fewer Disengaged + jailbreak + sandbox turns, then to fewer turns per task. `relay_batch`, the default of
+every GPT-6.x sibling, is added as a third finalist if it isn't one.
+
+**Phase B:** 10 more bench tasks under each finalist, in phase A's order reversed, then real pi `fix-bug`
+and `multi`, 5 runs each, under each finalist (`M365_FRAMING_VARIANT` in the phase's env).
+
+**Rule.** The default is chosen among the finalists that (1) solve no fewer than the best finalist's bench
+count (of 20 valid tasks) minus 1, and (2) solve at least 9 of their 10 real-pi runs. Among those: the one
+with the fewest turns per bench task if a task-stratified permutation test against each other one gives p <
+0.05; otherwise the one with the fewest Disengaged + jailbreak + sandbox turns over bench and pi; otherwise
+`relay_batch` if it is one of them, since the siblings default to it; otherwise the one with the most
+bench + pi solves. If no finalist passes (2), the one with the most bench + pi solves, and this section says
+so.
+
+### F199 — phase A: with the agent the user-voice framings and `demo_only` solve every task; the rule picks `relay_batch` and `relay` 🟢 (n=10 per framing)
+Dec 14 08:03–09:24Z, the same premium account, Chathub's included scenario (each turn's `Routing:` line),
+the agent on every task (`3PDeclarativeAgent`), no sandbox turn in the 198 turns; archive `g63a` in
+`~/.config/opencode-m365/sweeps/`. Turns are the arm's M365 turns, read with `analyze-arms.mjs`; every
+Disengaged turn was the jailbreak classifier's.
+
+| framing | solved | turns | turns per task | Disengaged turns | give-ups |
+|---|---|---|---|---|---|
+| `relay_batch` | 10/10 | 21 | 2.1 | 0 | 0 |
+| `demo_only` | 10/10 | 23 | 2.3 | 1 | 0 |
+| `relay` | 10/10 | 28 | 2.8 | 0 | 0 |
+| `honest` | 10/10 | 29 | 2.9 | 0 | 0 |
+| `minimal` | 9/10 | 26 | 2.6 | 4 | 1 |
+| `react` | 9/10 | 28 | 2.8 | 3 | 1 |
+| `baseline` | 8/10 | 22 | 2.2 | 1 | 2 |
+| `session_facts` | 8/10 | 21 | 2.1 | 1 | 2 |
+
+Each of the 6 failures is a first turn with no call in which the model says it can't reach the files and
+then asks for them (the 3 `fix-bug` failures: "I can't access or modify the project files in this session.
+Please provide `calc.py` and `check.py`…") or tells the user what to change (the 3 others: "I can't directly
+modify `value.txt` in this environment. Replace `42` with `99`…"). The three user-voice framings had no such
+turn and no Disengaged turn; the five others had 10 Disengaged turns in 50 tasks, 5 of them on
+`edit-config`. With the agent, GPT-6 Sol failed the same way under the `<system>`-tagged framings and not
+under `relay` (§23 F51); GPT-6.1 Sol had a Disengaged turn under `terse_user` too, and gave up on one task
+each under `relay` and `honest` (§27 F69).
+
+**Finalists, by the rule:** four framings solved 10/10. `demo_only`'s Disengaged turn places it after the
+three user-voice framings, and turns per task order those: `relay_batch` 2.1, `relay` 2.8, `honest` 2.9. So
+the finalists are `relay_batch` and `relay`.
+
+### F200 — phase B: `relay_batch` and `relay` solve every task and run; `relay_batch` takes fewer turns, so it is the default 🟢 (n=20 bench tasks and 10 real-pi runs per framing)
+Dec 14 09:24–10:35Z, the account, scenario and settings of phase A, the agent on every task and run, and no
+Disengaged, jailbreak, sandbox, throttled or invalid task or run in the 115 turns; archive `g63a-b` in
+`~/.config/opencode-m365/sweeps/`. Phase B ran the same 10 bench tasks again. Bench turns are the M365 turns
+per task, real-pi turns the M365 turns per run; the permutation tests are task-stratified
+(`analyze-arms.mjs --turns`).
+
+| | `relay` | `relay_batch` | Δ turns |
+|---|---|---|---|
+| bench, phases A + B | 20/20, 2.85 per task | 20/20, 2.10 | −26% (p = 10⁻⁵) |
+| real pi, `fix-bug` + `multi` | 10/10, 3.5 per run | 10/10, 3.0 | −14% (p = 0.008) |
+
+The bench's p is the smallest that the test's 100,000 shuffles give: no shuffle reached the difference. In
+each phase alone `relay_batch` took fewer turns too: 2.10 against 2.80 per task in phase A (p = 0.015), 2.10
+against 2.90 in phase B (p = 0.008).
+
+Real-pi turns per run: `relay_batch` 3 in each of its 10 runs; `relay` 3 in each `fix-bug` run and 4 in each
+`multi` run. Under `relay_batch` a run's first block printed the source files and ran the test (in 7 of the
+10 runs after a listing of the directory); the second fixed and checked (a Python heredoc that asserts the
+buggy line before it replaces it, then the test); the third turn was the answer. In 9 of the 10 runs the
+block that changed a file came after a block that printed it. In one `multi` run the first block printed
+only `test.py`, and the second printed `mathutil.py` and, in the same block, rewrote its `average` function
+from what `test.py` expects (an `ast` lookup that raises if the function is missing), then ran the test,
+which passed. Under `relay` every edit came after a block that printed the file; `multi` took one block more
+than under `relay_batch` (the file list, then the sources, then the fix).
+
+**Against the rule:** both finalists solve 20/20 on the bench (1) and 10/10 in real pi (2), and
+`relay_batch` takes fewer turns per bench task than `relay` with p = 10⁻⁵, under 0.05. **Decision:
+`gpt-6.3-astra` defaults to `relay_batch`** (`defaultFramingForTone`), the default of its GPT-6.x siblings.
+
+**Live check** (Dec 14 10:39–10:40Z, the build with this default, the same premium account):
+`proxy-verify.mjs --tools --multiturn --model=gpt-6.3-astra` with the agent (`--agent`, the path the proxy
+sends tool requests on) and without it. In both runs turn 1 returned a `read_file` call and turn 2 answered
+from its result. The script's tools have no shell, so there `relay_batch` sends `relay`'s text (§25 H25b).
+
+### H70a — is an account with Copilot credits charged for `gpt-6.3-astra` turns? 🔴
+The web picker marked GPT-6.2 Astra "Uses credits" on Nov 17–18 (§45 F120), and Microsoft announced GPT-6
+Astra as a credit-billed model (§45); on Dec 14 the selector had no Astra item (F196). The credits of the
+account that served GPT-6.3 Astra weren't read (the account that §62 H62b read on Nov 23 had none), and that
+account's turns lowered no metering key (F196). F196's StreamHub turn had no `billing_info` item, which
+doesn't answer it either: no StreamHub turn of §49 F143 (Nov 20, GPT-6.2 Astra's included) or of §62
+(Nov 23) had one. **Probe:** on an account with credits, read the AI-credits entitlement
+(`fetchAiCreditsQuery`, API doc §7) before and after a few `gpt-6.3-astra` turns, with `gpt-6.2-astra` turns
+as the control.
+**Falsified** if the credits don't change. If they do, `/v1/models` should list the model with `_credit`
+(`CHAT_MODELS` in `backends.ts`).
+
+### H70b — does `gpt-6.3-astra` solve agent-less under `relay_batch`? 🔴
+The tone serves agent-less on a premium account too (F197), where M365's code interpreter is on (F198's
+worked prompts used it). The sweep ran with the agent only; `M365_FORCE_AGENT=0` sends tool requests
+agent-less. GPT-6 Sol and GPT-6.1 Sol worked in their own sandbox agent-less under the `<system>`-tagged
+framings and not under the user-voice ones (§23 F51, §27 F69), though GPT-6 Sol still looked into it on
+about a quarter of its `relay_batch` tasks and pi runs (§29 F72). **Prediction:** agent-less, `relay_batch`
+solves as with the agent, with no sandbox turn. **Probe:** a `phase-sweep.sh` phase
+`@M365_FORCE_AGENT=0:relay_batch,baseline`, 10 tasks per arm. **Falsified** by fewer than 9 of 10 solved, or
+by sandbox turns, under `relay_batch`.

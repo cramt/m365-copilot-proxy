@@ -412,6 +412,7 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `gpt-6.1-sol` | Gpt_61_Sol_Reasoning | GPT-6.1 Sol ("GPT-6.1 Sol" in the web UI). Like `gpt-6-sol`: **a premium account** (a non-premium one is refused it by licence), and the tool agent. Defaults to `relay_batch`: 40/40 on the bench, 30/30 driving real pi, at 2.7 turns per bench task with the agent and 2.2 without, and without the agent it keeps out of its sandbox, which `gpt-6-sol` doesn't always (see below). On a premium account tested on 2026-11-28 its StreamHub turns (`M365_TRANSPORT=streamhub`) each spent one from a budget of 40 a day and 75 a week, and its Chathub turns spent none. StreamHub turns report no allowances; `node scripts/metering.mjs` prints what is left ([hypotheses §66](docs/hypotheses.md)) |
 | `gpt-6.2-sol` | Gpt_62_Sol_Reasoning | GPT-6.2 Sol ("GPT-6.2 Sol" in the web UI, since 2026-11-17). Serves on the included scenario. Defaults to `relay_batch`, not yet benched; Codex 3/3 over StreamHub ([hypotheses §45](docs/hypotheses.md)). On a premium account tested on 2026-11-28 each turn spent one from a budget of 40 a day and 75 a week, on Chathub and StreamHub alike; the proxy reports what is left as `usage.x_m365_gpt62sol_daily_remaining` / `x_m365_gpt62sol_weekly_remaining` on Chathub turns (StreamHub turns report none) ([hypotheses §66](docs/hypotheses.md)) |
 | `gpt-6.2-astra` | Gpt_62_Astra_Reasoning | GPT-6.2 Astra (marked "Uses credits" in the web UI): **its turns are charged to the user's Copilot credits.** Serves on the included scenario. Defaults to `relay_batch`, not yet benched |
+| `gpt-6.3-astra` | Gpt_63_Astra_Reasoning | GPT-6.3 Astra (not in the web UI's model selector). **Premium accounts only**: a non-premium one is refused it by licence. Serves on the included scenario, with the tool agent; on a premium account its turns lowered no metering key. Defaults to `relay_batch`: 20/20 on the bench at 2.10 turns per task (relay: 2.85), 10/10 driving real pi, with the agent on a premium account (see below) |
 | `gpt-6-astra` | Gpt_6_Astra_Reasoning (paid scenario) | GPT-6 Astra, also charged to Copilot credits. **Needs a paid/premium Copilot seat**: the included scenario gives M365's canned apology. The web UI replaced it with GPT-6.2 Astra on 2026-11-17. Defaults to `relay_batch`, not yet benched |
 | `gpt-5.6-think-deeper` | Gpt_5_6_Reasoning | GPT-5.6 reasoning ("GPT-5.6 Sol Think deeper" in the web client's model selector) — 27/30 on the bench, tied with `gpt-5.5-think-deeper`. Defaults to the `relay_batch` framing, which ends its give-ups in pi ([hypotheses §58](docs/hypotheses.md)) |
 | `gpt-5.6` / `gpt-5.6-quick` | Gpt_5_6_Chat | GPT-5.6 fast ("GPT-5.6 Sol Quick response" in the web client's model selector). **Weak at tool calling** — 7/30 on the bench (see below) |
@@ -557,6 +558,24 @@ Sol never went into it under `relay_batch` (0 of 80 bench tasks and pi runs so f
 still looks around in it on about a quarter of tasks — harmless, but on a non-premium account
 `gpt-6.1-sol` is the tidier of the two. It also shows the included scenario's GPT-6.1 Sol isn't GPT-6
 Sol under a new name. Details: [hypotheses §29](docs/hypotheses.md).
+
+### GPT-6.3 Astra (`gpt-6.3-astra`) — premium accounts only, and the `relay_batch` framing
+
+The tone is `Gpt_63_Astra_Reasoning`. The web client's model selector doesn't list it (Dec 14 2026),
+and like the other GPT-6.x tones it identifies itself as the GPT-6 reasoning model. Only a premium
+account can use it: a non-premium one is refused it by licence, with the tool agent or without it. The
+proxy routes it on the included scenario and attaches the tool agent to tool requests. On a premium
+account tested on Dec 14 its turns lowered no metering key on any route, and that account's metering
+map has no key for it, so there is no allowance for the proxy to report.
+
+**It defaults to `relay_batch`.** With the agent, on a premium account and the included scenario, the
+framings that put the instructions in a `<system>` block gave up on 6 of 50 bench tasks ("I can't access
+or modify the project files in this session") and tripped M365's jailbreak classifier 10 times; the
+framings written as the user's own request did neither. `relay_batch` and `relay` both solved 20/20 on
+the bench and 10/10 runs driving real pi, and `relay_batch` took fewer turns: 2.10 per bench task against
+2.85, and 3.0 per pi run against 3.5. The model sent no chain of thought in any of these turns or in the
+probes without the agent, so a client gets no `reasoning_content` from it. Details:
+[hypotheses §70](docs/hypotheses.md).
 
 ### Sonnet 5 and 5.5 (`claude-sonnet-5`, `claude-sonnet-5.5`) — their own sandbox, and the `relay` framing
 

@@ -131,7 +131,7 @@ export function secondsUntilReset(
 // metered); in November a premium account's carry GPT-6.2 Sol's keys (below).
 
 /** A separately metered model's priority-access budget. */
-export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol";
+export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra";
 
 /**
  * Where each budget sits in `throttling.metering`, and what to call it.
@@ -148,8 +148,13 @@ export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol
  *   included-scenario maps too (§61 F167). On a premium account on 2026-11-28 a
  *   `Gpt_62_Sol_Reasoning` turn lowered both by 1 on each route tried, the
  *   included scenario's too (§66 F186).
+ * - GPT-6.3 Astra: `GPT63AstraQueryDaily` and `GPT63AstraQueryWeekly`, both 0
+ *   in a non-premium account's map on 2026-12-14, where the model is refused
+ *   (`PremiumModelUnavailableForLicense`). A premium account's maps had neither
+ *   key that day, and its turns on each route lowered no key (§70 F196).
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
- * to the two GPT-6.x Sol budgets: they are here for `usage` and
+ * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
+ * nothing where they were served: these three are here for `usage` and
  * `scripts/metering.mjs`.
  */
 export const METERED_BUDGETS: Readonly<Record<MeteredBudget, { label: string; usageKey: string; daily: string; weekly: string }>> = {
@@ -157,6 +162,7 @@ export const METERED_BUDGETS: Readonly<Record<MeteredBudget, { label: string; us
   "sonnet-5.5": { label: "Sonnet 5.5", usageKey: "sonnet55", daily: "ClaudeSonnet55QueryDaily", weekly: "ClaudeSonnet55QueryWeekly" },
   "gpt-6.1-sol": { label: "GPT-6.1 Sol", usageKey: "gpt61sol", daily: "GPT61SolQueryDaily", weekly: "GPT61SolQueryWeekly" },
   "gpt-6.2-sol":{ label: "GPT-6.2 Sol", usageKey: "gpt62sol", daily: "GPT62SolQueryDaily", weekly: "GPT62SolQueryWeekly" },
+  "gpt-6.3-astra": { label: "GPT-6.3 Astra", usageKey: "gpt63astra", daily: "GPT63AstraQueryDaily", weekly: "GPT63AstraQueryWeekly" },
 };
 
 /** `throttling.metering` as `{budget: remainingAllowance}`; null when absent or empty. */

@@ -162,6 +162,18 @@ describe("parseMetering / meteredAllowance", () => {
     expect(meteredAllowance(parseMetering(METERING), "gpt-6.2-sol")).toBeNull();
   });
 
+  it("reads GPT-6.3 Astra's allowances where the map has them, and none where it hasn't (§70 F196)", () => {
+    // A non-premium account's map on 2026-12-14 carried both keys at 0; a premium account's had neither.
+    const m = parseMetering({
+      ...METERING,
+      GPT63AstraQueryDaily: { remainingAllowance: 0 },
+      GPT63AstraQueryWeekly: { remainingAllowance: 0 },
+    })!;
+    expect(meteredAllowance(m, "gpt-6.3-astra")).toEqual({ daily: 0, weekly: 0 });
+    expect(meteredAllowance(m, "opus")).toEqual({ daily: 39, weekly: 74 });
+    expect(meteredAllowance(parseMetering(METERING), "gpt-6.3-astra")).toBeNull();
+  });
+
   it("returns null when there is nothing to read (included scenario: no metering)", () => {
     expect(parseMetering(undefined)).toBeNull();
     expect(parseMetering({})).toBeNull();

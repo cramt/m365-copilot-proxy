@@ -83,10 +83,12 @@ export interface ModelEntry {
 // hypotheses.md §47: GPT-6.x answered ~252k tokens in one turn and refused
 // ~291k (its standard 272k window); GPT-6 Think Deeper 81k and not 97k; the
 // Claude models 2M characters (~645k tokens, Sonnet 5 refused 2.6M; Sonnet 5.5
-// and Fable refused ~806k tokens). Opus 5.5 and Sonnet 4.6 weren't measured and
-// take their family's number; GPT-5.x has none. "Uses credits" is the web
-// picker's mark, and StreamHub bills those turns (§45 F122).
+// and Fable refused ~806k tokens). Opus 5.5, Sonnet 4.6 and GPT-6.3 Astra
+// weren't measured and take their family's number; GPT-5.x has none. "Uses
+// credits" is the web picker's mark, and StreamHub bills those turns (§45
+// F122). The picker doesn't list GPT-6.3 Astra, so it has no such mark (§70).
 const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: boolean }> = [
+  { base: "gpt-6.3-astra", window: 272_000 },
   { base: "gpt-6.2-sol", window: 272_000 },
   { base: "gpt-6.2-astra", window: 272_000, credits: true },
   { base: "gpt-6.1-sol", window: 272_000 },

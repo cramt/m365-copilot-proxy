@@ -230,7 +230,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`). Budgets live in `METERED_BUDGETS`
   (`priority-access.ts`) and `meteredBudgetOf()` maps a model to one; walls are remembered per budget.
   GPT-6.1 Sol's and GPT-6.2 Sol's (`GPT61SolQuery*` / `GPT62SolQuery*`, daily and weekly) are listed for `usage`
-  and `metering.mjs`, and no model maps to them. On a premium account each `Gpt_62_Sol_Reasoning` turn spent its
+  and `metering.mjs`, and no model maps to them; so is GPT-6.3 Astra's (`GPT63AstraQuery*`), 0 in a non-premium
+  account's map and absent from a premium account's, whose turns lowered no key on any route (§70 F196).
+  On a premium account each `Gpt_62_Sol_Reasoning` turn spent its
   budget on every route, the included scenario's too (§66 F186), and each `Gpt_61_Sol_Reasoning` turn spent its
   budget over StreamHub and on the paid scenario, not on the included one (F188); other accounts haven't been
   read (H66a).
@@ -322,7 +324,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   "this account isn't premium" (`noteAgentRouteDead`, process-lifetime) and re-sends agent-less —
   unless the agent already answered for that tone (`noteAgentRouteAlive`): premium accounts emit the
   same `InternalError` as a rare transient (§23 F52). Run
-  `agent-tone-probe.mjs` on **both** kinds of account before classifying a new tone. Agent-less, GPT-6
+  `agent-tone-probe.mjs` on **both** kinds of account before classifying a new tone: a non-premium account
+  that gets the licence refusal with the agent too, as for `Gpt_63_Astra_Reasoning` (`gpt-6.3-astra`, §70
+  F197), puts the tone in neither set; that tone serves with the agent on a premium account and defaults to
+  `relay_batch` (F200). Agent-less, GPT-6
   Sol has its own sandbox that `M365_NO_CODE_INTERPRETER` does not remove; only the user-voice framings
   get it to solve (60/60 vs ≤6/10), though it still looks into the sandbox on some tasks, harmlessly.
   relay wins with the agent too (30/30), and its default is now
