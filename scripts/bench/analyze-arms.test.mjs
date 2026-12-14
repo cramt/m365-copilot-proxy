@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { frameFlags, select, stratifiedPermutation, turnsOf } from "./analyze-arms.mjs";
+import { analyzeArm, conversations, discoverArms, frameFlags, select, stratifiedPermutation, turnsOf } from "./analyze-arms.mjs";
 
 const rows = (task, ...turns) => turns.map((t, i) => ({ task: `${task}#${i + 1}`, turns: t }));
 
@@ -36,6 +36,74 @@ describe("analyze-arms", () => {
     expect(flags.get("s46").sandbox).toBe(true);
     expect(flags.get("g6s").sandbox).toBe(true);
     expect(flags.get("plain").sandbox).toBe(false);
+  });
+
+  it("opens a conversation at each new full request, whatever the handler logs between mode= and cid=", () => {
+    // The handler's lines as it writes them: a full request carries chars= and, sent in parts, parts=.
+    const at = (s) => `[2026-12-14T08:03:${s}.000Z] [INFO]`;
+    const log = [
+      `${at(24)} [handler] Chat completion: model=gpt-6.3-astra, stream=false, messages=2, turn=0, mode=full, chars=1851, cid=aa01`,
+      `${at(24)} [model] run: model=gpt-6.3-astra, agent=T_x.gpt.default, turn=0, sid=s1, cid=aa01`,
+      `${at(42)} [handler] Chat completion: model=gpt-6.3-astra, stream=false, messages=4, new=2, turn=1, mode=delta, cid=aa01`,
+      `${at(42)} [model] run: model=gpt-6.3-astra, agent=T_x.gpt.default, turn=1, sid=s1, cid=aa01`,
+      `${at(54)} [handler] Chat completion: model=gpt-6.3-astra, stream=false, messages=2, turn=0, mode=full, chars=900000, parts=3, cid=bb02`,
+      `${at(54)} [model] run: model=gpt-6.3-astra, agent=none, turn=0, sid=s2, cid=bb02`,
+      `${at(58)} [handler] Chat completion: model=gpt-6.3-astra, stream=false, messages=4, new=2, turn=1, mode=delta, parts=2, cid=bb02`,
+      `${at(58)} [model] run: model=gpt-6.3-astra, agent=none, turn=1, sid=s2, cid=bb02`,
+    ].join("\n");
+    const convs = conversations(log);
+    expect(convs.map((c) => c.runs)).toEqual([[true, true], [false, false]]);
+    expect(convs.map((c) => [...c.cids])).toEqual([["aa01"], ["bb02"]]);
+  });
+
+  it("keeps a full request that re-sends the task's whole history in the task's conversation", () => {
+    // The handler logs why it re-sends, then the full request with the fresh conversation's cid.
+    const at = (s) => `[2026-12-14T08:03:${s}.000Z] [INFO] [handler]`;
+    const log = [
+      `${at(10)} Chat completion: model=gpt-6.3-astra, stream=false, messages=2, turn=0, mode=full, chars=1851, cid=aa01`,
+      `${at(20)} M365 lost this conversation's history last turn: replaying the whole history in a fresh conversation`,
+      `${at(20)} Chat completion: model=gpt-6.3-astra, stream=false, messages=4, turn=0, mode=full, chars=2400, cid=bb02`,
+      `${at(30)} Chat completion: model=gpt-6.3-astra, stream=false, messages=2, turn=0, mode=full, chars=412000, parts=4, cid=cc03`,
+      `${at(40)} This conversation opened with 412000 chars, too long for M365 to keep (380000 wasn't kept): replaying the whole history in a fresh conversation`,
+      `${at(40)} Chat completion: model=gpt-6.3-astra, stream=false, messages=4, turn=0, mode=full, chars=413200, parts=4, cid=dd04`,
+      `${at(50)} Chat completion: model=claude-opus-5.5, stream=false, messages=2, turn=0, mode=full, chars=1795, cid=ee05`,
+      `${at(55)} Conversation switches model claude-opus-5.5 → claude-opus-4.8: fresh conversation, full history`,
+      `${at(55)} Chat completion: model=claude-opus-4.8, stream=false, messages=4, turn=0, mode=full, chars=2310, cid=ff06`,
+      // A prompt that quotes the message is not a re-send.
+      `[2026-12-14T08:03:55.000Z] [DEBUG] [handler] Formatted prompt: <tool_response tool="bash" command="grep -n &quot;Conversation switches model&quot; handler.ts">`,
+      `${at(59)} Chat completion: model=claude-opus-4.8, stream=false, messages=2, turn=0, mode=full, chars=1795, cid=0a07`,
+    ].join("\n");
+    expect(conversations(log).map((c) => [...c.cids])).toEqual([["aa01", "bb02"], ["cc03", "dd04"], ["ee05", "ff06"], ["0a07"]]);
+  });
+
+  it("takes a Code-backend cid whole", () => {
+    // On the Code backend the cid is `code-<uuid>`, and ` (code)` follows the model.
+    const line = (cid) => `[2026-12-01T21:28:15.684Z] [INFO] [handler] Chat completion: model=claude-opus-5.5 (code), stream=true, messages=2, turn=0, mode=full, chars=6345, cid=${cid}`;
+    const convs = conversations([line("code-0a"), line("code-0b")].join("\n"));
+    expect(convs.map((c) => [...c.cids])).toEqual([["code-0a"], ["code-0b"]]);
+  });
+
+  it("links a StreamHub turn's frame file through the cid in its subscribe frame", () => {
+    const dir = mkdtempSync(join(tmpdir(), "arm-"));
+    const cid = "0f3c2a1b-1111-4222-8333-944455556666";
+    writeFileSync(join(dir, "manifest.tsv"), "label\tphase\tenv\tarm\tkind\nsh\tA\tM365_TRANSPORT=streamhub\tbaseline\tbench\n");
+    writeFileSync(join(dir, "sh.json"), JSON.stringify({ rows: [{ task: "fix-bug", outcome: "GAVE_UP_PROSE", solved: false }] }));
+    // No `WS send:` line, and the StreamHub request's log line is truncated before its requestId.
+    writeFileSync(join(dir, "sh-debug.log"), [
+      `[2026-11-20T13:58:08.438Z] [INFO] [handler] Chat completion: model=gpt-5.6-think-deeper, stream=true, messages=2, turn=0, mode=full, chars=7945, cid=${cid}`,
+      `[2026-11-20T13:58:08.444Z] [INFO] [model] run: model=gpt-5.6-think-deeper, agent=none, turn=0, sid=s1, cid=${cid}, text=""`,
+      `[2026-11-20T13:58:08.764Z] [DEBUG] [session] StreamHub chat_request sent: {"source":"officeweb","optionsSets":["cwc_code_interpreter"`,
+    ].join("\n"));
+    mkdirSync(join(dir, "sh-frames"));
+    const topicId = `/conversations/${cid}`;
+    writeFileSync(join(dir, "sh-frames", "r1.ndjson"), [
+      { dir: "send", frame: { type: 6 } },
+      { dir: "send", frame: { invocationId: "0", item: { type: "subscribe", topicId, action: "create" }, type: 2 } },
+      { dir: "recv", frame: { type: 2, invocationId: "1", item: { type: "message_part", target: "update", argument: { messages: [{ text: "Coding and executing", contentType: "Code", messageType: "Progress" }] }, topicId } } },
+    ].map((l) => JSON.stringify(l)).join("\n"));
+    const [arm] = discoverArms(dir).map(analyzeArm);
+    expect(arm.wire.sandbox).toBe(1);
+    expect(arm.rows[0].wire.sandbox).toBe(1);
   });
 
   it("leaves a fallback's dead agent turn out of the count", () => {
