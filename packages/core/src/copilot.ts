@@ -1,3 +1,4 @@
+import { envFlag, optionalEnvFlag } from "./env-flags.js";
 import { JwtClaims } from "./schemas.js";
 import type { MeteredBudget } from "./priority-access.js";
 
@@ -598,13 +599,12 @@ export function toneUsesToolAgent(tone: string): boolean {
 
 /**
  * The agent decision for one tool request, with the `M365_FORCE_AGENT`
- * override applied: `1` always attaches it, `0` never does, anything else
- * leaves it to toneUsesToolAgent.
+ * override applied: `1` (or `true`/`on`/`yes`) always attaches it, `0` (or
+ * `false`/`off`/`no`) never does, anything else leaves it to toneUsesToolAgent.
  */
 export function toolRequestUsesAgent(tone: string): boolean {
-  const force = process.env.M365_FORCE_AGENT;
-  if (force === "1") return true;
-  if (force === "0") return false;
+  const force = optionalEnvFlag("M365_FORCE_AGENT");
+  if (force !== undefined) return force;
   return toneUsesToolAgent(tone);
 }
 
@@ -718,8 +718,7 @@ export function getStreamHubScenario(): ScenarioRouting {
  * documents included (hypotheses §64 F182). On unless set to 0/off/false.
  */
 export function workIqEnabled(): boolean {
-  const v = process.env.M365_WORK_IQ?.trim().toLowerCase();
-  return !(v === "0" || v === "off" || v === "false");
+  return envFlag("M365_WORK_IQ", true);
 }
 
 /** The included scenario: the one a non-premium account is served under. */

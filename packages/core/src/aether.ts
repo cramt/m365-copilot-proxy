@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getTokenForScope } from "./auth.js";
 import { runtimeModelFor } from "./backends.js";
+import { envFlag } from "./env-flags.js";
 import type { CopilotStream, CapturedImage } from "./copilot.js";
 import { createLogger, trunc } from "./log.js";
 import type { TurnOptions, TurnSession } from "./model.js";
@@ -141,7 +142,7 @@ const LEFTOVER_MAX_AGE_MS = 7 * 24 * 3_600_000;
  * deleted. Not under M365_SAVE_HISTORY=1, which keeps them all.
  */
 export function trackRuntimeConversations(options: { dir?: string; getToken?: () => Promise<string> } = {}): Promise<number> {
-  if (process.env.M365_SAVE_HISTORY === "1") return Promise.resolve(0);
+  if (envFlag("M365_SAVE_HISTORY")) return Promise.resolve(0);
   if (leftoversSwept) return leftoversSwept;
   const own = new RuntimeLedger(options.dir ?? DEFAULT_LEDGER_DIR);
   ledger = own;
@@ -640,7 +641,7 @@ export class AetherSession implements TurnSession {
    * first leaves the conversation to the next one (trackRuntimeConversations).
    */
   private discard(session: string): void {
-    if (process.env.M365_SAVE_HISTORY === "1") return;
+    if (envFlag("M365_SAVE_HISTORY")) return;
     const mode = this.mode;
     const remove = () => void (async () => {
       if (await deleteConversation(session, mode, await this.resolveToken())) ledger?.remove(session);

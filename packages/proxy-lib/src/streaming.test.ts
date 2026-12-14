@@ -4621,3 +4621,77 @@ describe("the model's chain of thought as reasoning_content", () => {
     }
   });
 });
+
+describe("the on/off variables, read the same way everywhere (#197)", () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
+  const request = (over: Record<string, unknown> = {}) => ChatCompletionRequest.parse({
+    model: "claude-sonnet",
+    stream: false,
+    tools,
+    messages: [{ role: "user", content: `do it ${Math.random()}` }],
+    ...over,
+  });
+  const TWO_CALLS = "```bash\nls\n```\n\n```bash\npwd\n```";
+
+  afterEach(() => {
+    for (const name of ["M365_ALLOW_MULTI_TOOL", "M365_NO_FENCE_RETRY", "M365_NO_NARRATION", "M365_NO_REASONING", "M365_REPORT_USAGE"]) {
+      delete process.env[name];
+    }
+    scripted.queue = [];
+    scripted.texts = [];
+    scripted.reasoning = [];
+  });
+
+  it("M365_ALLOW_MULTI_TOOL=0 passes on one call, as unset does, and =true passes on both, as =1 does", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_ALLOW_MULTI_TOOL = value;
+      scripted.queue = [{ fullText: TWO_CALLS }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(msg.tool_calls).toHaveLength(1);
+    }
+    for (const value of ["1", "true", "on", "yes"]) {
+      process.env.M365_ALLOW_MULTI_TOOL = value;
+      scripted.queue = [{ fullText: TWO_CALLS }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(msg.tool_calls).toHaveLength(2);
+    }
+  });
+
+  it("M365_NO_FENCE_RETRY=0 still asks again about a call the parser couldn't read", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_NO_FENCE_RETRY = value;
+      scripted.texts = [];
+      scripted.queue = [{ fullText: "Let me look at the files.\n```bash\nls -la" }, { fullText: "```bash\nls -la\n```" }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls -la" });
+      expect(scripted.texts).toHaveLength(2);
+    }
+  });
+
+  it("M365_NO_NARRATION=false keeps what the model wrote beside the call", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_NO_NARRATION = value;
+      scripted.queue = [{ fullText: "I'll list the files.\n\n```bash\nls\n```" }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(msg.content).toBe("I'll list the files.");
+    }
+  });
+
+  it("M365_NO_REASONING=false still sends the chain of thought", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_NO_REASONING = value;
+      scripted.queue = [{ fullText: "The ball costs $0.05.", reasoning: ["Reading the question."] }];
+      const msg = (await (await respond(request({ tools: undefined }))).json()).choices[0].message;
+      expect(msg.reasoning_content).toBe("Reading the question.");
+    }
+  });
+
+  it("M365_REPORT_USAGE=false reports zeros, as =0 does", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_REPORT_USAGE = value;
+      scripted.queue = [{ fullText: "Hi." }];
+      const { usage } = await (await respond(request({ tools: undefined }))).json();
+      expect(usage).toMatchObject({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+    }
+  });
+});

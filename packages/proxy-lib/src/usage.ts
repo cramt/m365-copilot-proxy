@@ -1,3 +1,4 @@
+import { envFlag } from "@m365-copilot/core";
 import { utf8Bytes } from "./replay.js";
 
 // M365 reports no token counts, so a client never sees its context fill and
@@ -12,5 +13,5 @@ export function estimateTokens(text: string): number {
 
 /** Whether `usage` carries estimated token counts: on unless M365_REPORT_USAGE=0. */
 export function reportsUsage(): boolean {
-  return process.env.M365_REPORT_USAGE?.trim() !== "0";
+  return envFlag("M365_REPORT_USAGE", true);
 }

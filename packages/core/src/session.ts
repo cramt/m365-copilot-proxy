@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { envFlag } from "./env-flags.js";
 import type { ImageAnnotation } from "./image-input.js";
 import type { FileAnnotation } from "./file-upload.js";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -84,7 +85,7 @@ const IMAGE_GEN_OPTIONS_SETS = [
 // per-request NDJSON file under FRAME_DIR (~/.config/opencode-m365/frames/, or
 // M365_FRAME_DIR). Cheap to run in production; gives us forensic data when M365
 // starts emitting new fields.
-const DUMP_FRAMES = !!process.env.M365_DUMP_FRAMES;
+const DUMP_FRAMES = envFlag("M365_DUMP_FRAMES");
 function dumpFrame(requestId: string, parsed: unknown, direction: "recv" | "send") {
   if (!DUMP_FRAMES) return;
   try {
@@ -507,7 +508,7 @@ export function buildCopilotWebSocketHeaders(conversationId: string): Record<str
     "Accept-Language": "en-US,en;q=0.9",
     "Cache-Control": "no-cache",
     "Pragma": "no-cache",
-    ...(process.env.M365_NO_SESSION_ROUTING ? {} : { "X-RoutingParameter-SessionKey": conversationId }),
+    ...(envFlag("M365_NO_SESSION_ROUTING") ? {} : { "X-RoutingParameter-SessionKey": conversationId }),
   };
 }
 
@@ -1038,7 +1039,7 @@ export class CopilotSession {
               // agent-path "replace X→Y" Disengage (F17/F21). The GUI sends a rich
               // set + NO agent; we send [] + agent and Disengage.
               optionsSets: [
-                ...((!agentId && !process.env.M365_NO_CODE_INTERPRETER) ? CODE_INTERPRETER_OPTIONS_SETS : []),
+                ...((!agentId && !envFlag("M365_NO_CODE_INTERPRETER")) ? CODE_INTERPRETER_OPTIONS_SETS : []),
                 ...(wantImages ? IMAGE_GEN_OPTIONS_SETS : []),
                 ...(process.env.M365_EXTRA_OPTIONSSETS ? process.env.M365_EXTRA_OPTIONSSETS.split(",").map((s) => s.trim()).filter(Boolean) : []),
               ],

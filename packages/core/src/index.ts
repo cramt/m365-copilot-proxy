@@ -210,6 +210,13 @@ export {
 
 export { createLogger, trunc, LOG_PATH, FRAME_DIR, fileLoggingEnabled } from "./log.js";
 export {
+  envFlag,
+  optionalEnvFlag,
+  parseEnvFlag,
+  setEnvFlagWarningSink,
+  type EnvLike,
+} from "./env-flags.js";
+export {
   budgetConfig,
   parseEvents,
   findLogs,
