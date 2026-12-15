@@ -322,3 +322,34 @@ describe("claude-auto is sent over StreamHub without M365_TRANSPORT (§62)", () 
     expect(new URL(ws.url).pathname).toContain("/m365Copilot/Chathub/");
   });
 });
+
+describe("thinking levels (§73)", () => {
+  afterEach(() => {
+    fake.state.sockets.length = 0;
+    delete process.env.M365_TRANSPORT;
+  });
+
+  /** The chat request a turn for this model sends: StreamHub's chatStreamRequest or Chathub's arguments. */
+  async function request(model: string, reasoningEffort?: string) {
+    fake.state.script = process.env.M365_TRANSPORT === "streamhub"
+      ? [restate("m1"), part({ w: "pong" }), end]
+      : [{ type: 2, item: { result: { value: "Success" }, messages: [{ author: "bot", text: "pong", messageId: "m1" }] } }];
+    const stream = await new CopilotSession().chat(TOKEN, "hi", model, undefined, { reasoningEffort });
+    for await (const _ of stream) { /* drain */ }
+    const ws = fake.state.sockets[fake.state.sockets.length - 1];
+    return ws.sent.find((f: any) => f.item?.type === "chat_request")?.item.chatStreamRequest
+      ?? ws.sent.find((f: any) => f.target === "chat").arguments[0];
+  }
+
+  it("sends the request's effort as thinkingLevel beside the tone, over StreamHub and Chathub", async () => {
+    process.env.M365_TRANSPORT = "streamhub";
+    expect(await request("gpt-6.3-astra", "max")).toMatchObject({ tone: "Gpt_63_Astra_Reasoning", thinkingLevel: "max" });
+    delete process.env.M365_TRANSPORT;
+    expect(await request("claude-fable", "low")).toMatchObject({ tone: "Claude_Fable", thinkingLevel: "low" });
+  });
+
+  it("sends none without an effort, or for a tone without levels", async () => {
+    expect(await request("gpt-6.3-astra")).not.toHaveProperty("thinkingLevel");
+    expect(await request("gpt-6.2-astra", "max")).not.toHaveProperty("thinkingLevel");
+  });
+});

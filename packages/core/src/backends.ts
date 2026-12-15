@@ -86,10 +86,10 @@ export interface ModelEntry {
 // and Fable refused ~806k tokens). Opus 5.5, Sonnet 4.6, GPT-6.3 Astra and
 // GPT-6.2 weren't measured and take their family's number; GPT-5.x has none.
 // "Uses credits" is the web picker's mark, and StreamHub bills those turns (§45
-// F122). The picker doesn't list GPT-6.3 Astra, so it has no such mark (§70),
-// and its GPT-6.2 item carries none in the selector's reply (§71 F201).
+// F122). The picker listed GPT-6.3 Astra with it on 2026-12-15 (§73), and its
+// GPT-6.2 item carries none in the selector's reply (§71 F201).
 const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: boolean }> = [
-  { base: "gpt-6.3-astra", window: 272_000 },
+  { base: "gpt-6.3-astra", window: 272_000, credits: true },
   { base: "gpt-6.2", window: 272_000 },
   { base: "gpt-6.2-sol", window: 272_000 },
   { base: "gpt-6.2-astra", window: 272_000, credits: true },
