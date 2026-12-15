@@ -260,16 +260,67 @@ describe("GPT-6.1 Sol routing (§27)", () => {
   });
 });
 
-describe("GPT-6.2 Sol and Astra, GPT-6 Astra, Claude Fable (§45)", () => {
-  it("routes GPT-6.2 on the included scenario, with no budget in meteredBudgetOf, and gates GPT-6 Astra on the paid one", () => {
-    // Included: both GPT-6.2 tones serve there; GPT-6 Astra gives the BotConnection apology (F121).
-    // On a premium account a GPT-6.2 Sol turn lowered GPT62SolQuery* there too (§66 F186); other
-    // accounts haven't been read (H66a), so no model maps to that budget.
-    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
-      expect(getScenarioForModel(id)).toEqual(INCLUDED);
+describe("GPT-6.2 Sol and Astra, GPT-6 Astra, Claude Fable (§45, §72)", () => {
+  afterEach(() => {
+    resetAgentRoutes();
+    delete process.env.M365_SCENARIO;
+    delete process.env.M365_TRANSPORT;
+  });
+
+  it("routes GPT-6.2 Sol, GPT-6.2 Astra and GPT-6 Astra on the paid scenario, with no budget in meteredBudgetOf", () => {
+    // Paid: GPT-6.2 Sol (`2026-06`) and GPT-6.2 Astra (`2026-05`) downgrade to a `2025-12` model
+    // on the included scenario (§72 F207/F208); GPT-6 Astra gives the BotConnection apology on
+    // included (F121, §72). A non-premium account is refused all three on the included scenario
+    // and served no model on the paid scenario (§61 F171, §72 F209).
+    // On a premium account a GPT-6.2 Sol turn lowers GPT62SolQuery* on both scenarios (§66 F186,
+    // §72 F209); other accounts haven't been read (H66a), so no model maps to that budget.
+    for (const [id, tone] of [
+      ["gpt-6.2-sol", "Gpt_62_Sol_Reasoning"],
+      ["gpt-6.2-astra", "Gpt_62_Astra_Reasoning"],
+      ["gpt-6-astra", "Gpt_6_Astra_Reasoning"],
+    ] as const) {
+      expect(PAID_SCENARIO_TONES.has(tone)).toBe(true);
+      expect(getScenarioForModel(id)).toEqual(PAID);
+      expect(getScenarioForTone(tone)).toEqual(PAID);
+      expect(getTurnRouting(id)).toEqual({ transport: "chathub", ...PAID });
       expect(meteredBudgetOf(id)).toBeNull();
     }
-    expect(getScenarioForModel("gpt-6-astra")).toEqual(PAID);
+  });
+
+  it("lets M365_SCENARIO override GPT-6.2 Sol and GPT-6.2 Astra routing", () => {
+    process.env.M365_SCENARIO = "OfficeWebIncludedCopilot";
+    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+      expect(getScenarioForModel(id).scenario).toBe("OfficeWebIncludedCopilot");
+      expect(getTurnRouting(id)).toEqual({
+        transport: "chathub",
+        scenario: "OfficeWebIncludedCopilot",
+        licenseType: "Premium",
+      });
+    }
+  });
+
+  it("goes under StreamHub's pair over StreamHub without the agent for GPT-6.2 Sol and Astra", () => {
+    process.env.M365_TRANSPORT = "streamhub";
+    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+      expect(STREAMHUB_MODELS.has(id)).toBe(false);
+      expect(getTurnRouting(id)).toEqual({ transport: "streamhub", ...getStreamHubScenario() });
+      expect(requestUsesAgent(id, true)).toBe(false);
+    }
+  });
+
+  it("sends tool requests for GPT-6.2 Sol, GPT-6.2 Astra and GPT-6 Astra with the agent (§72 F209)", () => {
+    resetAgentRoutes();
+    for (const [id, tone] of [
+      ["gpt-6.2-sol", "Gpt_62_Sol_Reasoning"],
+      ["gpt-6.2-astra", "Gpt_62_Astra_Reasoning"],
+      ["gpt-6-astra", "Gpt_6_Astra_Reasoning"],
+    ] as const) {
+      expect(AGENTLESS_TOOL_TONES.has(tone)).toBe(false);
+      expect(PREMIUM_ONLY_AGENT_TONES.has(tone)).toBe(false);
+      expect(toneUsesToolAgent(tone)).toBe(true);
+      expect(requestUsesAgent(id, true)).toBe(true);
+      expect(requestUsesAgent(id, false)).toBe(false);
+    }
   });
 
   it("sends a Fable-labelled ID to Claude_Fable rather than to Sonnet, and keeps it agent-less", () => {
@@ -344,9 +395,10 @@ describe("GPT-6.2 (§71)", () => {
     expect(getScenarioForTone("Gpt_62_Chat")).toEqual(PAID);
     expect(meteredBudgetOf("gpt-6.2")).toBeNull();
     expect(priorityAccessFallbackModel("gpt-6.2")).toBeNull();
-    // The other GPT-6.2 tones stay on the included scenario.
-    expect(getScenarioForModel("gpt-6.2-sol")).toEqual(INCLUDED);
-    expect(getScenarioForModel("gpt-6.2-astra")).toEqual(INCLUDED);
+    // The other GPT-6.2 tones (§72) and GPT-6.3 Astra (§73) also route on the paid scenario.
+    expect(getScenarioForModel("gpt-6.2-sol")).toEqual(PAID);
+    expect(getScenarioForModel("gpt-6.2-astra")).toEqual(PAID);
+    expect(getScenarioForModel("gpt-6.3-astra")).toEqual(PAID);
   });
 
   it("goes under StreamHub's pair over StreamHub, where it self-IDed as GPT-6.2 too, and without the agent", () => {
