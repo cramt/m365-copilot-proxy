@@ -11,7 +11,7 @@
 > **Dec 5 2026: no gateway needed.** The proxy serves both clients' APIs itself. Live, one task each:
 > Codex 0.157 on `gpt-6.2-sol` (3 M365 turns), the Codex app's engine (0.173, Code Mode) on
 > `claude-sonnet-5` (3 turns) and Claude Code 2.1.337 on `claude-sonnet-5` (4 turns) solved theirs
-> ([hypotheses §70](hypotheses.md)).
+> ([hypotheses §74](hypotheses.md)).
 
 Claude Code only speaks the Anthropic Messages API. Codex only speaks the OpenAI Responses API: it
 dropped `wire_api = "chat"` in February 2026
@@ -78,7 +78,7 @@ Run it with a lean toolset, `claude --tools "Bash,Read,Edit,Write"` (why: step 3
 pick; here the IDs have no `m365/` prefix). `ANTHROPIC_AUTH_TOKEN` is the proxy's `M365_PROXY_KEY`
 when it has one. Keep the permission mode off `auto`: there Claude Code has the model vet each
 command it can't approve on its own, and on M365 every check is a fresh conversation with a
-~140k-character prompt ([F195](hypotheses.md)). Claude Code also sends the API key it holds for
+~140k-character prompt ([F216](hypotheses.md)). Claude Code also sends the API key it holds for
 Anthropic, in `x-api-key`, to whatever base URL it's given; the proxy reads that header only when no
 bearer token came, to compare it with its own key, and doesn't log it.
 
@@ -109,7 +109,7 @@ tools, not Code Mode; and the context window M365 keeps whole, 450,000 tokens fo
 for the rest (Codex compacts at 90%). Codex 0.157 fetches a custom provider's catalog only with
 `model_catalog_url`, a provider key (`experimental_bearer_token` or `env_key`) and the
 under-development `api_key_model_discovery` feature, which it warns about at startup; newer Codex
-also finds one by itself at an `https` base URL ([F197](hypotheses.md)). `codex debug models` shows
+also finds one by itself at an `https` base URL ([F218](hypotheses.md)). `codex debug models` shows
 whether it took, without a turn. A Codex that can't fetch it can read the same JSON as a file:
 `curl "http://127.0.0.1:4143/v1/models?client_version=0" -o m365-models.json`, then a top-level
 `model_catalog_json` pointing at it. The `M365_CODEX_*` variables change the catalog
@@ -118,7 +118,7 @@ whether it took, without a turn. A Codex that can't fetch it can read the same J
 Codex's hosted tools (`web_search`, `tool_search`, `image_generation`…) are dropped, since nothing
 runs them here, so a GPT-5.5 model name no longer breaks a request. On Windows pick
 `-s workspace-write`; the first command in a new workspace waited about four minutes while Codex set
-up its sandbox, and the next ones ran at once ([F198](hypotheses.md)).
+up its sandbox, and the next ones ran at once ([F219](hypotheses.md)).
 
 **The Codex app** (Codex 0.173 inside) goes direct the same way: point the provider's `base_url` at
 the proxy and keep the app's settings from step 5 of
@@ -129,7 +129,7 @@ carry over. Keep its Code Mode entries there: Code Mode hides the app's plugin a
 `exec`, and direct tools would send M365 every one of them (for an app that fetches the proxy's
 catalog instead, start the proxy with `M365_CODEX_TOOL_MODE=code_mode_only`). The engine sends every tool in a namespace
 (`functions.exec`); the model sees `functions__exec`, and its calls go back in their namespace
-([F199](hypotheses.md)).
+([F220](hypotheses.md)).
 
 ## Setup through copilot-api
 
@@ -310,7 +310,7 @@ settings ([hypotheses §41](hypotheses.md)):
   since Codex sends the whole conversation (`store: false`). A tool in a namespace, as Codex 0.173
   sends them all, is `<namespace>__<name>` to the model and goes back in its namespace, and
   copilot-api's `m365/<id>` model names are read as `<id>`. Claude Code's `system` messages between
-  turns go as user text ([F196](hypotheses.md)), its session id (`metadata.user_id`) keys the
+  turns go as user text ([F217](hypotheses.md)), its session id (`metadata.user_id`) keys the
   conversation, and its effort is the Cowork/Code runtime's. `/v1/messages/count_tokens` estimates
   (4 UTF-8 bytes a token), and `/v1/models` answers an `anthropic-version` request with Anthropic's
   list and Codex with its catalog. Neither endpoint keeps state of its own.
@@ -427,7 +427,7 @@ and point the clients at it instead.
 The fake answers with a ```` ```bash ```` block, then `done` once the tool result
 arrives. Each prompt the proxy would have sent is written to `gateway-fake-m365-out/`.
 `FAKE_MODE=disengaged` makes every turn Disengage, to check the error path, and `FAKE_REPLY` sets
-the first answer (a `python -c` block brings out Claude Code's command vetting in `auto` mode, F195).
+the first answer (a `python -c` block brings out Claude Code's command vetting in `auto` mode, F216).
 `scripts/harness-check.mjs --cooldown=0` (below) also runs against the fake.
 
 ## Running the open questions live (hypotheses §39: H39a–c)

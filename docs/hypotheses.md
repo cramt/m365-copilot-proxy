@@ -9444,7 +9444,7 @@ and to set `M365_SCENARIO=OfficeWebIncludedCopilot`, which sends `Gpt_62_Chat` w
 log lines; and `turnState` on a non-premium account's progress-only turn (§61 F170's route), to see whether
 `Failed` tells the two apart. **Falsified** by no such turn in 300 agent-less turns.
 
-## 70. Dec 5 2026 — Claude Code and Codex straight to the proxy (`/v1/messages`, `/v1/responses`)
+## 74. Dec 5 2026 — Claude Code and Codex straight to the proxy (`/v1/messages`, `/v1/responses`)
 
 The proxy now serves the Anthropic Messages API (`messages.ts`) and the OpenAI Responses API (`responses.ts`)
 itself, as the Go gateway M365-Copilot2API does for its own M365 client; ours are written from the public
@@ -9456,20 +9456,20 @@ the windows of §47. Windows 11, a premium account; the proxy as `local/start-m3
 -GptAgentless` starts it (StreamHub, `relay_batch`, no code interpreter, `M365_HARNESS_PROMPT=lean`,
 `M365_NARRATE=sentence`, `M365_WORK_IQ=0`).
 
-### F194 — live, one task each: Codex and Claude Code solved theirs 🟢
+### F215 — live, one task each: Codex and Claude Code solved theirs 🟢
 - **Codex 0.157.0-alpha.9**, `gpt-6.2-sol` (`Gpt_62_Sol_Reasoning`, the paid scenario over StreamHub), Dec 5
   21:09–21:13Z: fix a misspelled greeting in `hello.py` and run it. 3 M365 turns in one conversation: two
   `exec_command` calls, Python piped to `python -` from PowerShell (the first stopped with exit 1, its pattern
   not matching the file; the second fixed it and printed `Hello, world`), then the answer. Codex showed the
-  sentence before each call as its commentary. It ran on the proxy's catalog (F197).
+  sentence before each call as its commentary. It ran on the proxy's catalog (F218).
 - **Claude Code 2.1.337**, `claude-sonnet-5` (`Claude_Sonnet_5`, the paid scenario over StreamHub), 21:23Z:
   `calc.py` subtracts instead of adding. 4 turns in one conversation, 38 s: `Bash` `cat -n calc.py`, `Edit`,
-  `Bash` `python calc.py`, the answer; plus one side conversation (F195). The calls arrived in Claude Code's
+  `Bash` `python calc.py`, the answer; plus one side conversation (F216). The calls arrived in Claude Code's
   own schema (`timeout`, `description`, `run_in_background` on `Bash`).
 
 n=1 each, no bench. Evidence: the debug log, Dec 5 21:09–21:24Z.
 
-### F195 — Claude Code's `auto` permission mode spends a fresh conversation and a ~142k-character prompt on each command it vets 🟢
+### F216 — Claude Code's `auto` permission mode spends a fresh conversation and a ~142k-character prompt on each command it vets 🟢
 Live (the user's global `defaultMode: auto`), before `python calc.py` Claude Code sent a tool-less request,
 "You are a security monitor for autonomous AI coding agents…", 142,257 characters, which opened a new M365
 conversation and was answered `<severity>2</severity>`. `cat -n calc.py` wasn't vetted. On
@@ -9481,7 +9481,7 @@ setting, no such request was made and the command ran. An `echo` isn't vetted un
 vetted command thus costs a conversation from the thread budget (F13) and a prompt seven times the task's;
 the setup now pins `acceptEdits` (docs/claude-code-codex.md).
 
-### F196 — Claude Code 2.1.337's request: a `system` message between turns, a JSON `user_id`, its effort, and the user's Anthropic key 🟢
+### F217 — Claude Code 2.1.337's request: a `system` message between turns, a JSON `user_id`, its effort, and the user's Anthropic key 🟢
 Captured on a local listener, then deleted:
 - `messages` was `[user, system]`. The `system` message, one text block with `cache_control`, is the
   environment `<system-reminder>` that earlier versions put in the user turn. The endpoint's first version
@@ -9496,7 +9496,7 @@ Captured on a local listener, then deleted:
   that Claude Code holds, sent to whatever `ANTHROPIC_BASE_URL` names. The proxy compares that header with its
   own key only when no bearer token came, and logs no headers.
 
-### F197 — Codex 0.157 takes a custom provider's catalog only with `model_catalog_url`, a provider key and `api_key_model_discovery` 🟢
+### F218 — Codex 0.157 takes a custom provider's catalog only with `model_catalog_url`, a provider key and `api_key_model_discovery` 🟢
 Without them Codex ran on its bundled fallback metadata: a 258,400-token usable window (272,000 at 95%),
 `exec_command`, its skills instructions, no brief. In `rust-v0.157.0-alpha.9`,
 `OpenAiModelsEndpoint::supports_api_key_models` is true only with a `model_catalog_url` (or for OpenAI itself),
@@ -9509,7 +9509,7 @@ alias of `unified_exec` (`ConfigShellToolType` has only `UnifiedExec` and `Disab
 `exec_command` whatever the catalog says, and `base_instructions` is a legacy field, used only when
 `model_messages.instructions_template` is missing.
 
-### F198 — Codex's first command in a new workspace waited four minutes; a run inside this repo never got to its command 🟡
+### F219 — Codex's first command in a new workspace waited four minutes; a run inside this repo never got to its command 🟡
 Outside the repo: the call arrived at 21:09:29.9, Codex rewrote `cap_sid` in its `CODEX_HOME` at 21:09:30,
 and the 1.6-second command finished at 21:13:22.8; the second call ran 2 s after it arrived. An earlier run
 with its working directory in `local/` of this repo spent ~180 s of CPU over 8 minutes with no child process
@@ -9517,7 +9517,7 @@ and was stopped. Both: `sandbox = "unelevated"`, `-s workspace-write`, a new `CO
 waiting: the turn had ended (`response.completed` in Codex's rollout). That first prompt was 80,097
 characters, since Codex read this repo's AGENTS.md from the parent directory.
 
-### F199 — the Codex app's engine (0.173) sends every tool in a namespace and its brief as a developer message; Code Mode works direct 🟢
+### F220 — the Codex app's engine (0.173) sends every tool in a namespace and its brief as a developer message; Code Mode works direct 🟢
 Captured from the user's app configuration (Codex 0.173.0-alpha.4.1, the Code Mode catalog built from
 copilot-api's) against a local listener: the request has no `instructions` and no `tools`. The brief
 (`model_instructions_file`) is the first developer message, and the tools come in an `additional_tools`
@@ -9533,7 +9533,7 @@ Codex as reasoning; that chain of thought also noted `functions__exec` "isn't in
 the model called it anyway. The proxy now reads copilot-api's `m365/<id>` names as `<id>`, so the app's
 catalog and saved threads carry over unchanged.
 
-### H70a — is the wait the Windows sandbox's setup, paid once per `CODEX_HOME` or once per workspace? 🔴
+### H74a — is the wait the Windows sandbox's setup, paid once per `CODEX_HOME` or once per workspace? 🔴
 **Prediction:** a second new workspace with the same `CODEX_HOME` starts its first command at once, and
 `-s danger-full-access` (no sandbox) does in a new `CODEX_HOME`. **Falsified** if the first command waits
 minutes either way. **Probe:** `codex exec` on a trivial task in each case, timing the call against its

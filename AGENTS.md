@@ -551,11 +551,11 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   request into one chat-completions request for `handleChatCompletion` and re-emit its stream
   (`chat-events.ts`); keep the M365 side in that one handler. `/v1/models` serves Codex its catalog
   (`codexCatalog`: the brief, direct tools, §47's windows), which Codex 0.157 fetches only with
-  `model_catalog_url` + a provider key + `api_key_model_discovery` (§70 F197). Codex 0.173 sends every tool in
+  `model_catalog_url` + a provider key + `api_key_model_discovery` (§74 F218). Codex 0.173 sends every tool in
   a namespace: the model sees `<namespace>__<name>` (`functions__exec`) and calls go back with their
-  `namespace` (F199); `m365/<id>` model names are read as `<id>`. Claude Code 2.1 sends a
-  `system` message between turns: it goes as user text, never `<system>` (F196). Its `auto` permission
-  mode vets commands with a fresh 142k-character conversation each, so M365 settings pin `acceptEdits` (F195).
+  `namespace` (F220); `m365/<id>` model names are read as `<id>`. Claude Code 2.1 sends a
+  `system` message between turns: it goes as user text, never `<system>` (F217). Its `auto` permission
+  mode vets commands with a fresh 142k-character conversation each, so M365 settings pin `acceptEdits` (F216).
   Codex's Code Mode `exec` (`functions__exec` there) runs JavaScript, not a shell: `findShellTool`
   keeps it as the last resort and every shell fence routed to it becomes a nested
   `tools.exec_command` call (`codeModeShellScript`) — don't route fences to it raw or drop the
@@ -567,7 +567,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   tool names. Their identity lines ("You are a Claude agent, built on Anthropic's Claude Agent
   SDK", "…running in the Codex CLI") and `<system-reminder>` blocks make M365's models refuse ("I'm
   Microsoft Copilot") — not Disengage. `M365_HARNESS_PROMPT=clean|lean` strips them (`harness.ts`;
-  Sonnet 5 in Claude Code 0/3 → 6/6). See docs/claude-code-codex.md, docs/hypotheses.md §39, §70.
+  Sonnet 5 in Claude Code 0/3 → 6/6). See docs/claude-code-codex.md, docs/hypotheses.md §39, §74.
 - **Account degradation is THREAD-rate, not message-count** (docs/hypotheses.md §9 F13).
   Microsoft throttles *conversations started*, not messages sent — the per-conversation
   counter resets each thread. A bench that opens one fresh conversation per task burns the
