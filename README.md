@@ -571,8 +571,8 @@ metering map has `GPT63AstraQuery*` keys at 0, and its turns are served all the 
 
 **`reasoning_effort` sets its thinking level.** The selector offers `low`, `medium` (its default), `high`,
 `xhigh` and `max`, and sends the choice beside the model's tone; the proxy sends a request's
-`reasoning_effort` the same way (Responses `reasoning.effort` and Anthropic `output_config.effort` too), and
-nothing when the request has none. On a counting problem it had to work out, it reasoned for 87–101 s at
+`reasoning_effort` the same way (Responses `reasoning.effort` and Anthropic `output_config.effort` too; Codex's
+`ultra` as `max`), and nothing when the request has none. On a counting problem it had to work out, it reasoned for 87–101 s at
 `max` and got it right 4 times of 4; at the default it took 60–69 s and got it wrong twice; at `low` it
 sometimes ran code in its own sandbox instead. On Chathub's included scenario, where the proxy first sent
 it, the same tone answered in about 5 s without working the problem out, at every level, so the proxy

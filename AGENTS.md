@@ -282,7 +282,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   The web client's selector (`RefreshNavPane`, `scripts/chathub-tones.mjs`) gives an item `thinkingLevels`
   (GPT-6.3 Astra and Fable `low` … `max`, Grok `low` … `high`), and the request carries the pick as
   `thinkingLevel` beside `tone`, on both transports. `TONE_THINKING_LEVELS` / `thinkingLevelFor` (`copilot.ts`)
-  send the request's effort for those tones and nothing otherwise: the server takes any string silently
+  send the request's effort for those tones (Codex's `ultra` as the highest) and nothing otherwise: the server takes any string silently
   (an unknown level answered as the default), so a level on another tone proves nothing. It works: GPT-6.3
   Astra at `max` reasoned 87–101 s and solved what the default (60–69 s) didn't (§73 F211). The included
   scenario's `Gpt_63_Astra_Reasoning` answered in ~5 s without reasoning at every level, so that tone is in

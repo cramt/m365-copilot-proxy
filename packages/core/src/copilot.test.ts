@@ -304,20 +304,21 @@ describe("GPT-6.3 Astra (§70, §73)", () => {
 });
 
 describe("thinking levels (§73)", () => {
-  it("passes an effort the tone takes, lowercased; minimal and none as low", () => {
+  it("passes an effort the tone takes, lowercased; minimal and none as low, Codex's ultra as the highest", () => {
     expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "max")).toBe("max");
     expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", " XHigh ")).toBe("xhigh");
     expect(thinkingLevelFor("Claude_Fable", "medium")).toBe("medium");
     expect(thinkingLevelFor("Claude_Fable", "minimal")).toBe("low");
     expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "none")).toBe("low");
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "ultra")).toBe("max");
   });
 
   it("sends nothing without an effort, for a value that isn't one, or for a tone without levels", () => {
     expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", undefined)).toBeNull();
     expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "")).toBeNull();
-    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "ultra")).toBeNull();
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "turbo")).toBeNull();
     expect(thinkingLevelFor("Gpt_62_Astra_Reasoning", "max")).toBeNull();
-    expect(thinkingLevelFor("Claude_Opus", "high")).toBeNull();
+    expect(thinkingLevelFor("Claude_Opus", "ultra")).toBeNull();
   });
 
   it("lists a model's levels by its tone", () => {

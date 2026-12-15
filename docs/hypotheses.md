@@ -9469,8 +9469,9 @@ request with `tone`, then `thinkingLevel` and `fastModeLevel` when set, on the S
 (`tone:this.tone,thinkingLevel:this.thinkingLevel,fastModeLevel:this.fastModeLevel`) and the Chathub one alike.
 
 **Shipped:** a Chat turn sends the request's `reasoning_effort` as `thinkingLevel` for the tones whose item lists
-levels (`TONE_THINKING_LEVELS`: GPT-6.3 Astra and Fable; Grok is unmapped), `minimal` and `none` as `low`, and
-nothing for any other tone or value. The server takes any string: an unknown level (`bogus`) answered as the
+levels (`TONE_THINKING_LEVELS`: GPT-6.3 Astra and Fable; Grok is unmapped), `minimal` and `none` as `low`, Codex's
+`ultra` (its level above `max`, the Codex app's `model_reasoning_effort` here) as the tone's highest, and nothing for any
+other tone or value. The server takes any string: an unknown level (`bogus`) answered as the
 default did (F211), so a level sent to another tone would prove nothing.
 
 ### F211 — on GPT-6.3 Astra the level changes how long it reasons and whether it gets the answer 🟢 (n=4 at `max` and `low`, n=2 at the default)

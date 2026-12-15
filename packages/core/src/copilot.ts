@@ -277,13 +277,15 @@ export function thinkingLevelsForModel(model: string): readonly string[] {
 
 /**
  * The `thinkingLevel` a turn sends for a request's `reasoning_effort`: the
- * effort itself when the tone takes it (`minimal` and `none` as `low`); null
- * for a tone without levels, no effort, or a value the tone doesn't take.
+ * effort itself when the tone takes it (`minimal` and `none` as `low`, and
+ * `ultra`, Codex's level above `max`, as the tone's highest); null for a tone
+ * without levels, no effort, or a value the tone doesn't take.
  */
 export function thinkingLevelFor(tone: string, effort: string | undefined): string | null {
   const levels = TONE_THINKING_LEVELS[tone];
   const asked = effort?.trim().toLowerCase();
   if (!levels || !asked) return null;
+  if (asked === "ultra") return levels.at(-1) ?? null;
   const wanted = asked === "minimal" || asked === "none" ? "low" : asked;
   return levels.includes(wanted) ? wanted : null;
 }
