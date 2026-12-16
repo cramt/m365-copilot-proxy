@@ -179,14 +179,17 @@ const MODEL_TONES: Record<string, string> = {
   // GPT-6.3 Astra. StreamHub's validator rejected the tone on 2026-11-17 (docs
   // §45 F121); on 2026-12-14 it served a premium account on Chathub's included
   // and paid scenarios and over StreamHub, and self-IDed as the GPT-6 reasoning
-  // model with a 2025-12 cutoff. The web client's model selector doesn't list
-  // it. A non-premium account is refused it on both scenarios
-  // (`PremiumModelUnavailableForLicense`), and that account's metering map
-  // carries `GPT63AstraQuery*` at 0; a premium account's maps have no such
-  // key, and its turns lowered none (docs §70 F196). Routed on the included
-  // scenario, like GPT-6.2 Astra. The tool agent serves it on both scenarios on
-  // a premium account, and a non-premium account gets the licence refusal with
-  // the agent too, not the dead route (F197), so it is in neither agent set.
+  // model with a 2025-12 cutoff. A non-premium account is refused it on both
+  // scenarios (`PremiumModelUnavailableForLicense`), and that account's metering
+  // map carries `GPT63AstraQuery*` at 0; a premium account's maps have no such
+  // key, and its turns lowered none (docs §70 F196). On 2026-12-15 the web
+  // client's selector listed it for an account billed in Copilot credits ("uses
+  // credits"), with thinking levels low … max (TONE_THINKING_LEVELS); that
+  // account's maps carry the keys at 0 and its turns are served all the same
+  // (§73). Routed on the paid scenario (PAID_SCENARIO_TONES): the included one
+  // doesn't work a problem out. The tool agent serves it on both scenarios on a
+  // premium account, and a non-premium account gets the licence refusal with the
+  // agent too, not the dead route (F197), so it is in neither agent set.
   "gpt-6.3-astra": "Gpt_63_Astra_Reasoning",
 
   // GPT-6 Astra, a usage-billed (Copilot credits) model. Gated like
@@ -252,6 +255,41 @@ export function getToneForModel(model: string): string {
   return MODEL_TONES["m365-copilot"];
 }
 
+// --- Thinking levels ----------------------------------------------------------
+//
+// The web client's model selector gives some items a `thinkingLevels` list
+// (RefreshNavPane, scripts/chathub-tones.mjs), and its request carries the
+// picked level as `thinkingLevel`, beside `tone`, on StreamHub and Chathub alike
+// (docs/hypotheses.md §73). A turn without one gets the item's default: medium
+// for GPT-6.3 Astra, high for Fable. The server takes any string there (an
+// unknown one answered as if none was sent), so only a tone's own levels go out.
+const LOW_TO_MAX: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+
+export const TONE_THINKING_LEVELS: Readonly<Record<string, readonly string[]>> = {
+  Gpt_63_Astra_Reasoning: LOW_TO_MAX,
+  Claude_Fable: LOW_TO_MAX,
+};
+
+/** The thinking levels a model's tone takes on Chat, lowest first; none for most. */
+export function thinkingLevelsForModel(model: string): readonly string[] {
+  return TONE_THINKING_LEVELS[getToneForModel(model)] ?? [];
+}
+
+/**
+ * The `thinkingLevel` a turn sends for a request's `reasoning_effort`: the
+ * effort itself when the tone takes it (`minimal` and `none` as `low`, and
+ * `ultra`, Codex's level above `max`, as the tone's highest); null for a tone
+ * without levels, no effort, or a value the tone doesn't take.
+ */
+export function thinkingLevelFor(tone: string, effort: string | undefined): string | null {
+  const levels = TONE_THINKING_LEVELS[tone];
+  const asked = effort?.trim().toLowerCase();
+  if (!levels || !asked) return null;
+  if (asked === "ultra") return levels.at(-1) ?? null;
+  const wanted = asked === "minimal" || asked === "none" ? "low" : asked;
+  return levels.includes(wanted) ? wanted : null;
+}
+
 // --- Scenario / licenseType routing -----------------------------------------
 //
 // The WS query string carries a `scenario` and a `licenseType`. We hardcoded
@@ -308,6 +346,12 @@ const PAID_LICENSE_TYPE = "Premium";
  * who was elected pope in May 2025 (docs §71). Sending it here takes no route
  * from any account: a non-premium account is refused the model on both
  * scenarios.
+ *
+ * `Gpt_63_Astra_Reasoning` too: on the included scenario it answered a counting
+ * problem in about 5 s without working it out, at every thinking level, and on
+ * the paid one (and under StreamHub's `officeweb`) it reasoned for 90 s or more
+ * at `max` and solved it (docs §73). A non-premium account is refused it on
+ * both scenarios (§70 F196).
  */
 export const PAID_SCENARIO_TONES: ReadonlySet<string> = new Set([
   "Claude_Opus",
@@ -316,6 +360,7 @@ export const PAID_SCENARIO_TONES: ReadonlySet<string> = new Set([
   "Gpt_6_Astra_Reasoning",
   "Claude_Auto",
   "Gpt_62_Chat",
+  "Gpt_63_Astra_Reasoning",
 ]);
 
 /**

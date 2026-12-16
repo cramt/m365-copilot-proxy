@@ -9192,6 +9192,9 @@ doesn't answer it either: no StreamHub turn of §49 F143 (Nov 20, GPT-6.2 Astra'
 as the control.
 **Falsified** if the credits don't change. If they do, `/v1/models` should list the model with `_credit`
 (`CHAT_MODELS` in `backends.ts`).
+**Dec 15 (§73 F210, F214), 🟡:** on an account billed in Copilot credits the selector lists the model as using
+them (`creditInUse`), so `/v1/models` now marks it `_credit`. Its Chat turns didn't lower the agent runtime's
+credit budget, and no frame reported a charge; the AI-credits entitlement itself is still unread.
 
 ### H70b — does `gpt-6.3-astra` solve agent-less under `relay_batch`? 🔴
 The tone serves agent-less on a premium account too (F197), where M365's code interpreter is on (F198's
@@ -9443,3 +9446,132 @@ and to set `M365_SCENARIO=OfficeWebIncludedCopilot`, which sends `Gpt_62_Chat` w
 `gpt-6.2` requests on a premium account through the proxy, counted by the handler's "got no answer under"
 log lines; and `turnState` on a non-premium account's progress-only turn (§61 F170's route), to see whether
 `Failed` tells the two apart. **Falsified** by no such turn in 300 agent-less turns.
+
+## 73. Dec 15 2026 — GPT-6.3 Astra's thinking levels, its route, and how much it reads
+
+**Question.** The web client's selector listed "GPT-6.3 Astra" on Dec 15 for an account billed in Copilot
+credits, with a reasoning-effort choice. Does that choice reach the model, which route serves the model that
+uses it, and how much context does the model get? The account: Microsoft-internal, premium, billed in credits.
+Probes: `scripts/thinking-level-probe.mjs` and `scripts/context-needle-probe.mjs` (`_probe-chat.mjs`, one new
+conversation per turn, agent-less, no Bing, no code-interpreter `optionsSets`), 45–90 s apart; results in
+`scripts/thinking-level-out/` and `scripts/context-needle-out/`.
+
+### F210 — the selector offers thinking levels, and the request carries the pick as `thinkingLevel` 🟢
+`chathub-tones.mjs --save` (20:40Z) listed 14 items: F201's seven, Fable 5.2 (`Claude_Fable`), GPT-6.3 Astra
+(`Gpt_63_Astra_Reasoning`), Copilot-1 (`DeepSeek_Flash`), MAI Flash (`Mai_Auto`), Grok 4.6 (`Grok_Reasoning`),
+Compare (`Forum`) and Critique (`Enhance`). Three items carry `thinkingLevels: {options, default, infoMessage}`:
+GPT-6.3 Astra `low medium high xhigh max`, default `medium`; Fable the same, default `high`; Grok `low medium
+high`, default `medium` ("Higher effort is more thorough, but is slower and uses more credits."). Those three,
+Compare and Critique have `usageBasedBillingEnabled: true`, `status: "creditInUse"` and `requiredBillingEntitlements:
+["UsageBasedBilling"]`; GPT-6.3 Astra's `infoMessage` is "This advanced model uses credits to run." The web
+client's own bundles (`scripts/webclient-js-grep.mjs`, the app loaded in Chrome with no chat turn) build the
+request with `tone`, then `thinkingLevel` and `fastModeLevel` when set, on the StreamHub path
+(`tone:this.tone,thinkingLevel:this.thinkingLevel,fastModeLevel:this.fastModeLevel`) and the Chathub one alike.
+
+**Shipped:** a Chat turn sends the request's `reasoning_effort` as `thinkingLevel` for the tones whose item lists
+levels (`TONE_THINKING_LEVELS`: GPT-6.3 Astra and Fable; Grok is unmapped), `minimal` and `none` as `low`, Codex's
+`ultra` (its level above `max`, the Codex app's `model_reasoning_effort` here) as the tone's highest, and nothing for any
+other tone or value. The server takes any string: an unknown level (`bogus`) answered as the
+default did (F211), so a level sent to another tone would prove nothing.
+
+### F211 — on GPT-6.3 Astra the level changes how long it reasons and whether it gets the answer 🟢 (n=4 at `max` and `low`, n=2 at the default)
+StreamHub, `officeweb` + `Premium`. The problem: how many 8-digit strings have d1+…+d4 = d5+…+d8+3 and no digit
+equal to either of the two before it (1,172,272, by brute force), "Don't use code or tools… Reply with only the
+final number." Two interleaved rounds (21:02–21:20Z), seconds to the first text:
+
+| level | first text | answers right | notes |
+|---|---|---|---|
+| `max` | 101, 87, 99, 93 | 4/4 | only EarlyProgress messages |
+| none (the default, `medium`) | 60, 69 | 0/2 | 1,172,644 and 1,168,624 |
+| `low` | 11, 51, 11, 49 | 3/4 | one 11 s run showed "Coding and executing", the model's sandbox; the other's progress wasn't recorded |
+
+Every `max` turn took longer than every other turn: one-sided p = 1/210 against the other six, 1/70 against
+`low`, 1/15 against the default. A smaller problem (6-digit strings, 34,089) ran the same way: `low` 11.6 s and
+wrong, `max` 17.5 and 15.1 s and right, `bogus` 12.8 s and right. An AIME 2024 problem (answer 699) took 9.0 s at
+`low` and 8.4 s at `max`, right both times: a problem in the training data shows nothing.
+
+### F212 — the included scenario's `Gpt_63_Astra_Reasoning` doesn't work a problem out, at any level 🟢 (n=3 included, n=3 paid)
+Chathub, F211's problem (21:21–21:32Z). On `OfficeWebIncludedCopilot` the turn answered "I can't determine the
+exact number reliably without computation." in 5.1–5.9 s at `max`, `low` and no level. On `OfficeWebPaidCopilot`
++ `Premium` it reasoned for 95.8 and 91.8 s at `max` and got it right both times, and at `low` it was right in
+13.4 s by running code. #216's puzzle ranking, at the default level, timed the tone at 13 s on the included
+scenario and 25 s on the paid one. **Shipped:** `Gpt_63_Astra_Reasoning` joins `PAID_SCENARIO_TONES`, as
+`Gpt_62_Chat` did (§71). A non-premium account is refused it on both scenarios (F196), so no account loses a
+route. StreamHub turns go under `officeweb` (or the paid scenario with Work IQ off) and reached the reasoning
+model either way.
+
+### F213 — one turn reads 1M tokens; a conversation keeps no more than GPT-6.x's 🟢 (n=1 per size)
+`context-needle-probe.mjs`: log-line filler (2.578 characters an o200k token, counted with tiktoken's
+`o200k_base`), three codes at 1%, 50% and 99%, the question last; StreamHub, `officeweb`, no level:
+
+| characters | o200k tokens | codes | time |
+|---|---|---|---|
+| 780,288 | 302,725 | 3/3 | 18.4 s |
+| 900,283 | 349,389 | 3/3 | 16.4 s |
+| 2,000,256 | 776,243 | 3/3 | 47.9 s |
+| 2,600,322 | 1,009,188 | 3/3 | 120.8 s |
+| 3,400,293 | ~1.32M | no answer and no `request_end` in 900 s | – |
+
+The other GPT-6.x tones refused about 291k (§47 F128). Through the proxy (StreamHub, 22:16–22:24Z), the
+900k-character message as one user message:
+- in the default 400 kB parts (3 M365 turns): 2/3, the 1% code missing;
+- with `M365_TURN_CHUNK_BYTES=2500000`, the log and "reply with only OK" as one turn (answered "OK"), then a
+  follow-up asking for the codes 30 s later: that turn's `numUserMessagesInConversation` read 1, the handler
+  replayed the whole request in a fresh conversation, and the answer had 1 of the 3 codes;
+- over Chathub on the paid scenario with `M365_TURN_CHUNK_BYTES=0`, one whole turn: 3/3 in 13.8 s.
+
+So M365 doesn't keep a long opening for this model either (§46 F125), and over parts it works from what it
+keeps, as GPT-6.x does past ~270k (F130). **Shipped:** nothing changes in the parts; `/v1/models` keeps the
+`_272k` label, the window a conversation gets. A one-off request gets the long window whole under
+`M365_TURN_CHUNK_BYTES=0`.
+
+### F214 — what its turns cost isn't readable in-band 🟡
+None of the 16 StreamHub turns carried a `billing_info` or `cost_info` item. The Chathub turns' metering maps,
+on both scenarios, had `GPT63AstraQueryDaily`, `GPT63AstraQueryWeekly` and their `…Word` keys at 0, with
+`GPT62AstraQuery*` and `GPT63SupernovaQuery*` at 0 too, and the turns were served. The agent runtime's credit
+budget (`GET /v1/entitlement`) read 940,980 before a `max` turn, right after it and 2 minutes later: Chat's
+credits are another meter. **Shipped:** `/v1/models` lists `gpt-6.3-astra(chat)_272k_credit`, from the
+selector's mark (H70a).
+
+### F221 — on a premium account not billed in credits, GPT-6.3 Astra doesn't reason and Fable isn't Fable 🟡 (one account, n=1–3 per route)
+m365coder's live review of #217 (Dec 16), on a paid E5 enterprise account with no `UsageBasedBilling`
+entitlement, no `GPT63AstraQuery*` keys in its metering map, and a selector of seven items without GPT-6.3
+Astra or Fable. F211's problem got "I can't determine the exact number reliably without computation." on every
+route and level, 4–10 s a turn: Chathub's included scenario (`max`: 2.4 s to the first text, 5.8 s the turn),
+the paid scenario + `Premium` (`low` 5.4 / 7.7 s, the default 4.6 / 7.5 s, `max` 6.1 / 8.1 s) and StreamHub's
+`officeweb` (`low` 7.2 / 10.1 s, `max` 4.0 / 6.8 s). #216's 8-house puzzle on the paid scenario: `low` 8.1 /
+16.8 s, `max` 18.5 / 25.1 s, both stopping on partial deductions. None of the 26 metering keys moved. The tone
+served otherwise: F213's 900k-character needle came back 3/3 over StreamHub (10.6 s) and on Chathub's included
+scenario (8.1 s), and the proxy's tool loops with the agent attached answered at `max` and `ultra`.
+`Claude_Fable` self-IDed as "Microsoft Copilot; 2024-06" on the included scenario, "GPT-5; 2025-12" on the paid
+one and "GPT-5.6; 2025-12" under `officeweb`; a 6-digit counting problem (19,952) got 7,420 at `low` and 7,458
+at `max` (31.5 and 33.3 s) on the included scenario, 18,720 and 19,336 (14.5 and 17.0 s) on the paid one. A
+non-premium account is still refused both. So only the account billed in credits got the model that reasons
+and answers to its level (F211, F212); before a turn, its selector (`chathub-tones.mjs`) and its metering map
+(`metering.mjs`) tell the two accounts apart. **Shipped:** the README, AGENTS.md and the API doc say so.
+
+### H73a — does Fable's thinking level work as GPT-6.3 Astra's does? 🔴
+The selector offers Fable `low` … `max` (F210), and the proxy sends it; no turn has measured it. **Probe:**
+`thinking-level-probe.mjs --tone Claude_Fable --levels max,low,max,low`, F211's problem. **Falsified** if `max`
+and `low` take the same time and get the same answers. On an account not billed in credits the tone isn't
+Fable (F221), so only an account billed in credits can run the probe. Asking the model is no shortcut: to
+"Respond with only your reasoning effort level" it said "Low" at `max` and at `low` (the account billed in
+credits, the included scenario, Dec 16, n=1 each), and GPT-6.3 Astra on the paid scenario "I can't share that
+internal setting." at `max` and `low`, "Medium" with no level.
+
+### H73b — is `relay_batch` still the framing for the paid scenario's GPT-6.3 Astra? 🔴
+§70's sweep ran on the included scenario, which F212 found serves a model that doesn't reason.
+**Prediction:** the user-voice framings still win, with fewer give-ups. **Probe:** §70's phase A on the paid
+scenario. **Falsified** if a `<system>`-tagged framing beats `relay_batch` on solves.
+
+### H73c — what ends a GPT-6.3 Astra turn between 1.01M and 1.32M tokens? 🔴
+2.6M characters answered in 121 s; 3.4M got nothing at all in 900 s (F213), neither a refusal nor
+`request_end`. **Probe:** 3.0M characters with a 30-minute timeout, then halve the gap. **Answered** by a
+refusal item, or by an answer.
+
+### H73d — is billing in credits what gets an account the GPT-6.3 Astra that reasons? 🔴
+F221's account had no `UsageBasedBilling`, no `GPT63AstraQuery*` keys and no selector item for the model; the
+account billed in credits had all three (F210, F214). **Prediction:** a third premium account reasons at `max`
+exactly when its metering map has the keys. **Probe:** on that account, `metering.mjs` and `chathub-tones.mjs
+--save`, then E-THINK on the paid scenario. **Falsified** by an account with the keys whose `max` turns answer
+in seconds, or one without them whose `max` turns reason.

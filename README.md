@@ -413,7 +413,7 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `gpt-6.2` | Gpt_62_Chat (paid scenario) | GPT-6.2 ("GPT-6.2" in the web UI's model selector). **Premium accounts only**: a non-premium one is refused it by licence. Sent on the paid scenario, where it identifies itself as GPT-6.2; on the included scenario the same tone identifies itself as the GPT-5 chat model (see below). Uses the tool agent; on a premium account its turns lowered no metering key. Defaults to `relay_batch`: 20/20 on the bench at 2.15 turns per task (relay: 2.65), 10/10 driving real pi at 3.0 turns per run (relay: 5.1), with the agent on a premium account (see below) |
 | `gpt-6.2-sol` | Gpt_62_Sol_Reasoning | GPT-6.2 Sol ("GPT-6.2 Sol" in the web UI, since 2026-11-17). Serves on the included scenario. Defaults to `relay_batch`, not yet benched; Codex 3/3 over StreamHub ([hypotheses §45](docs/hypotheses.md)). On a premium account tested on 2026-11-28 each turn spent one from a budget of 40 a day and 75 a week, on Chathub and StreamHub alike; the proxy reports what is left as `usage.x_m365_gpt62sol_daily_remaining` / `x_m365_gpt62sol_weekly_remaining` on Chathub turns (StreamHub turns report none) ([hypotheses §66](docs/hypotheses.md)) |
 | `gpt-6.2-astra` | Gpt_62_Astra_Reasoning | GPT-6.2 Astra (marked "Uses credits" in the web UI): **its turns are charged to the user's Copilot credits.** Serves on the included scenario. Defaults to `relay_batch`, not yet benched |
-| `gpt-6.3-astra` | Gpt_63_Astra_Reasoning | GPT-6.3 Astra (not in the web UI's model selector). **Premium accounts only**: a non-premium one is refused it by licence. Serves on the included scenario, with the tool agent; on a premium account its turns lowered no metering key. Defaults to `relay_batch`: 20/20 on the bench at 2.10 turns per task (relay: 2.85), 10/10 driving real pi, with the agent on a premium account (see below) |
+| `gpt-6.3-astra` | Gpt_63_Astra_Reasoning (paid scenario) | GPT-6.3 Astra ("GPT-6.3 Astra" in the web UI for an account with Copilot credits, which it uses). **Premium accounts only**: a non-premium one is refused it by licence. Takes `reasoning_effort` low … max as its thinking level (the web UI's default is medium); sent on the paid scenario, since the included one doesn't work problems out (see below). **It reasons only for an account billed in Copilot credits**, whose metering map has `GPT63AstraQuery*` keys (`node scripts/metering.mjs`): elsewhere it answers in seconds without working problems out, at every level. One turn reads about 1M tokens, but a conversation keeps what the other GPT-6.x models keep. Uses the tool agent. Defaults to `relay_batch`: 20/20 on the bench at 2.10 turns per task (relay: 2.85), 10/10 driving real pi, with the agent on a premium account |
 | `gpt-6-astra` | Gpt_6_Astra_Reasoning (paid scenario) | GPT-6 Astra, also charged to Copilot credits. **Needs a paid/premium Copilot seat**: the included scenario gives M365's canned apology. The web UI replaced it with GPT-6.2 Astra on 2026-11-17. Defaults to `relay_batch`, not yet benched |
 | `gpt-5.6-think-deeper` | Gpt_5_6_Reasoning | GPT-5.6 reasoning ("GPT-5.6 Sol Think deeper" in the web client's model selector) — 27/30 on the bench, tied with `gpt-5.5-think-deeper`. Defaults to the `relay_batch` framing, which ends its give-ups in pi ([hypotheses §58](docs/hypotheses.md)) |
 | `gpt-5.6` / `gpt-5.6-quick` | Gpt_5_6_Chat | GPT-5.6 fast ("GPT-5.6 Sol Quick response" in the web client's model selector). **Weak at tool calling** — 7/30 on the bench (see below) |
@@ -429,7 +429,7 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `claude-opus` / `claude-opus-5.5` | Claude_Opus (paid scenario) | Claude Opus 5.5. **Needs a paid/premium Copilot seat** and has a small separate quota: 40 turns a day (see below). 10/10 on the bench with `relay`; defaults to `relay_batch`. `claude-opus-5` is kept as an alias |
 | `claude-opus-4.8` | Claude_Opus (included scenario) | Claude Opus 4.8. **Premium accounts only**, but **no** priority-access quota. With its default `relay_batch` framing and the tool agent: 30/30 on the bench at 2.5 turns per task, 10/10 driving real pi. `claude-opus-4.5` is kept as an alias (it was Opus 4.5 until October 2026) |
 | `claude-auto` | Claude_Auto (paid scenario, over StreamHub) | Self-identifies as Claude Opus 5.5. **Premium accounts only.** Its StreamHub turns aren't counted in Opus's 40-a-day quota, so the proxy always sends it over StreamHub, whatever `M365_TRANSPORT` says (see below). Agent-less, `relay_batch`: 10/10 on the bench, 5/5 driving real pi |
-| `claude-fable` / `claude-fable-5.1` | Claude_Fable | Claude Fable 5.1 ("Fable 5.1" in the web UI, marked "Uses credits"): **its turns are charged to the user's Copilot credits.** Serves on the included scenario, agent-less like every Claude but Opus. Defaults to `relay_batch`, not yet benched; Claude Code and Codex 3/3 each over StreamHub ([hypotheses §45](docs/hypotheses.md)) |
+| `claude-fable` / `claude-fable-5.1` | Claude_Fable | Claude Fable 5.1 ("Fable 5.1" in the web UI, marked "Uses credits"; "Fable 5.2" there since Dec 2026): **its turns are charged to the user's Copilot credits.** Takes `reasoning_effort` low … max as its thinking level (the web UI's default is high), though what the level changes hasn't been measured on this tone, on either scenario. On a premium account not billed in credits it identified itself as a GPT model on every route. Serves on the included scenario, agent-less like every Claude but Opus. Defaults to `relay_batch`, not yet benched; Claude Code and Codex 3/3 each over StreamHub ([hypotheses §45](docs/hypotheses.md)) |
 | `gpt-5.4` / `gpt-5.4-quick` | Gpt_5_4_* | GPT-5.4 |
 | `gpt-5.3` / `gpt-5.3-think-deeper` | Gpt_5_3_* | GPT-5.3 |
 | `gpt-5.2` / `gpt-5.2-think-deeper` | Gpt_5_2_* | GPT-5.2 |
@@ -560,14 +560,38 @@ still looks around in it on about a quarter of tasks — harmless, but on a non-
 `gpt-6.1-sol` is the tidier of the two. It also shows the included scenario's GPT-6.1 Sol isn't GPT-6
 Sol under a new name. Details: [hypotheses §29](docs/hypotheses.md).
 
-### GPT-6.3 Astra (`gpt-6.3-astra`) — premium accounts only, and the `relay_batch` framing
+### GPT-6.3 Astra (`gpt-6.3-astra`) — premium accounts only, its thinking level, and the `relay_batch` framing
 
-The tone is `Gpt_63_Astra_Reasoning`. The web client's model selector doesn't list it (Dec 14 2026),
-and like the other GPT-6.x tones it identifies itself as the GPT-6 reasoning model. Only a premium
-account can use it: a non-premium one is refused it by licence, with the tool agent or without it. The
-proxy routes it on the included scenario and attaches the tool agent to tool requests. On a premium
-account tested on Dec 14 its turns lowered no metering key on any route, and that account's metering
-map has no key for it, so there is no allowance for the proxy to report.
+The tone is `Gpt_63_Astra_Reasoning`, and like the other GPT-6.x tones it identifies itself as the GPT-6
+reasoning model. Only a premium account can use it: a non-premium one is refused it by licence, with the
+tool agent or without it. The web client's model selector didn't list it on Dec 14 2026; on Dec 15 it
+listed "GPT-6.3 Astra" for an account billed in Copilot credits, marked as using them. On a premium
+account tested on Dec 14 its turns lowered no metering key on any route; on the account with credits the
+metering map has `GPT63AstraQuery*` keys at 0, and its turns are served all the same.
+
+**`reasoning_effort` sets its thinking level.** The selector offers `low`, `medium` (its default), `high`,
+`xhigh` and `max`, and sends the choice beside the model's tone; the proxy sends a request's
+`reasoning_effort` the same way (Codex's `ultra` as `max`), and nothing when the request has none. Responses
+`reasoning.effort` and Anthropic `output_config.effort` arrive as `reasoning_effort` when a gateway such as
+copilot-api translates the request. On a counting problem it had to work out, it reasoned for 87–101 s at
+`max` and got it right 4 times of 4; at the default it took 60–69 s and got it wrong twice; at `low` it
+sometimes ran code in its own sandbox instead. On Chathub's included scenario, where the proxy first sent
+it, the same tone answered in about 5 s without working the problem out, at every level, so the proxy
+sends it on the paid scenario; StreamHub's `officeweb` serves the model that reasons too.
+
+**Only an account billed in Copilot credits got the model that reasons.** On a premium account without
+credits, whose model selector doesn't list GPT-6.3 Astra and whose metering map has no `GPT63AstraQuery*`
+keys, the tone answered the same problem in 4–10 s without working it out, at `low`, the default and `max`,
+on the paid scenario and over StreamHub alike. It still served there, needle turns and tool loops included.
+Check an account with `node scripts/metering.mjs` (the keys) or `node scripts/chathub-tones.mjs` (the
+selector's items) before relying on its thinking level.
+
+**One turn reads about 1M tokens; a conversation keeps about 270k.** It answered a message of 2.6M
+characters (1,009,188 o200k tokens) whole, where the other GPT-6.x tones refuse about 290k. But M365 didn't
+keep a 900k-character opening for the next turn, and with the history sent as the proxy's 400 kB parts it
+lost the first part's content, as it does for the other GPT-6.x models. So `/v1/models` keeps its `_272k`
+label. A single request can still get the long window: with `M365_TURN_CHUNK_BYTES=0` the proxy sends it
+whole, which a one-off prompt with no follow-up can afford.
 
 **It defaults to `relay_batch`.** With the agent, on a premium account and the included scenario, the
 framings that put the instructions in a `<system>` block gave up on 6 of 50 bench tasks ("I can't access
@@ -576,7 +600,7 @@ framings written as the user's own request did neither. `relay_batch` and `relay
 the bench and 10/10 runs driving real pi, and `relay_batch` took fewer turns: 2.10 per bench task against
 2.85, and 3.0 per pi run against 3.5. The model sent no chain of thought in any of these turns or in the
 probes without the agent, so a client gets no `reasoning_content` from it. Details:
-[hypotheses §70](docs/hypotheses.md).
+[hypotheses §70, §73](docs/hypotheses.md).
 
 ### GPT-6.2 (`gpt-6.2`) — premium accounts only, the paid scenario, and the `relay_batch` framing
 

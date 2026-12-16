@@ -38,7 +38,8 @@ export interface ModelSessionOptions {
 
 /** Per-turn settings; a backend uses the ones it has. */
 export interface TurnOptions {
-  /** The request's `reasoning_effort` (the agent runtime's `reasoningEffort`). Chat has no such setting. */
+  /** The request's `reasoning_effort`: the agent runtime's `reasoningEffort`, and on Chat the
+   *  `thinkingLevel` of a tone that takes one (copilot.ts `thinkingLevelFor`). */
   reasoningEffort?: string;
   /** Called with each piece of the model's chain of thought as it arrives (Chat), and on the agent
    *  runtime (Cowork, Code) with a line for each tool call its agent starts. */
@@ -207,7 +208,12 @@ export class ModelSession implements TurnSession {
     // the tool-calling agent path — image optionsSets are agent-less, and we don't
     // want the image tool competing with fenced tool-call emission. Opt out with
     // M365_NO_IMAGE_GEN for a pure-text agent-less turn.
-    const turnOpts = { generateImages: !agentForTurn && !process.env.M365_NO_IMAGE_GEN, images: annotations, onReasoning: turn.onReasoning };
+    const turnOpts = {
+      generateImages: !agentForTurn && !process.env.M365_NO_IMAGE_GEN,
+      images: annotations,
+      onReasoning: turn.onReasoning,
+      reasoningEffort: turn.reasoningEffort,
+    };
 
     try {
       return await this.copilotSession.chat(token, text, model, signal, turnOpts);

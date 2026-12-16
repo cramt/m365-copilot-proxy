@@ -4,13 +4,14 @@ import { TurnBudgetHold } from "./turn-budget.js";
 // ModelSession.run's reconnect: when the first chat() fails it sends the turn
 // again on a fresh CopilotSession, and that turn waits on the budget like any
 // other (#77). The CopilotSession is faked: each chat() is one upstream turn.
-const wire = vi.hoisted(() => ({ events: [] as string[], failures: 0, error: "WebSocket error: connection failed" }));
+const wire = vi.hoisted(() => ({ events: [] as string[], efforts: [] as Array<string | undefined>, failures: 0, error: "WebSocket error: connection failed" }));
 
 vi.mock("./session.js", () => ({
   CopilotSession: class {
     turnCount = 0;
-    chat(token: string) {
+    chat(token: string, _text?: string, _model?: string, _signal?: AbortSignal, opts?: { reasoningEffort?: string }) {
       wire.events.push(`chat:${token}`);
+      wire.efforts.push(opts?.reasoningEffort);
       if (wire.failures > 0) {
         wire.failures--;
         return Promise.reject(new Error(wire.error));
@@ -29,6 +30,7 @@ function session() {
 
 afterEach(() => {
   wire.events = [];
+  wire.efforts = [];
   wire.failures = 0;
   wire.error = "WebSocket error: connection failed";
   delete process.env.M365_RECONNECT_DELAY_MS;
@@ -75,6 +77,17 @@ describe("ModelSession.run's reconnect", () => {
     } finally {
       if (saved !== undefined) process.env.M365_AVOID_THROTTLING = saved;
     }
+  });
+
+  it("hands the turn's reasoning effort to chat(), and again when it sends the turn again", async () => {
+    wire.failures = 1;
+    await session().run("hi", "gpt-6.3-astra", undefined, false, [], async () => ({ waitedMs: 0 }), { reasoningEffort: "max" });
+    expect(wire.efforts).toEqual(["max", "max"]);
+  });
+
+  it("sends no reasoning effort when the turn has none", async () => {
+    await session().run("hi", "gpt-6.3-astra", undefined, false, [], async () => ({ waitedMs: 0 }));
+    expect(wire.efforts).toEqual([undefined]);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   decodeJwt,
   getToneForModel,
   getTurnRouting,
+  thinkingLevelFor,
   toneUsesWebSearch,
   workIqEnabled,
   type CopilotStream,
@@ -453,6 +454,9 @@ export interface ChatTurnOptions {
   /** Called with each piece of the model's chain of thought as it arrives
    *  (ChainOfThoughtComposer); the whole of it is `stream.reasoning`. */
   onReasoning?: (delta: string) => void;
+  /** The request's `reasoning_effort`, sent as the turn's `thinkingLevel` when
+   *  the tone takes one (copilot.ts `thinkingLevelFor`). */
+  reasoningEffort?: string;
 }
 
 export interface CopilotSessionOptions {
@@ -619,9 +623,10 @@ export class CopilotSession {
     // the paid one only.
     // See getScenarioForModel / docs §5.
     const tone = getToneForModel(model);
+    const thinkingLevel = thinkingLevelFor(tone, opts?.reasoningEffort);
     const { transport, scenario, licenseType } = getTurnRouting(model);
     const streamHub = transport === "streamhub";
-    log.info(`Routing: tone=${tone}, scenario=${scenario}, licenseType=${licenseType}, transport=${transport}`);
+    log.info(`Routing: tone=${tone}${thinkingLevel ? `, thinkingLevel=${thinkingLevel}` : ""}, scenario=${scenario}, licenseType=${licenseType}, transport=${transport}`);
 
     const params = streamHub
       ? buildStreamHubParams({
@@ -1140,6 +1145,8 @@ export class CopilotSession {
                 : {}),
               isSbsSupported: true,
               tone,
+              // The web client sends the level picked for this tone beside it (thinkingLevelFor).
+              ...(thinkingLevel ? { thinkingLevel } : {}),
               renderReferencesBehindEOS: true,
               disconnectBehavior: "continue",
         };
@@ -1221,6 +1228,7 @@ export class CopilotSession {
           ...(workIqEnabled() ? { gpts: [{ id: "bizchat-as-gpt-scenario", source: "BuiltInAgents" }] } : {}),
           plugins: args.plugins ?? [],
           tone,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
           disconnectBehavior: "continue",
         };
         const ping = { type: 6 };

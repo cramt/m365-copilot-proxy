@@ -44,7 +44,9 @@ const scripted: {
   reasoning: string[];
   /** How many times the handler re-checked the tool agent (refreshAgent). */
   refreshAgents: number;
-} = { reasoning: [], deltas: [], runs: 0, texts: [], queue: [], agentFlags: [], newConversations: 0, models: [], images: [], gate: null, signals: [], stoppedAfter: null, budgetHold: null, awaitTurnBudgetCalls: [], budgetWaits: [], convs: [], ids: 0, partQueue: [], refreshAgents: 0 };
+  /** The `turn` options of every run() call, in order. */
+  turns: Array<{ reasoningEffort?: string } | undefined>;
+} = { reasoning: [], deltas: [], runs: 0, texts: [], queue: [], agentFlags: [], newConversations: 0, models: [], images: [], gate: null, signals: [], stoppedAfter: null, budgetHold: null, awaitTurnBudgetCalls: [], budgetWaits: [], convs: [], ids: 0, partQueue: [], refreshAgents: 0, turns: [] };
 
 vi.mock("@m365-copilot/core", async (importActual) => {
   const actual = await importActual<typeof import("@m365-copilot/core")>();
@@ -56,9 +58,10 @@ vi.mock("@m365-copilot/core", async (importActual) => {
     reset() {}
     newConversation() { this.conversationId = `conv-${++scripted.ids}`; this.turnCount = 0; scripted.newConversations++; }
     async refreshAgent() { scripted.refreshAgents++; return false; }
-    async run(text: string, model?: string, signal?: AbortSignal, useAgent?: boolean, images: string[] = [], waitForBudget?: () => Promise<unknown>, turn?: { onReasoning?: (delta: string) => void }) {
+    async run(text: string, model?: string, signal?: AbortSignal, useAgent?: boolean, images: string[] = [], waitForBudget?: () => Promise<unknown>, turn?: { onReasoning?: (delta: string) => void; reasoningEffort?: string }) {
       if (scripted.gate) await scripted.gate;
       scripted.budgetWaits.push(waitForBudget);
+      scripted.turns.push(turn);
       scripted.models.push(model ?? "");
       scripted.images.push(images);
       scripted.signals.push(signal);
@@ -3896,6 +3899,16 @@ describe("a turn too long for M365 to keep goes up in parts (§47)", () => {
     for (let i = 0; i < 6; i++) expect(sent.filter((t) => t.includes(`Question ${i}:`))).toHaveLength(1);
     for (let i = 1; i < 6; i++) expect(at(`Question ${i}:`)).toBeGreaterThanOrEqual(at(`Question ${i - 1}:`));
     expect(scripted.newConversations).toBe(0);
+  });
+
+  it("sends the request's reasoning_effort with the request only, not with the parts the model just acknowledges", async () => {
+    reset({ fullText: "The answer." });
+    scripted.turns = [];
+    const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.3-astra", messages: history(), reasoning_effort: "max" }), new SessionPool());
+    expect(await answerOf(res)).toBe("The answer.");
+    expect(scripted.turns.length).toBeGreaterThan(2);
+    for (const turn of scripted.turns.slice(0, -1)) expect(turn?.reasoningEffort).toBeUndefined();
+    expect(scripted.turns.at(-1)?.reasoningEffort).toBe("max");
   });
 
   it("splits a follow-up too long to keep, and has the model answer the whole of it", async () => {
