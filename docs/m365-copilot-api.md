@@ -1194,7 +1194,7 @@ user's cluster, `{"endpoint": "https://mcsaetherruntime-eus2.us-ia302.gateway.pr
 |---|---|---|
 | session key | `<uuid>` | `code-<uuid>` |
 | `conversationId` (header and body) | `<tid>:<oid>:<uuid>` | `code-<uuid>` |
-| `x-container-config` | `renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=<id>:copilot`, plus `;reasoningEffort=<level>` when set | `appGenerationEnabled=true;appGenerationConnectorsEnabled=true;model=<id>;reasoningEffort=<level>` (`medium` by default) |
+| `x-container-config` | `renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=<id>:copilot`, plus `;reasoningEffort=<level>` when set | `appGenerationEnabled=true;appGenerationConnectorsEnabled=true;model=<id>;reasoningEffort=<level>` (`medium` by default). The proxy sends a level the model's catalog entry lists in `supported_effort_levels`: a higher one is lowered to the model's highest, and Codex's `ultra` goes as that highest (`runtimeEffort`) |
 
 **A turn** is three calls:
 1. `POST /v1/prewarm` with `{}`: 200 `{"status":"accepted"}`. Once per conversation, as the web app does.

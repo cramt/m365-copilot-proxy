@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AetherSession, containerConfig, resetRuntimeEndpoint, resetRuntimeTracking, runtimeCatalog, runtimeFailure, sseEvents, textItems, trackRuntimeConversations } from "./aether.js";
+import { AetherSession, containerConfig, resetRuntimeEndpoint, resetRuntimeTracking, runtimeCatalog, runtimeEffort, runtimeFailure, runtimeModelEfforts, sseEvents, textItems, trackRuntimeConversations } from "./aether.js";
 import { RuntimeLedger } from "./runtime-ledger.js";
 
 const RUNTIME = "https://runtime.test";
@@ -278,6 +278,24 @@ describe("AetherSession", () => {
     resetRuntimeEndpoint();
     vi.stubGlobal("fetch", fakeRuntime([], () => new Response("down", { status: 503 })).fetchImpl);
     expect(await runtimeCatalog(async () => token)).toBeNull();
+    expect(await runtimeModelEfforts("opus-5.5", async () => token)).toBeNull();
+  });
+
+  it("sends Codex's ultra as the model's highest effort, and lowers one the model doesn't take, by the catalog", async () => {
+    // The catalog of Dec 15 2026: GPT-6.2 Sol (substrate) stops at xhigh, the others go to max.
+    const models = () => Response.json({ models: [
+      { id: "gpt-6.2-sol-substrate", supported_effort_levels: ["low", "medium", "high", "xhigh"] },
+      { id: "gpt-6.2-astra", supported_effort_levels: ["low", "medium", "high", "xhigh", "max"] },
+    ] });
+    const { calls, fetchImpl } = fakeRuntime([answered(["a"]), answered(["b"]), answered(["c"])], models);
+    vi.stubGlobal("fetch", fetchImpl);
+    const session = new AetherSession({ mode: "cowork", getToken: async () => token });
+    await drain(await session.run("one", "gpt-6.2-astra", undefined, true, [], undefined, { reasoningEffort: "ultra" }));
+    await drain(await session.run("two", "gpt-6.2-sol-substrate", undefined, true, [], undefined, { reasoningEffort: "ultra" }));
+    await drain(await session.run("three", "gpt-6.2-sol-substrate", undefined, true, [], undefined, { reasoningEffort: "max" }));
+    const efforts = calls.filter((c) => c.url.endsWith("/v1/messages")).map((c) => /reasoningEffort=(\w+)/.exec(c.headers["x-container-config"])?.[1]);
+    expect(efforts).toEqual(["max", "xhigh", "xhigh"]);
+    expect(calls.filter((c) => c.url.endsWith("/v1/models"))).toHaveLength(1);
   });
 
   it("subscribes again when the stream ends before the run, without repeating what it read", async () => {
@@ -318,5 +336,18 @@ describe("agent runtime helpers", () => {
   it("maps failures and builds container configs", () => {
     expect(runtimeFailure(undefined, undefined, 10)).toEqual({ value: "InternalError", errorCode: "agent_runtime_failure", message: undefined });
     expect(containerConfig("cowork", "sonnet-5.5", "max")).toBe("renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=sonnet-5.5:copilot;reasoningEffort=max");
+  });
+
+  it("maps effort names onto the runtime's, Codex's ultra included, with and without the model's levels", () => {
+    expect(runtimeEffort("minimal")).toBe("low");
+    expect(runtimeEffort(" High ")).toBe("high");
+    expect(runtimeEffort("ultra")).toBe("max");
+    expect(runtimeEffort("turbo")).toBeNull();
+    expect(runtimeEffort(undefined)).toBeNull();
+    const sol = ["low", "medium", "high", "xhigh"];
+    expect(runtimeEffort("ultra", sol)).toBe("xhigh");
+    expect(runtimeEffort("max", sol)).toBe("xhigh");
+    expect(runtimeEffort("medium", sol)).toBe("medium");
+    expect(runtimeEffort("low", ["high", "max"])).toBe("high");
   });
 });

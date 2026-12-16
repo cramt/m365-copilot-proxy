@@ -181,17 +181,17 @@ export function resetRuntimeTracking(): void {
 /** How long a fetched catalog is used, and how long a failed fetch waits to be retried. */
 const CATALOG_TTL_MS = 10 * 60_000;
 const CATALOG_RETRY_MS = 60_000;
-let catalog: { at: number; ttl: number; models: Promise<string[] | null> } | null = null;
+/** A runtime model and the reasoning efforts it takes (`supported_effort_levels`; empty when not listed). */
+interface CatalogModel {
+  id: string;
+  efforts: string[];
+}
+let catalog: { at: number; ttl: number; models: Promise<CatalogModel[] | null> } | null = null;
 
-/**
- * The runtime's model IDs right now (`GET /v1/models`, the same for Cowork and
- * Code), or null when they can't be fetched. The list changes: on Nov 19 2026
- * every GPT model left it within an afternoon, and a message naming a model
- * that isn't in it is refused (`MODEL_NOT_IN_CATALOG`). Kept 10 minutes.
- */
-export function runtimeCatalog(getToken: () => Promise<string> = defaultToken): Promise<string[] | null> {
+/** The runtime's catalog, fetched at most once per CATALOG_TTL_MS; null when it can't be read. */
+function catalogModels(getToken: () => Promise<string>): Promise<CatalogModel[] | null> {
   if (catalog && Date.now() - catalog.at < catalog.ttl) return catalog.models;
-  const entry: { at: number; ttl: number; models: Promise<string[] | null> } = { at: Date.now(), ttl: CATALOG_TTL_MS, models: Promise.resolve(null) };
+  const entry: { at: number; ttl: number; models: Promise<CatalogModel[] | null> } = { at: Date.now(), ttl: CATALOG_TTL_MS, models: Promise.resolve(null) };
   entry.models = (async () => {
     try {
       const token = await getToken();
@@ -201,9 +201,13 @@ export function runtimeCatalog(getToken: () => Promise<string> = defaultToken): 
         headers: { authorization: `Bearer ${token}`, "x-tenant-id": ids.tid, "x-user-id": ids.oid, "x-cowork-host-type": "officeweb:web", "x-request-id": randomUUID(), accept: "application/json" },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as { models?: { id?: unknown }[] };
-      const models = (body.models ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string" && id.length > 0);
-      log.info(`Agent runtime catalog: ${models.join(", ") || "(empty)"}`);
+      const body = (await res.json()) as { models?: { id?: unknown; supported_effort_levels?: unknown }[] };
+      const models = (body.models ?? []).flatMap((m) =>
+        typeof m.id === "string" && m.id.length > 0
+          ? [{ id: m.id, efforts: Array.isArray(m.supported_effort_levels) ? m.supported_effort_levels.filter((e): e is string => typeof e === "string" && EFFORTS.has(e)) : [] }]
+          : [],
+      );
+      log.info(`Agent runtime catalog: ${models.map((m) => (m.efforts.length ? `${m.id} (${m.efforts.join("/")})` : m.id)).join(", ") || "(empty)"}`);
       return models;
     } catch (err: any) {
       log.info(`Agent runtime catalog unavailable: ${err?.message ?? err}`);
@@ -215,17 +219,46 @@ export function runtimeCatalog(getToken: () => Promise<string> = defaultToken): 
   return entry.models;
 }
 
+/**
+ * The runtime's model IDs right now (`GET /v1/models`, the same for Cowork and
+ * Code), or null when they can't be fetched. The list changes: on Nov 19 2026
+ * every GPT model left it within an afternoon, and a message naming a model
+ * that isn't in it is refused (`MODEL_NOT_IN_CATALOG`). Kept 10 minutes.
+ */
+export async function runtimeCatalog(getToken: () => Promise<string> = defaultToken): Promise<string[] | null> {
+  return (await catalogModels(getToken))?.map((m) => m.id) ?? null;
+}
+
+/** The efforts the catalog lists for a runtime model, or null when it lists none or can't be read. */
+export async function runtimeModelEfforts(model: string, getToken: () => Promise<string> = defaultToken): Promise<string[] | null> {
+  const entry = (await catalogModels(getToken))?.find((m) => m.id === model);
+  return entry?.efforts.length ? entry.efforts : null;
+}
+
 /** Drop the cached catalog, so the next listing asks again. */
 function forgetCatalog(): void {
   catalog = null;
 }
 
-/** OpenAI's effort names onto the runtime's; null for one it doesn't take. */
-export function runtimeEffort(effort: string | undefined): string | null {
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+
+/**
+ * OpenAI's effort names onto the runtime's; null for one it doesn't take.
+ * `minimal` and `none` go as `low`, and Codex's `ultra`, its level above `max`,
+ * as the model's highest. With the model's `supported` efforts (the catalog's),
+ * a level it doesn't take is lowered to the most it takes below it: GPT-6.2 Sol
+ * stops at `xhigh`.
+ */
+export function runtimeEffort(effort: string | undefined, supported?: readonly string[] | null): string | null {
   const e = effort?.trim().toLowerCase();
   if (!e) return null;
-  if (e === "minimal" || e === "none") return "low";
-  return EFFORTS.has(e) ? e : null;
+  const levels = supported?.length ? EFFORT_ORDER.filter((l) => supported.includes(l)) : null;
+  if (e === "ultra") return levels?.at(-1) ?? "max";
+  const wanted = e === "minimal" || e === "none" ? "low" : e;
+  if (!EFFORTS.has(wanted)) return null;
+  if (!levels || levels.includes(wanted)) return wanted;
+  const rank = EFFORT_ORDER.indexOf(wanted);
+  return levels.filter((l) => EFFORT_ORDER.indexOf(l) <= rank).at(-1) ?? levels[0];
 }
 
 /** The `x-container-config` the web app sends for each tab. */
@@ -605,7 +638,12 @@ export class AetherSession implements TurnSession {
     const ids = tokenIds(token);
     const base = await runtimeEndpoint(token, ids);
     const runtimeModel = runtimeModelFor(model);
-    const effort = runtimeEffort(turn.reasoningEffort);
+    // A level the model doesn't take is lowered to one it does, by the catalog (fetched at most every 10 minutes).
+    const supported = turn.reasoningEffort ? await runtimeModelEfforts(runtimeModel, async () => token) : null;
+    const effort = runtimeEffort(turn.reasoningEffort, supported);
+    if (effort && turn.reasoningEffort && effort !== turn.reasoningEffort.trim().toLowerCase()) {
+      log.info(`Effort ${turn.reasoningEffort} goes to ${runtimeModel} as ${effort}${supported ? ` (it takes ${supported.join("/")})` : ""}`);
+    }
     // Cowork keys a conversation on tenant, user and session; Code on its `code-` session.
     const conversationId = this.mode === "code" ? this.session : `${ids.tid}:${ids.oid}:${this.session}`;
     const headers = (extra: Record<string, string> = {}): Record<string, string> => ({

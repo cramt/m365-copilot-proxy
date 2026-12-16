@@ -774,7 +774,9 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   credits only by picking a `(cowork)` or `(code)` model.
 - `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.5`) to that backend
   when it serves the model; other IDs stay on Chat.
-- On the runtime the proxy sends a long history whole, passes `reasoning_effort`, skips Chat's tool
+- On the runtime the proxy sends a long history whole, passes `reasoning_effort` (lowered to the most the
+  model takes, by the live catalog's `supported_effort_levels`: GPT-6.2 Sol stops at `xhigh`; Codex's
+  `ultra`, its level above `max`, goes as the model's highest), skips Chat's tool
   agent and throttle budget, and reports the turn's credits as `usage.x_m365_credits`.
 - The runtime lists each conversation as a task in your Cowork or Code sidebar (in the Copilot app's
   **Recent** list too) until it's deleted; there's no temporary mode as on Chat. So the proxy deletes the
