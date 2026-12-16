@@ -9533,10 +9533,31 @@ budget (`GET /v1/entitlement`) read 940,980 before a `max` turn, right after it 
 credits are another meter. **Shipped:** `/v1/models` lists `gpt-6.3-astra(chat)_272k_credit`, from the
 selector's mark (H70a).
 
+### F221 — on a premium account not billed in credits, GPT-6.3 Astra doesn't reason and Fable isn't Fable 🟡 (one account, n=1–3 per route)
+m365coder's live review of #217 (Dec 16), on a paid E5 enterprise account with no `UsageBasedBilling`
+entitlement, no `GPT63AstraQuery*` keys in its metering map, and a selector of seven items without GPT-6.3
+Astra or Fable. F211's problem got "I can't determine the exact number reliably without computation." on every
+route and level, 4–10 s a turn: Chathub's included scenario (`max`: 2.4 s to the first text, 5.8 s the turn),
+the paid scenario + `Premium` (`low` 5.4 / 7.7 s, the default 4.6 / 7.5 s, `max` 6.1 / 8.1 s) and StreamHub's
+`officeweb` (`low` 7.2 / 10.1 s, `max` 4.0 / 6.8 s). #216's 8-house puzzle on the paid scenario: `low` 8.1 /
+16.8 s, `max` 18.5 / 25.1 s, both stopping on partial deductions. None of the 26 metering keys moved. The tone
+served otherwise: F213's 900k-character needle came back 3/3 over StreamHub (10.6 s) and on Chathub's included
+scenario (8.1 s), and the proxy's tool loops with the agent attached answered at `max` and `ultra`.
+`Claude_Fable` self-IDed as "Microsoft Copilot; 2024-06" on the included scenario, "GPT-5; 2025-12" on the paid
+one and "GPT-5.6; 2025-12" under `officeweb`; a 6-digit counting problem (19,952) got 7,420 at `low` and 7,458
+at `max` (31.5 and 33.3 s) on the included scenario, 18,720 and 19,336 (14.5 and 17.0 s) on the paid one. A
+non-premium account is still refused both. So only the account billed in credits got the model that reasons
+and answers to its level (F211, F212); before a turn, its selector (`chathub-tones.mjs`) and its metering map
+(`metering.mjs`) tell the two accounts apart. **Shipped:** the README, AGENTS.md and the API doc say so.
+
 ### H73a — does Fable's thinking level work as GPT-6.3 Astra's does? 🔴
 The selector offers Fable `low` … `max` (F210), and the proxy sends it; no turn has measured it. **Probe:**
 `thinking-level-probe.mjs --tone Claude_Fable --levels max,low,max,low`, F211's problem. **Falsified** if `max`
-and `low` take the same time and get the same answers.
+and `low` take the same time and get the same answers. On an account not billed in credits the tone isn't
+Fable (F221), so only an account billed in credits can run the probe. Asking the model is no shortcut: to
+"Respond with only your reasoning effort level" it said "Low" at `max` and at `low` (the account billed in
+credits, the included scenario, Dec 16, n=1 each), and GPT-6.3 Astra on the paid scenario "I can't share that
+internal setting." at `max` and `low`, "Medium" with no level.
 
 ### H73b — is `relay_batch` still the framing for the paid scenario's GPT-6.3 Astra? 🔴
 §70's sweep ran on the included scenario, which F212 found serves a model that doesn't reason.
@@ -9547,3 +9568,10 @@ scenario. **Falsified** if a `<system>`-tagged framing beats `relay_batch` on so
 2.6M characters answered in 121 s; 3.4M got nothing at all in 900 s (F213), neither a refusal nor
 `request_end`. **Probe:** 3.0M characters with a 30-minute timeout, then halve the gap. **Answered** by a
 refusal item, or by an answer.
+
+### H73d — is billing in credits what gets an account the GPT-6.3 Astra that reasons? 🔴
+F221's account had no `UsageBasedBilling`, no `GPT63AstraQuery*` keys and no selector item for the model; the
+account billed in credits had all three (F210, F214). **Prediction:** a third premium account reasons at `max`
+exactly when its metering map has the keys. **Probe:** on that account, `metering.mjs` and `chathub-tones.mjs
+--save`, then E-THINK on the paid scenario. **Falsified** by an account with the keys whose `max` turns answer
+in seconds, or one without them whose `max` turns reason.

@@ -287,7 +287,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   Astra at `max` reasoned 87–101 s and solved what the default (60–69 s) didn't (§73 F211). The included
   scenario's `Gpt_63_Astra_Reasoning` answered in ~5 s without reasoning at every level, so that tone is in
   `PAID_SCENARIO_TONES` (F212) — measure a level's effect on each scenario before trusting a tone's default
-  route. `scripts/thinking-level-probe.mjs` is the probe.
+  route. And on each kind of account: on a premium account not billed in credits (no `GPT63AstraQuery*` keys
+  in its metering map, no selector item) the tone didn't reason on any route at any level, and `Claude_Fable`
+  self-IDed as a GPT model (F221). `scripts/thinking-level-probe.mjs` is the probe.
 - **One turn can read more than a conversation keeps.** GPT-6.3 Astra answered a 2.6M-character turn
   (1,009,188 o200k tokens), but M365 didn't keep a 900k opening for the next turn, and over the proxy's
   400 kB parts it lost the first part (§73 F213), as GPT-6.x does past ~270k. So `/v1/models` labels the

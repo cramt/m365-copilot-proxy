@@ -260,7 +260,7 @@ export function getToneForModel(model: string): string {
 // The web client's model selector gives some items a `thinkingLevels` list
 // (RefreshNavPane, scripts/chathub-tones.mjs), and its request carries the
 // picked level as `thinkingLevel`, beside `tone`, on StreamHub and Chathub alike
-// (docs/hypotheses.md §72). A turn without one gets the item's default: medium
+// (docs/hypotheses.md §73). A turn without one gets the item's default: medium
 // for GPT-6.3 Astra, high for Fable. The server takes any string there (an
 // unknown one answered as if none was sent), so only a tone's own levels go out.
 const LOW_TO_MAX: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
