@@ -75,6 +75,7 @@ export const ChatCompletionRequest = z.object({
   prompt_cache_key: z.string().optional(),
   user: z.string().optional(),
   // OpenAI's reasoning effort. The agent runtime (Cowork, Code) takes it as the
-  // model's effort; Chat has no such setting.
+  // model's effort; Chat as the `thinkingLevel` of a tone that has levels
+  // (core's `thinkingLevelFor`), and ignores it for the other tones.
   reasoning_effort: z.string().optional(),
 });
