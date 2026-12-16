@@ -200,13 +200,17 @@ export interface ModelRoute {
 // `<base>(<backend>)` and any `_<tag>` suffixes after it.
 const SUFFIXED_ID = /^(.+?)\((chat|cowork|code)\)((?:_[a-z0-9.]+)*)$/i;
 
-/** Route a requested model ID to its backend (see the notes at the top of this file). */
-export function resolveModelRoute(requested: string): ModelRoute {
+/**
+ * Route a requested model ID to its backend (see the notes at the top of this file).
+ * `fallback` is where an ID without a backend goes; a caller routing many IDs at once
+ * passes `defaultBackend()` read once, so a bad M365_DEFAULT_BACKEND is logged once.
+ */
+export function resolveModelRoute(requested: string, fallback?: Backend): ModelRoute {
   const id = requested.trim();
   const m = SUFFIXED_ID.exec(id);
   if (!m) {
-    const fallback = defaultBackend();
-    if (fallback !== "chat" && runtimeEntry(id)) return runtimeRoute(requested, fallback, id);
+    const bare = fallback ?? defaultBackend();
+    if (bare !== "chat" && runtimeEntry(id)) return runtimeRoute(requested, bare, id);
     return { requested, backend: "chat", model: id };
   }
   const backend = m[2].toLowerCase() as Backend;

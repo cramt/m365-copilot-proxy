@@ -6743,6 +6743,20 @@ A failed runtime request's retry goes into a fresh conversation, and the proxy d
 conversations 30 minutes after their last request and, at startup, those a stopped proxy left (F140).
 `core/src/backends.ts`, `core/src/aether.ts`, `core/src/runtime-ledger.ts`.
 
+### H48b — the runtime takes attachments the proxy doesn't forward 🟢
+Confirmed Nov 21 on one premium account, GPT-6.2 Sol (`gpt-6.2-sol-substrate`), one turn per backend. All
+five synthetic files (PNG, TXT, PDF, DOCX, XLSX) uploaded with HTTP 200, and both Cowork and Code recovered
+all five random codes absent from the prompt (5/5 each). Cowork ran 14 tools and charged ~64.93 credits;
+Code ran 5 and charged ~12.04. This proves attachment ingestion on these two routes, not every model's
+native vision or every document format. The proxy still drops attachments; its adapter, not the runtime,
+is the limitation.
+
+Promoted wire shape to [API doc §14](m365-copilot-api.md#14-the-agent-runtime--cowork-and-code-nov-2026).
+Evidence: `scripts/runtime-attachments-probe.mjs --verify` (E-RUNTIME-ATTACHMENTS), run Nov 21. The web
+client's bundle `24463.9796d05d.js` supplied the upload and message shape. The initial read-only probe found
+no OpenAPI schema, and `/v1/files` required a `path` query; that route is not the upload endpoint. Both
+synthetic conversations were deleted (204); Cowork's first delete returned a transient 503.
+
 ## 49. Nov 20 2026 — the probe helper over StreamHub
 
 `scripts/_probe-chat.mjs` now sends its one turn over StreamHub with `transport: "streamhub"`, or on

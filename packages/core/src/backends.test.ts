@@ -53,6 +53,15 @@ describe("model IDs with a backend", () => {
     expect(resolveModelRoute("claude-sonnet-5.5").backend).toBe("chat");
   });
 
+  it("takes the default backend from its caller instead, read once for a whole list", () => {
+    process.env.M365_DEFAULT_BACKEND = "cowork";
+    expect(resolveModelRoute("claude-sonnet-5.5", "chat").backend).toBe("chat");
+    delete process.env.M365_DEFAULT_BACKEND;
+    expect(resolveModelRoute("claude-sonnet-5.5", "cowork")).toMatchObject({ backend: "cowork", runtimeModel: "sonnet-5.5" });
+    expect(resolveModelRoute("claude-sonnet-5", "cowork").backend).toBe("chat");
+    expect(resolveModelRoute("claude-sonnet-5.5(code)", "cowork").backend).toBe("code"); // a named backend wins
+  });
+
   it("reads M365_BACKENDS leniently, and lists all three backends by default", () => {
     expect(enabledBackends()).toEqual(["chat", "cowork", "code"]);
     process.env.M365_BACKENDS = " Cowork, chat,cowork,bogus ";
