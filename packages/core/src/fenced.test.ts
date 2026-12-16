@@ -8,6 +8,7 @@ import {
   buildSpecMap,
   formatFencedToolDefinitions,
   findShellTool,
+  findRecognizedShellTool,
   hostPlatformNote,
   shellDialect,
   findWriteTool,
@@ -1316,6 +1317,28 @@ describe("Codex and Claude Code shells", () => {
     expect(findShellTool([codeModeExec, execCommand])?.function.name).toBe("exec_command");
     const directExec = tool("exec", { input: { type: "string" } }, CODE_MODE_DESCRIPTION);
     expect(findShellTool([directExec, shellCommand])?.function.name).toBe("shell_command");
+  });
+
+  // Through /v1/responses every custom (freeform) tool has one `input` param, and Codex 0.173 puts
+  // every tool in a namespace.
+  const applyPatch = tool("apply_patch", { input: { type: "string" } }, "Use the `apply_patch` tool to edit files. This is a FREEFORM tool.");
+  it("doesn't take a freeform tool's one input param for a shell", () => {
+    expect(findShellTool([applyPatch, codeModeExec])?.function.name).toBe("functions__exec");
+    expect(findShellTool([applyPatch, tool("js_repl", { input: { type: "string" } }, "Run JavaScript")])).toBeUndefined();
+    expect(findShellTool([applyPatch, tool("run_shell", { input: { type: "string" } }, "Runs a command")])?.function.name).toBe("run_shell");
+    expect(findShellTool([tool("runner", { script: { type: "string" } }, "Runs a script")])?.function.name).toBe("runner");
+  });
+
+  it("knows a shell inside a namespace by its name and command param", () => {
+    const namespaced = tool("functions__exec_command", { cmd: { type: "string" }, workdir: { type: "string" } }, "Runs a command in a PTY");
+    expect(findShellTool([applyPatch, namespaced])?.function.name).toBe("functions__exec_command");
+    expect(findRecognizedShellTool([applyPatch, namespaced])?.function.name).toBe("functions__exec_command");
+    expect(findShellTool([tool("functions.shell_command", { command: { type: "string" } }, "Runs a shell command")])?.function.name).toBe("functions.shell_command");
+    // A plain shell still comes first, and a namespaced tool without a command param isn't one.
+    expect(findShellTool([namespaced, claudeBash])?.function.name).toBe("Bash");
+    expect(findShellTool([tool("mcp__tasks__run", { task: { type: "string" } }, "Runs a saved task")])).toBeUndefined();
+    const { calls } = parseFencedToolCalls("```bash\nls -la\n```", buildSpecMap([applyPatch, namespaced]));
+    expect(calls.map((c) => [c.function.name, JSON.parse(c.function.arguments)])).toEqual([["functions__exec_command", { cmd: "ls -la" }]]);
   });
 
   it("wraps a ```bash body as a nested exec_command call for Code Mode", () => {

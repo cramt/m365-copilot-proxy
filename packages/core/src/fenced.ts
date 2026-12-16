@@ -260,7 +260,25 @@ export function strippedTypeMember(
 /** Explicitly recognized executors only; unlike routing, capability claims must not
  *  infer a shell from an otherwise arbitrary tool's argument name. */
 export function findRecognizedShellTool(tools: ToolDef[]): ToolDef | undefined {
-  return tools.find((t) => SHELL_TOOL_NAME.test(t.function.name) || isCodeModeExecTool(t));
+  return tools.find((t) => SHELL_TOOL_NAME.test(t.function.name) || isCodeModeExecTool(t)) ?? tools.find(isNamespacedShellTool);
+}
+
+/** A shell's name inside a namespace, as Codex 0.173 declares every tool (`functions__exec_command`
+ *  through /v1/responses or copilot-api, `functions.shell_command`). It needs a command param too:
+ *  other namespaces, such as Claude Code's `mcp__<server>__<tool>`, can hold a tool called anything. */
+function isNamespacedShellTool(tool: ToolDef): boolean {
+  const base = tool.function.name.replace(/^.*(?:__|\.)/, "");
+  if (base === tool.function.name || !SHELL_TOOL_NAME.test(base)) return false;
+  return Object.keys(tool.function.parameters?.properties ?? {}).some((p) => /^(command|cmd)$/i.test(p));
+}
+
+// A one-param tool whose param names a command. `input` is any freeform tool's one param (Codex's
+// `apply_patch` and REPL tools through /v1/responses), so it counts only on a tool named like a shell.
+const COMMAND_PARAM = /^(command|cmd|script)$/i;
+const SHELL_LIKE_NAME = /(?:^|[_\W])(?:sh|bash|zsh|shell|terminal|console|cmd|command)(?:$|[_\W])/i;
+function takesOnlyACommand(tool: ToolDef): boolean {
+  const props = Object.keys(tool.function.parameters?.properties ?? {});
+  return props.length === 1 && (COMMAND_PARAM.test(props[0]) || (/^input$/i.test(props[0]) && SHELL_LIKE_NAME.test(tool.function.name)));
 }
 
 /** The harness tool (if any) that runs a shell command — the target for ```bash routing.
@@ -269,11 +287,8 @@ export function findRecognizedShellTool(tools: ToolDef[]): ToolDef | undefined {
 export function findShellTool(tools: ToolDef[]): ToolDef | undefined {
   const shells = tools.filter((t) => !isCodeModeExecTool(t));
   return shells.find((t) => SHELL_TOOL_NAME.test(t.function.name)) ??
-    // fallback: a single-string-param tool whose param is command-ish
-    shells.find((t) => {
-      const props = Object.keys(t.function.parameters?.properties ?? {});
-      return props.length === 1 && /^(command|cmd|script|input)$/i.test(props[0]);
-    }) ??
+    shells.find(isNamespacedShellTool) ??
+    shells.find(takesOnlyACommand) ??
     tools.find(isCodeModeExecTool);
 }
 
