@@ -416,7 +416,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   default; an ID without parentheses always stays on Chat). Its turns are charged to the user's Copilot
   credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
   follow the runtime's live catalog (`runtimeCatalog`), which dropped every GPT model on Nov 19 2026 and
-  refuses what it doesn't list (§48 F137). The handler skips Chat's machinery there: turn budget,
+  refuses what it doesn't list (§48 F137). `reasoning_effort` goes as a level the model's catalog entry
+  lists (`runtimeEffort`): Codex's `ultra` as its highest, `max` on GPT-6.2 Sol as `xhigh`, where it stops.
+  The handler skips Chat's machinery there: turn budget,
   degradation backoff, tool agent, priority access, the Bing fallback, parts (`turnLimit` 0) and the 12k
   output ceiling. The runtime keeps the history; a turn ends at `rl ok`/`fail`. Its conversations show in
   the user's Copilot app until deleted (no temporary mode), so the proxy deletes the ones it leaves (five
