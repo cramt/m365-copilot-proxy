@@ -8,7 +8,10 @@
 //
 // Usage (inside `nix develop`; `node scripts/context-needle-probe.mjs …` works too):
 //   scripts/context-needle-probe.mjs [--tone Gpt_63_Astra_Reasoning] [--sizes 780000,900000]
-//     [--thinking-level max] [--transport chathub|streamhub] [--gap 90] [--timeout 600] [--save]
+//     [--thinking-level max] [--transport chathub|streamhub] [--scenario S --license-type L]
+//     [--gap 90] [--timeout 600] [--save]
+//   The scenario defaults to _probe-chat.mjs's for the transport (Chathub's included one), so
+//   `--scenario OfficeWebPaidCopilot --license-type Premium` reaches the paid scenario's model.
 //   --save writes each prompt and the results to scripts/context-needle-out/ (count the prompt's
 //   tokens there, e.g. with tiktoken's o200k_base).
 //
@@ -28,6 +31,8 @@ const TONE = val("--tone", "Gpt_63_Astra_Reasoning");
 const SIZES = val("--sizes", "780000,900000").split(",").map(Number).filter((n) => n > 0);
 const LEVEL = val("--thinking-level", undefined);
 const TRANSPORT = val("--transport", undefined);
+const SCENARIO = val("--scenario", undefined);
+const LICENSE_TYPE = val("--license-type", undefined);
 const GAP_S = Number(val("--gap", "90"));
 const TIMEOUT_S = Number(val("--timeout", "600"));
 const SAVE = args.includes("--save");
@@ -92,6 +97,8 @@ for (const [i, size] of SIZES.entries()) {
     plugins: [],
     timeoutMs: TIMEOUT_S * 1000,
     ...(TRANSPORT ? { transport: TRANSPORT } : {}),
+    ...(SCENARIO ? { scenario: SCENARIO } : {}),
+    ...(LICENSE_TYPE ? { licenseType: LICENSE_TYPE } : {}),
   });
   const answer = res.fullText.trim();
   const found = codes.filter((c) => answer.includes(c)).length;
@@ -100,6 +107,7 @@ for (const [i, size] of SIZES.entries()) {
     tone: TONE,
     thinkingLevel: LEVEL ?? null,
     transport: res.transport,
+    scenario: SCENARIO ?? null,
     chars: text.length,
     utf8Bytes: Buffer.byteLength(text),
     codes,

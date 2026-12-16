@@ -4,10 +4,11 @@
 // The web client's model selector gives some items `thinkingLevels` (RefreshNavPane, see
 // chathub-tones.mjs): GPT-6.3 Astra and Fable low … max, Grok low … high. Its request builder
 // sends the picked level as `thinkingLevel` beside `tone`, on StreamHub and Chathub alike.
-// Each level here is one turn in a new conversation with the same reasoning prompt (answer
-// 699), and the probe prints the outcome, the time to the first text, the whole turn's time,
-// and any `billing_info` / `cost_info` items and metering. More effort should take longer; an
-// unknown level shows whether the server validates the field.
+// Each level here is one turn in a new conversation with the same reasoning prompt (by
+// default §73 F211's counting problem, answer 1,172,272), and the probe prints the outcome, the
+// time to the first text, the whole turn's time, and any `billing_info` / `cost_info` items and
+// metering. More effort should take longer; an unknown level shows whether the server validates
+// the field. A problem from a public contest shows nothing: the model knows its answer (F211).
 //
 // Usage (inside `nix develop`; `node scripts/thinking-level-probe.mjs …` works too):
 //   scripts/thinking-level-probe.mjs [--tone Gpt_63_Astra_Reasoning] [--levels none,low,max]
@@ -39,9 +40,9 @@ const GAP_S = Number(val("--gap", "60"));
 const TIMEOUT_S = Number(val("--timeout", "900"));
 const PROMPT = val(
   "--prompt",
-  "Let N be the greatest four-digit positive integer with the property that whenever one of its digits is " +
-    "changed to 1, the resulting number is divisible by 7. Let Q and R be the quotient and remainder when N " +
-    "is divided by 1000. Find Q+R. Don't use code or tools. Reply with only the final number.",
+  "How many strings d1 d2 ... d8 of eight decimal digits (leading zeros allowed) satisfy d1+d2+d3+d4 = " +
+    "d5+d6+d7+d8+3, d_i != d_(i+1) for every i from 1 to 7, and d_i != d_(i+2) for every i from 1 to 6? " +
+    "Don't use code or tools; work it out yourself. Reply with only the final number.",
 );
 const SAVE = args.includes("--save");
 
