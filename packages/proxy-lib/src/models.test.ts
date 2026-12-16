@@ -36,6 +36,7 @@ describe("model input capabilities", () => {
     vi.stubEnv("M365_DEFAULT_BACKEND", "cowork");
     const { data } = await buildModelsPayload();
     expect(data.find((m) => m.id === "gpt-6.2-astra")?.input_modalities).toEqual(["text"]);
+    expect(data.find((m) => m.id === "claude-sonnet-5")?.input_modalities).toEqual(["text", "image"]);
     expect(data.find((m) => m.id === "gpt-6.2-astra(chat)_272k_credit")?.input_modalities).toEqual(["text", "image"]);
   });
 });
