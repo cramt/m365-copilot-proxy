@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { defaultBackend, resolveModelRoute, thinkingLevelsForModel } from "@m365-copilot/core";
 import { z } from "zod/v4";
 import { chatEvents, estimateTokens, gatewayModelId, randomId, sseFrame, type ChatUsage } from "./chat-events.js";
 import { handleChatCompletion, type SessionPool } from "./handler.js";
@@ -81,11 +82,20 @@ function partText(part: Record<string, any>): string | null {
   return null;
 }
 
-/** A tool's output as text: Codex sends a string, or content items. */
-function outputText(output: unknown): string {
+function imageUrl(part: Record<string, any>): string | null {
+  if (part?.type !== "input_image") return null;
+  const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
+  return typeof url === "string" && url ? url : null;
+}
+
+/** A tool's output: its text, or, when it holds images (Codex's `view_image`), text and image parts,
+ *  so the handler attaches each image to the turn that carries the output. */
+function toolOutput(output: unknown): string | Record<string, unknown>[] {
   if (typeof output === "string") return output;
-  if (Array.isArray(output)) return output.map((p) => partText(p) ?? (p?.type === "input_image" ? "[image]" : "")).filter(Boolean).join("\n");
-  return output == null ? "" : JSON.stringify(output);
+  if (!Array.isArray(output)) return output == null ? "" : JSON.stringify(output);
+  const text = output.map((p) => partText(p)).filter((t): t is string => !!t).join("\n");
+  const images = output.map(imageUrl).filter((u): u is string => !!u).map((url) => ({ type: "image_url", image_url: { url } }));
+  return images.length ? [...(text ? [{ type: "text", text }] : []), ...images] : text;
 }
 
 function messageContent(content: unknown, role: string): unknown {
@@ -94,14 +104,16 @@ function messageContent(content: unknown, role: string): unknown {
   const parts: Record<string, unknown>[] = [];
   for (const p of content) {
     const text = partText(p);
+    const url = imageUrl(p);
     if (text !== null) parts.push({ type: "text", text });
-    else if (p?.type === "input_image") {
-      const url = typeof p.image_url === "string" ? p.image_url : p.image_url?.url;
-      if (url) parts.push({ type: "image_url", image_url: { url } });
-    } else if (p?.type === "input_file" && p.file_data) parts.push({ type: "file", file: { filename: p.filename, file_data: p.file_data } });
+    else if (url) parts.push({ type: "image_url", image_url: { url } });
+    else if (p?.type === "input_file" && p.file_data) parts.push({ type: "file", file: { filename: p.filename, file_data: p.file_data } });
   }
   // Assistant turns are plain text to the chat handler.
   if (role === "assistant") return parts.map((p) => p.text ?? "").join("");
+  // Text alone reads as one text, its parts apart: the handler joins parts with nothing between them,
+  // which ran Codex's `</skills_instructions><permissions instructions>` together.
+  if (parts.every((p) => p.type === "text")) return parts.map((p) => p.text).join("\n\n");
   return parts;
 }
 
@@ -119,12 +131,17 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; refs: 
     messages.push(msg);
     return msg;
   };
+  const started = () => messages.some((m) => m.role !== "system");
   for (const raw of items) {
     const item = raw as Record<string, any>;
     const type = item?.type ?? (item?.role ? "message" : undefined);
     switch (type) {
       case "message": {
-        const role = item.role === "developer" ? "system" : item.role ?? "user";
+        // Developer (and system) items before the conversation are its system prompt; one Codex adds
+        // later (new permissions, turn context) goes as user text, since a follow-up turn sends no
+        // system message (formatDeltaMessages) and the item would be lost.
+        const instructions = item.role === "developer" || item.role === "system";
+        const role = instructions ? (started() ? "user" : "system") : item.role ?? "user";
         const content = messageContent(item.content, role);
         if (role === "assistant" && messages.at(-1)?.role === "assistant" && !(messages.at(-1)!.tool_calls?.length)) {
           messages.at(-1)!.content = `${messages.at(-1)!.content ?? ""}${content}`;
@@ -142,11 +159,16 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; refs: 
         break;
       }
       case "function_call_output":
-      case "custom_tool_call_output":
+      case "custom_tool_call_output": {
+        const output = toolOutput(item.output);
         // Context the Codex app adds as an output with no call (its page snapshot) goes as user text.
-        if (item.call_id) messages.push({ role: "tool", tool_call_id: item.call_id, content: outputText(item.output) });
-        else messages.push({ role: "user", content: `${item.name ?? "Tool"} output:\n${outputText(item.output)}` });
+        if (item.call_id) messages.push({ role: "tool", tool_call_id: item.call_id, content: output });
+        else {
+          const label = `${item.name ?? "Tool"} output:\n`;
+          messages.push({ role: "user", content: typeof output === "string" ? `${label}${output}` : [{ type: "text", text: label }, ...output] });
+        }
         break;
+      }
       case "additional_tools":
         extraTools.push(...(Array.isArray(item.tools) ? item.tools : []));
         break;
@@ -166,8 +188,10 @@ export function responsesToChat(req: ResponsesRequest): { chat: ChatBody; refs: 
   const chat = ChatCompletionRequest.parse({
     ...(model ? { model } : {}),
     messages,
-    stream: true,
-    stream_options: { include_usage: true },
+    // The client's own choice: a request that doesn't stream gets the handler's JSON, with its real
+    // status (a 429's Retry-After included) and its bounded budget wait.
+    stream: Boolean(req.stream),
+    ...(req.stream ? { stream_options: { include_usage: true } } : {}),
     ...(tools.length ? { tools } : {}),
     ...(toolChoice && tools.length ? { tool_choice: toolChoice } : {}),
     ...(req.prompt_cache_key ? { prompt_cache_key: req.prompt_cache_key } : {}),
@@ -230,6 +254,7 @@ export async function* responsesEvents(chatRes: Response, opts: { model: string;
         yield ev("response.in_progress", { response: base("in_progress") });
         break;
       case "reasoning": {
+        yield* closeMessage();
         if (!reasoning) {
           const item = { type: "reasoning", id: randomId("rs"), summary: [] as unknown[] };
           reasoning = { item, index: output.push(item) - 1, text: "" };
@@ -321,7 +346,9 @@ export async function handleResponses(req: ResponsesRequest, pool: SessionPool, 
     return jsonError(400, `Unsupported Responses request: ${err?.message ?? err}`, "invalid_request_error");
   }
   if (converted.chat.messages.length === 0) return jsonError(400, "input is empty", "invalid_request_error");
-  const chatRes = await handleChatCompletion(converted.chat, pool, { signal: opts.signal, userAgent: opts.userAgent ?? null });
+  // Errors come back as the handler's error chunk, which responsesEvents turns into response.failed:
+  // the text a gateway's client needs instead would read as a completed turn here.
+  const chatRes = await handleChatCompletion(converted.chat, pool, { signal: opts.signal, userAgent: opts.userAgent ?? null, streamErrors: "chunk" });
   // A request refused before any stream (bad model, throttled, …) keeps its status.
   if (!chatRes.ok) return chatRes;
   const events = responsesEvents(chatRes, { model: req.model ?? converted.chat.model, refs: converted.refs, inputTokens: estimateTokens(req.input) + estimateTokens(req.instructions ?? "") });
@@ -398,24 +425,27 @@ function codexWindow(id: string, runtime: boolean, measured?: number): number {
   return measured && measured > 0 ? Math.min(kept, measured) : kept;
 }
 
-/** Efforts a Codex user can pick: the agent runtime also takes xhigh and max (core aether.ts); Chat ignores them. */
+/** Efforts a Codex user can pick: the agent runtime also takes xhigh and max (core aether.ts), and so does
+ *  a Chat tone with thinking levels (core copilot.ts); Chat ignores an effort for the other tones. */
 const CHAT_EFFORTS = ["low", "medium", "high"];
 const RUNTIME_EFFORTS = [...CHAT_EFFORTS, "xhigh", "max"];
 
 export function codexModelEntry(
   id: string,
   priority: number,
-  opts: { measured?: number; backend?: string; instructions?: string } = {},
+  opts: { measured?: number; backend?: string; instructions?: string; inputModalities?: readonly string[]; model?: string } = {},
 ): Record<string, unknown> {
   const instructions = opts.instructions ?? codexInstructions();
   const runtime = opts.backend === "cowork" || opts.backend === "code";
   const window = codexWindow(id, runtime, opts.measured);
+  const levels = runtime ? [] : thinkingLevelsForModel(opts.model ?? id);
+  const efforts = runtime ? RUNTIME_EFFORTS : levels.length ? levels : CHAT_EFFORTS;
   return {
     slug: id,
     display_name: id,
     description: "Microsoft 365 Copilot, through m365-copilot-proxy",
     default_reasoning_level: "medium",
-    supported_reasoning_levels: (runtime ? RUNTIME_EFFORTS : CHAT_EFFORTS).map((effort) => ({ effort, description: `${effort} reasoning effort` })),
+    supported_reasoning_levels: efforts.map((effort) => ({ effort, description: `${effort} reasoning effort` })),
     shell_type: process.env.M365_CODEX_SHELL_TYPE?.trim() || "shell_command",
     visibility: "list",
     supported_in_api: true,
@@ -437,7 +467,8 @@ export function codexModelEntry(
     // One tool call per turn unless M365_ALLOW_MULTI_TOOL: say so, and Codex asks for one at a time.
     supports_parallel_tool_calls: !!process.env.M365_ALLOW_MULTI_TOOL,
     supports_image_detail_original: false,
-    input_modalities: ["text", "image"],
+    // What /v1/models says (Chat takes images, the agent runtime's turns don't yet), else by backend.
+    input_modalities: opts.inputModalities ?? (runtime ? ["text"] : ["text", "image"]),
     context_window: window,
     max_context_window: window,
     auto_compact_token_limit: null,
@@ -466,8 +497,18 @@ export function codexModelEntry(
   };
 }
 
-/** The catalog for the models /v1/models lists, in its order. */
-export function codexCatalog(models: readonly { id: string; x_m365_measured_window?: number; x_m365_backend?: string }[]): { models: Record<string, unknown>[] } {
+/** The catalog for the models /v1/models lists, in its order. An ID without a backend goes where the
+ *  handler sends it (M365_DEFAULT_BACKEND, read once). */
+export function codexCatalog(models: readonly { id: string; x_m365_measured_window?: number; x_m365_backend?: string; x_m365_model?: string; input_modalities?: readonly string[] }[]): { models: Record<string, unknown>[] } {
   const instructions = codexInstructions();
-  return { models: models.map((m, i) => codexModelEntry(m.id, i + 1, { measured: m.x_m365_measured_window, backend: m.x_m365_backend, instructions })) };
+  const bare = defaultBackend();
+  return {
+    models: models.map((m, i) => codexModelEntry(m.id, i + 1, {
+      measured: m.x_m365_measured_window,
+      backend: m.x_m365_backend ?? resolveModelRoute(m.id, bare).backend,
+      instructions,
+      inputModalities: m.input_modalities,
+      model: m.x_m365_model,
+    })),
+  };
 }

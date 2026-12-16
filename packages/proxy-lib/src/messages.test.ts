@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MessagesRequest, messagesEvents, messagesToChat } from "./messages.js";
+import { MessagesRequest, countTokens, messagesEvents, messagesToChat } from "./messages.js";
 
 function chatStream(chunks: unknown[]): Response {
   const body = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
@@ -72,6 +72,31 @@ describe("messagesToChat", () => {
     ]);
     expect(chat).toMatchObject({ prompt_cache_key: "5f0c2a7e-1111-4222-8333-944455556666", reasoning_effort: "high" });
   });
+
+  it("passes an image a tool returned on as an image part, after its text", () => {
+    const chat = messagesToChat(MessagesRequest.parse({
+      messages: [
+        { role: "user", content: "Look at a.png." },
+        { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: "a.png" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "a.png" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] }] },
+      ],
+    }));
+    expect(chat.messages[2]).toEqual({ role: "tool", tool_call_id: "toolu_1", content: [{ type: "text", text: "a.png" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] });
+  });
+
+  it("streams only when the client does", () => {
+    const messages = [{ role: "user", content: "hi" }];
+    expect(messagesToChat(MessagesRequest.parse({ messages }))).toMatchObject({ stream: false });
+    expect(messagesToChat(MessagesRequest.parse({ messages, stream: true }))).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+  });
+});
+
+describe("countTokens", () => {
+  it("leaves out the base64 payloads the handler uploads instead of prompting", () => {
+    const text = { messages: [{ role: "user" as const, content: [{ type: "text", text: "What is this?" }] }] };
+    const withImage = { messages: [{ role: "user" as const, content: [{ type: "text", text: "What is this?" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(2_000_000) } }] }] };
+    expect(countTokens(withImage)).toBeLessThan(countTokens(text) + 50);
+  });
 });
 
 describe("messagesEvents", () => {
@@ -116,5 +141,17 @@ describe("messagesEvents", () => {
       { event: "content_block_stop", data: { type: "content_block_stop", index: 0 } },
       { event: "error", data: { type: "error", error: { type: "api_error", message: "M365 disengaged" } } },
     ]);
+  });
+
+  it("names a throttled stream's error a rate_limit_error", async () => {
+    const res = chatStream([{ error: { message: "M365 Copilot throttled this account", type: "rate_limit_error", code: "m365_throttled" } }]);
+    const events = await collect(messagesEvents(res, { model: "m", inputTokens: 1 }));
+    expect(events.at(-1)).toMatchObject({ event: "error", data: { error: { type: "rate_limit_error" } } });
+  });
+
+  it("gives the whole message the handler's usage", async () => {
+    const res = chatStream([chunk({ content: "Hi." }), chunk({}, "stop", { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 })]);
+    const events = await collect(messagesEvents(res, { model: "m", inputTokens: 0 }));
+    expect((events.at(-1)!.data.message as Record<string, any>).usage).toEqual({ input_tokens: 0, output_tokens: 0 });
   });
 });

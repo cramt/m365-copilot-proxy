@@ -90,6 +90,46 @@ describe("responsesToChat", () => {
     }));
     expect(chat.messages.at(-1)).toEqual({ role: "user", content: "browser output:\npage text" });
   });
+
+  it("keeps a developer item that comes after the conversation began, as user text, and its parts apart", () => {
+    const { chat } = responsesToChat(ResponsesRequest.parse({
+      input: [
+        { type: "message", role: "developer", content: [{ type: "input_text", text: "<skills_instructions>a</skills_instructions>" }, { type: "input_text", text: "<permissions instructions>b</permissions instructions>" }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context/>" }, { type: "input_text", text: "Fix it." }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] },
+        { type: "message", role: "developer", content: [{ type: "input_text", text: "<permissions instructions>network on</permissions instructions>" }] },
+        { type: "message", role: "user", content: "Now test it." },
+      ],
+    }));
+    expect(chat.messages).toEqual([
+      { role: "system", content: "<skills_instructions>a</skills_instructions>\n\n<permissions instructions>b</permissions instructions>" },
+      { role: "user", content: "<environment_context/>\n\nFix it." },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "<permissions instructions>network on</permissions instructions>" },
+      { role: "user", content: "Now test it." },
+    ]);
+  });
+
+  it("passes an image a tool returned on as an image part", () => {
+    const PNG = "data:image/png;base64,AAAA";
+    const { chat } = responsesToChat(ResponsesRequest.parse({
+      input: [
+        { type: "message", role: "user", content: "Look." },
+        { type: "function_call", call_id: "call_1", name: "view_image", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_1", output: [{ type: "input_text", text: "chart.png" }, { type: "input_image", image_url: PNG }] },
+        { type: "function_call_output", name: "browser", output: [{ type: "input_image", image_url: { url: PNG } }] },
+      ],
+    }));
+    expect(chat.messages[2]).toEqual({ role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "chart.png" }, { type: "image_url", image_url: { url: PNG } }] });
+    expect(chat.messages[3]).toEqual({ role: "user", content: [{ type: "text", text: "browser output:\n" }, { type: "image_url", image_url: { url: PNG } }] });
+  });
+
+  it("streams only when the client does", () => {
+    const req = (extra: Record<string, unknown>) => responsesToChat(ResponsesRequest.parse({ input: "hi", ...extra })).chat;
+    expect(req({})).toMatchObject({ stream: false });
+    expect(req({}).stream_options).toBeUndefined();
+    expect(req({ stream: true })).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+  });
 });
 
 describe("responsesEvents", () => {
@@ -145,6 +185,18 @@ describe("responsesEvents", () => {
     const events = await collect(responsesEvents(res, { model: "m", refs: new Map(), inputTokens: 1 }));
     expect(events.at(-1)).toMatchObject({ type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } });
   });
+
+  it("closes the message before reasoning that comes after its text", async () => {
+    const res = chatStream([chunk({ content: "First." }), chunk({ reasoning_content: "Then think." }), chunk({ content: "Second." }), chunk({}, "stop")]);
+    const events = await collect(responsesEvents(res, { model: "m", refs: new Map(), inputTokens: 1 }));
+    // No two items are open at once: each item's done comes before the next one is added.
+    let open = 0;
+    for (const e of events) {
+      if (e.type === "response.output_item.added") expect(++open).toBe(1);
+      if (e.type === "response.output_item.done") open--;
+    }
+    expect((events.at(-1)!.response as Record<string, any>).output.map((o: any) => o.type)).toEqual(["message", "reasoning", "message"]);
+  });
 });
 
 describe("Codex catalog", () => {
@@ -178,6 +230,29 @@ describe("Codex catalog", () => {
     const efforts = (m: Record<string, unknown>) => (m.supported_reasoning_levels as { effort: string }[]).map((l) => l.effort);
     expect(efforts(models[1])).toEqual(["low", "medium", "high"]);
     expect(efforts(models[2])).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
+  it("offers a Chat tone's thinking levels, and images only where /v1/models lists them", () => {
+    delete process.env.M365_DEFAULT_BACKEND;
+    const { models } = codexCatalog([
+      { id: "gpt-6.3-astra(chat)_272k_credit", x_m365_backend: "chat", x_m365_model: "gpt-6.3-astra", input_modalities: ["text", "image"] },
+      { id: "gpt-6.2-astra(cowork)_885k_credit", x_m365_backend: "cowork", input_modalities: ["text"] },
+      { id: "gpt-6.2-astra(code)_885k_credit", x_m365_backend: "code" },
+      { id: "claude-sonnet" },
+    ]);
+    const efforts = (m: Record<string, unknown>) => (m.supported_reasoning_levels as { effort: string }[]).map((l) => l.effort);
+    expect(efforts(models[0])).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(models.map((m) => m.input_modalities)).toEqual([["text", "image"], ["text"], ["text"], ["text", "image"]]);
+  });
+
+  it("treats an ID without a backend as M365_DEFAULT_BACKEND sends it", () => {
+    process.env.M365_DEFAULT_BACKEND = "cowork";
+    const [sonnet, chatOnly] = codexCatalog([{ id: "claude-sonnet-5.5" }, { id: "claude-sonnet-5" }]).models;
+    const efforts = (m: Record<string, unknown>) => (m.supported_reasoning_levels as { effort: string }[]).map((l) => l.effort);
+    expect(efforts(sonnet)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(sonnet.input_modalities).toEqual(["text"]);
+    expect(efforts(chatOnly)).toEqual(["low", "medium", "high"]);
+    expect(chatOnly.input_modalities).toEqual(["text", "image"]);
   });
 
   it("reads the instructions from M365_CODEX_INSTRUCTIONS_FILE", () => {

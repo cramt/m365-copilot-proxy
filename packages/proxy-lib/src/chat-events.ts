@@ -16,7 +16,9 @@ export type ChatEvent =
   | { kind: "tool_args"; index: number; text: string }
   | { kind: "ping" }
   | { kind: "finish"; reason: string; usage?: ChatUsage }
-  | { kind: "error"; message: string; code?: string; status?: number };
+  // `type` is the handler's error type (`rate_limit_error`, `invalid_request_error`, `upstream_error`…),
+  // `code` its code, or the type when it has none; `retryAfter` is in seconds.
+  | { kind: "error"; message: string; code?: string; type?: string; status?: number; retryAfter?: number };
 
 /** The `data:` JSON chunks of an SSE body, until `[DONE]` or its end. A consumer that stops early
  *  (the client hung up) cancels the body, so the chat handler's stream doesn't run on unread. */
@@ -56,18 +58,20 @@ export async function* sseJsonChunks(body: ReadableStream<Uint8Array>): AsyncGen
   }
 }
 
-/** An error body from the chat handler (`{error: {message, code}}`), as an event. */
+/** An error body from the chat handler (`{error: {message, type, code}}`), as an event. */
 export async function errorEvent(res: Response): Promise<ChatEvent> {
   const text = await res.text().catch(() => "");
   let message = text.slice(0, 500) || `HTTP ${res.status}`;
   let code: string | undefined;
+  let type: string | undefined;
   try {
     const parsed = JSON.parse(text);
     if (typeof parsed?.error?.message === "string") message = parsed.error.message;
-    if (typeof parsed?.error?.code === "string") code = parsed.error.code;
-    else if (typeof parsed?.error?.type === "string") code = parsed.error.type;
+    if (typeof parsed?.error?.type === "string") type = parsed.error.type;
+    code = typeof parsed?.error?.code === "string" ? parsed.error.code : type;
   } catch {}
-  return { kind: "error", message, code, status: res.status };
+  const retryAfter = Number(res.headers.get("retry-after"));
+  return { kind: "error", message, code, type, status: res.status, ...(retryAfter > 0 ? { retryAfter } : {}) };
 }
 
 /**
@@ -105,7 +109,14 @@ export async function* chatEvents(res: Response): AsyncGenerator<ChatEvent> {
   let finish: { reason: string; usage?: ChatUsage } | null = null;
   for await (const chunk of sseJsonChunks(res.body)) {
     if (chunk.error) {
-      yield { kind: "error", message: chunk.error.message ?? "M365 request failed", code: chunk.error.code ?? chunk.error.type };
+      const retryAfter = Number(chunk.error.retry_after);
+      yield {
+        kind: "error",
+        message: chunk.error.message ?? "M365 request failed",
+        code: chunk.error.code ?? chunk.error.type,
+        type: chunk.error.type,
+        ...(retryAfter > 0 ? { retryAfter } : {}),
+      };
       return;
     }
     const choice = chunk.choices?.[0];

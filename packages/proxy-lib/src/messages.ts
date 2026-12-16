@@ -2,6 +2,7 @@ import { z } from "zod/v4";
 import { chatEvents, estimateTokens, gatewayModelId, randomId, sseFrame } from "./chat-events.js";
 import { handleChatCompletion, type SessionPool } from "./handler.js";
 import { ChatCompletionRequest } from "./schemas.js";
+import { reportsUsage } from "./usage.js";
 
 // POST /v1/messages: the Anthropic Messages API, which is the only API Claude
 // Code speaks. As with /v1/responses, a request becomes a chat-completions
@@ -37,11 +38,15 @@ function systemText(system: MessagesRequest["system"]): string {
   return system.map(blockText).filter((t): t is string => !!t?.trim()).join("\n\n");
 }
 
-/** A tool result's content as text: a string, or blocks. */
-function resultText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return content == null ? "" : JSON.stringify(content);
-  return content.map((b) => blockText(b) ?? (b?.type === "image" ? "[image]" : "")).filter(Boolean).join("\n");
+/** A tool result's content: its text, or, when it holds images (Claude Code's Read of an image file),
+ *  text and image parts, so the handler attaches each image to the turn that carries the result. */
+function resultContent(content: unknown, isError: boolean): string | Record<string, unknown>[] {
+  const prefix = isError ? "Error: " : "";
+  if (typeof content === "string") return `${prefix}${content}`;
+  if (!Array.isArray(content)) return `${prefix}${content == null ? "" : JSON.stringify(content)}`;
+  const text = `${prefix}${content.map(blockText).filter((t): t is string => !!t).join("\n")}`;
+  const images = content.filter((b) => b?.type === "image").map(imagePart).filter((p): p is Record<string, unknown> => !!p);
+  return images.length ? [...(text ? [{ type: "text", text }] : []), ...images] : text;
 }
 
 function imagePart(block: any): Record<string, unknown> | null {
@@ -95,8 +100,7 @@ export function messagesToChat(req: MessagesRequest): ChatBody {
     const parts: Record<string, unknown>[] = [];
     for (const b of blocks) {
       if (b?.type === "tool_result") {
-        const text = resultText(b.content);
-        messages.push({ role: "tool", tool_call_id: b.tool_use_id, content: b.is_error ? `Error: ${text}` : text });
+        messages.push({ role: "tool", tool_call_id: b.tool_use_id, content: resultContent(b.content, !!b.is_error) });
         continue;
       }
       const text = blockText(b);
@@ -115,12 +119,15 @@ export function messagesToChat(req: MessagesRequest): ChatBody {
   return ChatCompletionRequest.parse({
     ...(model ? { model } : {}),
     messages,
-    stream: true,
-    stream_options: { include_usage: true },
+    // The client's own choice: a request that doesn't stream gets the handler's JSON, with its real
+    // status (a 429's Retry-After included) and its bounded budget wait.
+    stream: Boolean(req.stream),
+    ...(req.stream ? { stream_options: { include_usage: true } } : {}),
     ...(tools.length ? { tools } : {}),
     ...(toolChoice && tools.length ? { tool_choice: toolChoice } : {}),
     ...(key ? { prompt_cache_key: key } : {}),
-    // Claude Code's effort: the agent runtime's (Cowork, Code) reasoning effort; Chat has none.
+    // Claude Code's effort: the agent runtime's (Cowork, Code) reasoning effort, and on Chat the
+    // thinking level of a tone that has levels.
     ...(req.output_config?.effort ? { reasoning_effort: req.output_config.effort } : {}),
   });
 }
@@ -182,18 +189,28 @@ export async function* messagesEvents(chatRes: Response, opts: { model: string; 
       }
       case "error":
         yield* close();
-        yield { event: "error", data: { type: "error", error: { type: "api_error", message: e.message } } };
+        yield { event: "error", data: { type: "error", error: { type: anthropicErrorType(e.status, e.type), message: e.message } } };
         return;
-      case "finish":
+      case "finish": {
         yield* close();
-        yield { event: "message_delta", data: { type: "message_delta", delta: { stop_reason: tools.size ? "tool_use" : STOP_REASON[e.reason] ?? "end_turn", stop_sequence: null }, usage: { output_tokens: e.usage?.completion_tokens ?? Math.ceil(outChars / 4) } } };
-        yield { event: "message_stop", data: { type: "message_stop", message: { id, type: "message", role: "assistant", model: opts.model, content } } };
+        const usage = { input_tokens: e.usage?.prompt_tokens ?? opts.inputTokens, output_tokens: e.usage?.completion_tokens ?? Math.ceil(outChars / 4) };
+        yield { event: "message_delta", data: { type: "message_delta", delta: { stop_reason: tools.size ? "tool_use" : STOP_REASON[e.reason] ?? "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output_tokens } } };
+        // The whole message, for a client that doesn't stream (the stream's frame is only its type).
+        yield { event: "message_stop", data: { type: "message_stop", message: { id, type: "message", role: "assistant", model: opts.model, content, usage } } };
         return;
+      }
     }
   }
 }
 
 const ERROR_TYPE: Record<number, string> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error", 529: "overloaded_error" };
+
+/** A failed turn's Anthropic error type: by its status when it had one (a failure before the stream),
+ *  else by the handler's error type (an error chunk); `api_error` for the rest. */
+function anthropicErrorType(status: number | undefined, type: string | undefined): string {
+  if (status && ERROR_TYPE[status]) return ERROR_TYPE[status];
+  return type && Object.values(ERROR_TYPE).includes(type) ? type : "api_error";
+}
 
 export function anthropicError(status: number, message: string): Response {
   return new Response(JSON.stringify({ type: "error", error: { type: ERROR_TYPE[status] ?? "api_error", message } }), { status, headers: { "Content-Type": "application/json" } });
@@ -207,27 +224,33 @@ export async function handleMessages(req: MessagesRequest, pool: SessionPool, op
   } catch (err: any) {
     return anthropicError(400, `Unsupported Messages request: ${err?.message ?? err}`);
   }
-  const chatRes = await handleChatCompletion(chat, pool, { signal: opts.signal, userAgent: opts.userAgent ?? null });
+  // Errors come back as the handler's error chunk, which messagesEvents turns into an `error` event:
+  // the text a gateway's client needs instead would read as a finished turn here.
+  const chatRes = await handleChatCompletion(chat, pool, { signal: opts.signal, userAgent: opts.userAgent ?? null, streamErrors: "chunk" });
   if (!chatRes.ok) {
     const body = await chatRes.json().catch(() => null) as Record<string, any> | null;
-    return anthropicError(chatRes.status, body?.error?.message ?? `HTTP ${chatRes.status}`);
+    const res = anthropicError(chatRes.status, body?.error?.message ?? `HTTP ${chatRes.status}`);
+    const retryAfter = chatRes.headers.get("retry-after");
+    if (retryAfter) res.headers.set("Retry-After", retryAfter);
+    return res;
   }
   const model = req.model ?? chat.model;
-  const events = messagesEvents(chatRes, { model, inputTokens: countTokens(req) });
+  // M365_REPORT_USAGE=0 reports zeros, as the handler does.
+  const events = messagesEvents(chatRes, { model, inputTokens: reportsUsage() ? countTokens(req) : 0 });
   if (!req.stream) {
     let message: Record<string, any> | null = null;
     let stopReason = "end_turn";
-    let outputTokens = 0;
     for await (const e of events) {
-      if (e.event === "error") return anthropicError(502, String((e.data.error as any)?.message ?? "M365 request failed"));
-      if (e.event === "message_delta") {
-        stopReason = String((e.data.delta as any)?.stop_reason ?? stopReason);
-        outputTokens = Number((e.data.usage as any)?.output_tokens ?? 0);
+      if (e.event === "error") {
+        const error = e.data.error as { type?: string; message?: string } | undefined;
+        const status = Number(Object.entries(ERROR_TYPE).find(([, t]) => t === error?.type)?.[0]) || 502;
+        return anthropicError(status, String(error?.message ?? "M365 request failed"));
       }
+      if (e.event === "message_delta") stopReason = String((e.data.delta as any)?.stop_reason ?? stopReason);
       if (e.event === "message_stop") message = e.data.message as Record<string, any>;
     }
     if (!message) return anthropicError(502, "M365 returned no message");
-    return new Response(JSON.stringify({ ...message, stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: countTokens(req), output_tokens: outputTokens } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ ...message, stop_reason: stopReason, stop_sequence: null }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   const enc = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -248,7 +271,17 @@ export async function handleMessages(req: MessagesRequest, pool: SessionPool, op
   return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" } });
 }
 
-/** POST /v1/messages/count_tokens: an estimate (4 UTF-8 bytes a token), as the chat handler counts. */
+/** POST /v1/messages/count_tokens: an estimate (4 UTF-8 bytes a token), as the chat handler counts:
+ *  without the base64 payloads of images and documents, which the handler uploads, not prompts. */
 export function countTokens(req: Pick<MessagesRequest, "system" | "messages" | "tools">): number {
-  return estimateTokens(req.system ?? "") + estimateTokens(req.messages) + estimateTokens(req.tools ?? []);
+  return estimateTokens(req.system ?? "") + estimateTokens(withoutPayloads(req.messages)) + estimateTokens(req.tools ?? []);
+}
+
+/** A value with each base64 `source` (an image's or a document's) emptied of its data. */
+function withoutPayloads(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutPayloads);
+  if (!value || typeof value !== "object") return value;
+  const v = value as Record<string, unknown>;
+  if (v.type === "base64" && typeof v.data === "string") return { ...v, data: "" };
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withoutPayloads(x)]));
 }
