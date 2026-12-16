@@ -1194,7 +1194,13 @@ user's cluster, `{"endpoint": "https://mcsaetherruntime-eus2.us-ia302.gateway.pr
 |---|---|---|
 | session key | `<uuid>` | `code-<uuid>` |
 | `conversationId` (header and body) | `<tid>:<oid>:<uuid>` | `code-<uuid>` |
-| `x-container-config` | `renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=<id>:copilot`, plus `;reasoningEffort=<level>` when set | `appGenerationEnabled=true;appGenerationConnectorsEnabled=true;model=<id>;reasoningEffort=<level>` (`medium` by default). The proxy sends a level the model's catalog entry lists in `supported_effort_levels`: a higher one is lowered to the model's highest, and Codex's `ultra` goes as that highest (`runtimeEffort`) |
+| `x-container-config` | `renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=<id>:copilot`, plus `;reasoningEffort=<level>` when set | `appGenerationEnabled=true;appGenerationConnectorsEnabled=true;model=<id>;reasoningEffort=<level>` (`medium` by default) |
+
+On both tabs the proxy sends a level the model's catalog entry lists in `supported_effort_levels`
+(`runtimeEffort`): Codex's `ultra` goes as the model's highest, and an unlisted level is lowered to the highest
+listed level below it, or raised to the lowest listed level when none is below it. Without the catalog (it
+didn't answer within 10 s, or lists no levels for the model) the request's level goes as it is, `ultra` as
+`max`.
 
 **A turn** is three calls:
 1. `POST /v1/prewarm` with `{}`: 200 `{"status":"accepted"}`. Once per conversation, as the web app does.
