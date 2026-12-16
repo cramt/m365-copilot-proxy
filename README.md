@@ -369,6 +369,21 @@ Codex solved 7/7 on `gpt-6.1-sol` over StreamHub (see
 for these clients, and the known limits are in [docs/claude-code-codex.md](docs/claude-code-codex.md);
 a step-by-step install from scratch, Windows and macOS, is [docs/setup.md](docs/setup.md).
 
+### 5b. Use from the shell: `m365-copilot-api`
+
+To use M365 *beside* your agent rather than as its model, the `m365-copilot-api` CLI
+([andyzengmath/m365-copilot-api](https://github.com/andyzengmath/m365-copilot-api), after Google's
+[gemini-api-cli](https://github.com/google-gemini/gemini-api-cli)) runs Chat, Cowork and Code
+from the shell with no proxy running. It builds on this repository's `core` and `proxy-lib` (a git
+submodule there) and signs in with the proxy's credentials. `m365-copilot-api install-skill` teaches
+Claude Code, Codex, GitHub Copilot and pi when to call it: a second model's review (`m365-copilot-api
+generate`), a full code review by the Code agent following your code-review skill (`review`), questions
+over PDFs and Office files (`analyze -i`), and tasks for the Cowork agent whose Word, Excel and
+PowerPoint files it downloads (`agent run … --download`). Its defaults, the best model of each backend
+([Models](https://github.com/andyzengmath/m365-copilot-api#models)), need a premium Copilot seat and
+spend Copilot credits ([Costs and limits](https://github.com/andyzengmath/m365-copilot-api#costs-and-limits));
+on Chat, `-m gpt-5.5-think-deeper` costs nothing extra.
+
 ### 6. Run on NixOS (systemd service)
 
 The proxy is a [Nitro](https://nitro.build/) service. The flake exposes a package
