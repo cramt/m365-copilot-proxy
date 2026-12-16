@@ -5,7 +5,7 @@ vi.mock("@m365-copilot/core", async (importOriginal) => ({
   runtimeCatalog: vi.fn(async () => ["gpt-6.2-astra", "gpt-6.2-sol-substrate"]),
 }));
 
-import { buildModelsPayload } from "./index.js";
+import { buildModelsPayload, modelsPayloadFor } from "./index.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -38,5 +38,16 @@ describe("model input capabilities", () => {
     expect(data.find((m) => m.id === "gpt-6.2-astra")?.input_modalities).toEqual(["text"]);
     expect(data.find((m) => m.id === "claude-sonnet-5")?.input_modalities).toEqual(["text", "image"]);
     expect(data.find((m) => m.id === "gpt-6.2-astra(chat)_272k_credit")?.input_modalities).toEqual(["text", "image"]);
+  });
+
+  it("gives Codex's catalog entries the same capabilities", async () => {
+    vi.stubEnv("M365_BACKENDS", "chat,cowork,code");
+    vi.stubEnv("M365_DEFAULT_BACKEND", "cowork");
+    const { models } = await modelsPayloadFor({ url: new URL("http://localhost/v1/models?client_version=0.178.0"), userAgent: "codex_cli_rs/0.178.0" }) as unknown as { models: Array<Record<string, unknown>> };
+    const modalities = (slug: string) => models.find((m) => m.slug === slug)?.input_modalities;
+    expect(modalities("gpt-6.2-astra")).toEqual(["text"]);
+    expect(modalities("claude-sonnet-5")).toEqual(["text", "image"]);
+    expect(modalities("gpt-6.2-astra(cowork)_885k_credit")).toEqual(["text"]);
+    expect(modalities("gpt-6.2-astra(chat)_272k_credit")).toEqual(["text", "image"]);
   });
 });

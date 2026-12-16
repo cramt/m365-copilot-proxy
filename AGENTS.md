@@ -127,7 +127,7 @@ hypothesis that teaches us something.
 | Package | Role |
 |---|---|
 | `@m365-copilot/core` | auth (MSAL+Playwright), WebSocket client, sessions, agent mgmt, tool formatting, schemas |
-| `@m365-copilot/proxy-lib` | OpenAI↔M365 translation: framework-free `createApp()` fetch handler, `SessionPool`, handler, tool-call parsing |
+| `@m365-copilot/proxy-lib` | OpenAI↔M365 translation: framework-free `createApp()` fetch handler, `SessionPool`, handler, tool-call parsing; the Responses (Codex) and Anthropic Messages (Claude Code) endpoints on top of the handler |
 | `@m365-copilot/proxy` | standalone **Nitro** service / proxy binary (`m365-proxy`); file-based `routes/`, startup-auth `plugins/`, builds to `.output/` |
 | `@m365-copilot/openclaw-plugin` | OpenClaw config generator + setup CLI |
 
@@ -566,19 +566,33 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   body, no edit pair; opencode's `edit` with `oldString`/`newString`) the model writes `oldString: <first
   line>` and the rest of the text below it, so a string value runs on to the next `key:` line (#82). A
   tool with a body still ends its header at the first line that isn't `key:`; don't extend the run-on to it.
-- **Claude Code and Codex arrive through copilot-api, as `claude-cli/…` / `codex…` user-agents.**
+- **Claude Code and Codex arrive as `claude-cli/…` / `codex…` user-agents, straight to `/v1/messages` and
+  `/v1/responses` or through copilot-api.** The two endpoints (`messages.ts`, `responses.ts`) turn each
+  request into one chat-completions request for `handleChatCompletion` and re-emit its stream
+  (`chat-events.ts`); keep the M365 side in that one handler. `/v1/models` serves Codex its catalog
+  (`codexCatalog`: the brief, direct tools, §47's windows), which Codex 0.157 fetches only with
+  `model_catalog_url` + a provider key + `api_key_model_discovery` (§74 F218). Codex 0.173 sends every tool in
+  a namespace: the model sees `<namespace>__<name>` (`functions__exec`) and calls go back with their
+  `namespace` (F220); `m365/<id>` model names are read as `<id>`. Claude Code 2.1 sends a
+  `system` message between turns: it goes as user text, never `<system>` (F217). Its `auto` permission
+  mode vets commands with a fresh 142k-character conversation each, so M365 settings pin `acceptEdits` (F216).
   Codex's Code Mode `exec` (`functions__exec` there) runs JavaScript, not a shell: `findShellTool`
   keeps it as the last resort and every shell fence routed to it becomes a nested
   `tools.exec_command` call (`codeModeShellScript`) — don't route fences to it raw or drop the
-  wrapper. For those user-agents a stream that fails after its 200 ends as assistant text
-  (`M365_STREAM_ERROR_MODE`): copilot-api can't parse the error chunk, and Claude Code retried
-  the turn ten times, each retry opening fresh conversations. Claude Code's `Bash` is Git Bash on
+  wrapper. Through copilot-api, for those user-agents a stream that fails after its 200 ends as
+  assistant text (`M365_STREAM_ERROR_MODE`): copilot-api can't parse the error chunk, and Claude Code
+  retried the turn ten times, each retry opening fresh conversations. The native endpoints read the
+  chunk themselves (`streamErrors: "chunk"`) and answer with their API's error: the handler's status
+  when the client doesn't stream, `response.failed` or an `error` event when it does — text there
+  would read as a finished turn. Through `/v1/responses`, every custom (freeform) tool has one
+  `input` param, so `findShellTool` takes an `input`-only tool for the shell only when its name reads
+  like one (never `apply_patch`). Claude Code's `Bash` is Git Bash on
   Windows, so it gets no PowerShell note (`shellDialect` reads it as POSIX). The client's
   `prompt_cache_key` (its session id) scopes the conversation key, on top of the opener and the
   tool names. Their identity lines ("You are a Claude agent, built on Anthropic's Claude Agent
   SDK", "…running in the Codex CLI") and `<system-reminder>` blocks make M365's models refuse ("I'm
   Microsoft Copilot") — not Disengage. `M365_HARNESS_PROMPT=clean|lean` strips them (`harness.ts`;
-  Sonnet 5 in Claude Code 0/3 → 6/6). See docs/claude-code-codex.md, docs/hypotheses.md §39.
+  Sonnet 5 in Claude Code 0/3 → 6/6). See docs/claude-code-codex.md, docs/hypotheses.md §39, §74.
 - **Account degradation is THREAD-rate, not message-count** (docs/hypotheses.md §9 F13).
   Microsoft throttles *conversations started*, not messages sent — the per-conversation
   counter resets each thread. A bench that opens one fresh conversation per task burns the

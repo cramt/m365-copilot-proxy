@@ -1132,7 +1132,14 @@ export function formatDeltaMessages(messages: ParsedMessage[], history: ParsedMe
 export async function handleChatCompletion(
   request: ChatBody,
   pool: SessionPool,
-  opts: { signal?: AbortSignal; userAgent?: string | null } = {},
+  opts: {
+    signal?: AbortSignal;
+    userAgent?: string | null;
+    /** How a stream that fails after its 200 ends: an error chunk, or assistant text for a client
+     *  behind a gateway that can't read one. Default: M365_STREAM_ERROR_MODE, then the user-agent.
+     *  The native /v1/responses and /v1/messages endpoints read the chunk themselves. */
+    streamErrors?: "chunk" | "text";
+  } = {},
 ): Promise<Response> {
   // copilot-api's Codex tool tips contradict the shell routing; Claude Code's and
   // Codex's identity lines and reminders read as injections (M365_HARNESS_PROMPT,
@@ -2397,7 +2404,7 @@ export async function handleChatCompletion(
 
   // --- Render: JSON (non-stream) or an early-flushed SSE stream (stream) ---
   const includeUsage = !!body.stream_options?.include_usage;
-  const errorsAsText = streamErrorsAsText(opts.userAgent);
+  const errorsAsText = opts.streamErrors ? opts.streamErrors === "text" : streamErrorsAsText(opts.userAgent);
   // Estimated token counts (usage.ts): the whole request as the model reads it,
   // and the reply.
   let promptTokens: number | undefined;
