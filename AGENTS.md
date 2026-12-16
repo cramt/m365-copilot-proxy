@@ -579,9 +579,14 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   Codex's Code Mode `exec` (`functions__exec` there) runs JavaScript, not a shell: `findShellTool`
   keeps it as the last resort and every shell fence routed to it becomes a nested
   `tools.exec_command` call (`codeModeShellScript`) — don't route fences to it raw or drop the
-  wrapper. For those user-agents a stream that fails after its 200 ends as assistant text
-  (`M365_STREAM_ERROR_MODE`): copilot-api can't parse the error chunk, and Claude Code retried
-  the turn ten times, each retry opening fresh conversations. Claude Code's `Bash` is Git Bash on
+  wrapper. Through copilot-api, for those user-agents a stream that fails after its 200 ends as
+  assistant text (`M365_STREAM_ERROR_MODE`): copilot-api can't parse the error chunk, and Claude Code
+  retried the turn ten times, each retry opening fresh conversations. The native endpoints read the
+  chunk themselves (`streamErrors: "chunk"`) and answer with their API's error: the handler's status
+  when the client doesn't stream, `response.failed` or an `error` event when it does — text there
+  would read as a finished turn. Through `/v1/responses`, every custom (freeform) tool has one
+  `input` param, so `findShellTool` takes an `input`-only tool for the shell only when its name reads
+  like one (never `apply_patch`). Claude Code's `Bash` is Git Bash on
   Windows, so it gets no PowerShell note (`shellDialect` reads it as POSIX). The client's
   `prompt_cache_key` (its session id) scopes the conversation key, on top of the opener and the
   tool names. Their identity lines ("You are a Claude agent, built on Anthropic's Claude Agent

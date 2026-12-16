@@ -115,6 +115,21 @@ whether it took, without a turn. A Codex that can't fetch it can read the same J
 `model_catalog_json` pointing at it. The `M365_CODEX_*` variables change the catalog
 ([README](../README.md#environment-variables)).
 
+**Model names: the catalog's are bare.** The proxy's catalog lists `gpt-6.2-sol`, not
+`m365/gpt-6.2-sol`. A `config.toml` or saved thread that still names `m365/<id>` (copilot-api's
+names) is served all the same, since the proxy reads `m365/<id>` as `<id>`, but Codex finds no catalog
+entry for it ("Model metadata for 'm365/gpt-6.2-sol' not found. Defaulting to fallback metadata")
+and sends its own bundled prompt and tools instead of the brief. Name models bare with
+`model_catalog_url`; to keep `m365/<id>` names, use a static `model_catalog_json` whose slugs carry
+the prefix.
+
+**Tools: direct mode sends fourteen.** Under the default `tool_mode: "direct"`, Codex 0.178 sent 14
+tools (`exec_command`, `write_stdin`, `apply_patch`, `view_image`, `list_agent_models`,
+`request_user_input`, five `multi_agent_v1` tools and three `goals` tools), `multi_agent_version:
+null` notwithstanding; `M365_CODEX_TOOL_MODE=code_mode_only` sent two (`exec`, `wait`). Fourteen is past
+the ~12 tools at which M365 starts to disengage on the agent path
+([api §9](m365-copilot-api.md#the-disengaged-filter)), which GPT-6.x and Opus take on tool requests.
+
 Codex's hosted tools (`web_search`, `tool_search`, `image_generation`…) are dropped, since nothing
 runs them here, so a GPT-5.5 model name no longer breaks a request. On Windows pick
 `-s workspace-write`; the first command in a new workspace waited about four minutes while Codex set
@@ -311,9 +326,20 @@ settings ([hypotheses §41](hypotheses.md)):
   sends them all, is `<namespace>__<name>` to the model and goes back in its namespace, and
   copilot-api's `m365/<id>` model names are read as `<id>`. Claude Code's `system` messages between
   turns go as user text ([F217](hypotheses.md)), its session id (`metadata.user_id`) keys the
-  conversation, and its effort is the Cowork/Code runtime's. `/v1/messages/count_tokens` estimates
-  (4 UTF-8 bytes a token), and `/v1/models` answers an `anthropic-version` request with Anthropic's
+  conversation, and its effort is the Cowork/Code runtime's, or on Chat the thinking level of a tone
+  that has levels. `/v1/messages/count_tokens` estimates
+  (4 UTF-8 bytes a token, leaving out base64 images and documents, which go up as attachments), and
+  `/v1/models` answers an `anthropic-version` request with Anthropic's
   list and Codex with its catalog. Neither endpoint keeps state of its own.
+- **Errors are their APIs' errors.** A request that doesn't stream gets the handler's status (a 429
+  with its `Retry-After`, a 400 for a prompt too long); one that streams ends in `response.failed` or
+  an `error` event (`rate_limit_error` for a throttled turn). `M365_STREAM_ERROR_MODE` and the
+  user-agent's assistant-text errors are for clients behind a gateway, not these endpoints.
+- **Images in tool output reach the model.** An image a tool returns (Claude Code's `Read` of a PNG,
+  Codex's `view_image`) goes up with the turn that carries the result, as a user's image does.
+- **No output cap.** Messages' `max_tokens` and Responses' `max_output_tokens` are accepted and not
+  applied, like Chat Completions' `max_tokens`: M365 has no such setting. The proxy only marks an answer
+  at Chat's ~12k-character ceiling as cut off (`stop_reason: max_tokens`, `status: incomplete`).
 - **Shell routing knows their shells.** Claude Code's `Bash` was always caught. Codex's
   `exec_command` (unified exec) and `shell_command` are new. Before this, a ```` ```bash ````
   reply to Codex produced no tool call at all.
