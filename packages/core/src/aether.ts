@@ -43,8 +43,9 @@ const MAX_RESUBSCRIBES = 3;
 /** How long a conversation the proxy left is kept before it's deleted: a request still reading a run
  *  in it (the pool moved on under it) finishes first. */
 const DISCARD_DELAY_MS = 5 * 60_000;
-/** Reasoning efforts the runtime's models take (`supported_effort_levels`). */
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+/** Reasoning efforts the runtime's models take (`supported_effort_levels`), lowest first. */
+const EFFORT_ORDER: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS = new Set<string>(EFFORT_ORDER);
 
 export type RuntimeMode = "cowork" | "code";
 
@@ -181,6 +182,8 @@ export function resetRuntimeTracking(): void {
 /** How long a fetched catalog is used, and how long a failed fetch waits to be retried. */
 const CATALOG_TTL_MS = 10 * 60_000;
 const CATALOG_RETRY_MS = 60_000;
+/** How long the catalog fetch may take; past it a turn goes without the catalog's levels. */
+const CATALOG_FETCH_MS = 10_000;
 /** A runtime model and the reasoning efforts it takes (`supported_effort_levels`; empty when not listed). */
 interface CatalogModel {
   id: string;
@@ -197,11 +200,21 @@ function catalogModels(getToken: () => Promise<string>): Promise<CatalogModel[] 
       const token = await getToken();
       const ids = tokenIds(token);
       const base = await runtimeEndpoint(token, ids);
-      const res = await fetch(`${base}/v1/models`, {
-        headers: { authorization: `Bearer ${token}`, "x-tenant-id": ids.tid, "x-user-id": ids.oid, "x-cowork-host-type": "officeweb:web", "x-request-id": randomUUID(), accept: "application/json" },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as { models?: { id?: unknown; supported_effort_levels?: unknown }[] };
+      // Every waiting turn shares this fetch, so no caller's abort ends it; only the timeout does.
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(new Error(`no answer in ${CATALOG_FETCH_MS / 1000} s`)), CATALOG_FETCH_MS);
+      timer.unref?.();
+      let body: { models?: { id?: unknown; supported_effort_levels?: unknown }[] };
+      try {
+        const res = await fetch(`${base}/v1/models`, {
+          headers: { authorization: `Bearer ${token}`, "x-tenant-id": ids.tid, "x-user-id": ids.oid, "x-cowork-host-type": "officeweb:web", "x-request-id": randomUUID(), accept: "application/json" },
+          signal: timeout.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        body = (await res.json()) as typeof body;
+      } finally {
+        clearTimeout(timer);
+      }
       const models = (body.models ?? []).flatMap((m) =>
         typeof m.id === "string" && m.id.length > 0
           ? [{ id: m.id, efforts: Array.isArray(m.supported_effort_levels) ? m.supported_effort_levels.filter((e): e is string => typeof e === "string" && EFFORTS.has(e)) : [] }]
@@ -219,6 +232,19 @@ function catalogModels(getToken: () => Promise<string>): Promise<CatalogModel[] 
   return entry.models;
 }
 
+/** `promise`, or a rejection with the abort once `signal` aborts first; the promise itself runs on. */
+function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  const abortError = () => signal.reason ?? new DOMException("Aborted", "AbortError");
+  if (signal.aborted) return Promise.reject(abortError());
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
+}
+
 /**
  * The runtime's model IDs right now (`GET /v1/models`, the same for Cowork and
  * Code), or null when they can't be fetched. The list changes: on Nov 19 2026
@@ -229,10 +255,14 @@ export async function runtimeCatalog(getToken: () => Promise<string> = defaultTo
   return (await catalogModels(getToken))?.map((m) => m.id) ?? null;
 }
 
-/** The efforts the catalog lists for a runtime model, or null when it lists none or can't be read. */
-export async function runtimeModelEfforts(model: string, getToken: () => Promise<string> = defaultToken): Promise<string[] | null> {
-  const entry = (await catalogModels(getToken))?.find((m) => m.id === model);
-  return entry?.efforts.length ? entry.efforts : null;
+/**
+ * The efforts the catalog lists for a runtime model (a copy), or null when it lists none or
+ * can't be read. An aborted `signal` stops this caller's wait, with the abort as the
+ * rejection, and leaves the fetch to the other callers.
+ */
+export async function runtimeModelEfforts(model: string, getToken: () => Promise<string> = defaultToken, signal?: AbortSignal): Promise<string[] | null> {
+  const entry = (await untilAborted(catalogModels(getToken), signal))?.find((m) => m.id === model);
+  return entry?.efforts.length ? [...entry.efforts] : null;
 }
 
 /** Drop the cached catalog, so the next listing asks again. */
@@ -240,19 +270,20 @@ function forgetCatalog(): void {
   catalog = null;
 }
 
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
-
 /**
  * OpenAI's effort names onto the runtime's; null for one it doesn't take.
  * `minimal` and `none` go as `low`, and Codex's `ultra`, its level above `max`,
  * as the model's highest. With the model's `supported` efforts (the catalog's),
- * a level it doesn't take is lowered to the most it takes below it: GPT-6.2 Sol
- * stops at `xhigh`.
+ * a level it doesn't take is lowered to the most it takes below it (GPT-6.2 Sol
+ * stops at `xhigh`), or raised to its lowest when it takes none below it.
+ * `supported` without a level this knows counts as no list.
  */
 export function runtimeEffort(effort: string | undefined, supported?: readonly string[] | null): string | null {
   const e = effort?.trim().toLowerCase();
   if (!e) return null;
-  const levels = supported?.length ? EFFORT_ORDER.filter((l) => supported.includes(l)) : null;
+  const listed = new Set((supported ?? []).map((l) => l.trim().toLowerCase()));
+  const known = EFFORT_ORDER.filter((l) => listed.has(l));
+  const levels = known.length ? known : null;
   if (e === "ultra") return levels?.at(-1) ?? "max";
   const wanted = e === "minimal" || e === "none" ? "low" : e;
   if (!EFFORTS.has(wanted)) return null;
@@ -638,8 +669,9 @@ export class AetherSession implements TurnSession {
     const ids = tokenIds(token);
     const base = await runtimeEndpoint(token, ids);
     const runtimeModel = runtimeModelFor(model);
-    // A level the model doesn't take is lowered to one it does, by the catalog (fetched at most every 10 minutes).
-    const supported = turn.reasoningEffort ? await runtimeModelEfforts(runtimeModel, async () => token) : null;
+    // A level the model doesn't take is lowered to one it does, by the catalog (fetched at most every 10
+    // minutes); an effort with no runtime level skips the fetch. An abort while it waits ends the turn here.
+    const supported = runtimeEffort(turn.reasoningEffort) ? await runtimeModelEfforts(runtimeModel, async () => token, signal) : null;
     const effort = runtimeEffort(turn.reasoningEffort, supported);
     if (effort && turn.reasoningEffort && effort !== turn.reasoningEffort.trim().toLowerCase()) {
       log.info(`Effort ${turn.reasoningEffort} goes to ${runtimeModel} as ${effort}${supported ? ` (it takes ${supported.join("/")})` : ""}`);
