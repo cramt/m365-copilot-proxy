@@ -29,7 +29,7 @@
 //   scores: { BotOffense, dea_violation, ... },
 //   throttle: { current, max, metering } | null,   // metering: paid scenario only
 //   result: { value, errorCode?, message?, detail? } | null,   // the turn's outcome
-//   itemTypes, billing,                  // StreamHub only: item types seen, billing_info items
+//   itemTypes, billing, costs,           // StreamHub only: item types seen, billing_info and cost_info items
 //   serviceVersion, turnCount,
 //   elapsedMs, frameCount, error
 // }
@@ -43,7 +43,8 @@
 // exception. A StreamHub `error` item (an unknown tone) sets `result` and
 // `error`. `billing` holds StreamHub's `billing_info` items: on Nov 17–18 they
 // came on the turns of the models the web client marks as using Copilot
-// credits (hypotheses §45 F122), and on Nov 20 on no turn (§49 F143).
+// credits (hypotheses §45 F122), and on Nov 20 on no turn (§49 F143). `costs`
+// holds its `cost_info` items, which the web client's parser knows too (API doc §7).
 
 const RS = "\x1E";
 
@@ -149,6 +150,7 @@ function chathubRequest(t) {
         : { plugins: t.plugins ?? BING }),
       isSbsSupported: true,
       tone: t.tone,
+      ...(t.thinkingLevel ? { thinkingLevel: t.thinkingLevel } : {}),
       renderReferencesBehindEOS: true,
       disconnectBehavior: "continue",
     }],
@@ -237,6 +239,7 @@ function streamHubRequest(t) {
       ? { gpts: [agentGpt(t.agentId)] }
       : { gpts: [{ id: "bizchat-as-gpt-scenario", source: "BuiltInAgents" }], plugins: t.plugins ?? BING }),
     tone: t.tone,
+    ...(t.thinkingLevel ? { thinkingLevel: t.thinkingLevel } : {}),
     disconnectBehavior: "continue",
   };
   const item = (it) => JSON.stringify({ invocationId: "0", item: { ...it, noteId: crypto.randomUUID() }, type: 2 }) + RS;
@@ -273,6 +276,7 @@ function streamHubResult(value, errorCode, message, detail) {
  * @param {string|null} o.agentId  Copilot Studio agent id, or null for plain chat
  * @param {"chathub"|"streamhub"} [o.transport]  default "streamhub" under M365_TRANSPORT=streamhub, else "chathub"
  * @param {string} [o.tone]      default "magic"
+ * @param {string} [o.thinkingLevel]  the web client's reasoning effort, sent beside `tone` (low … max); none by default
  * @param {string} [o.streamingMode]  default "ConciseWithPadding" (Chathub), "ConciseV2" (StreamHub)
  * @param {number} [o.timeoutMs] default 120000
  * @param {(frame:object)=>void} [o.onFrame]  optional raw-frame sink
@@ -284,6 +288,7 @@ export function oneTurn(o) {
     // a value the caller passes is sent as it is, on either transport.
     transport = defaultTransport(),
     tone = "magic",
+    thinkingLevel = undefined,
     streamingMode = transport === "streamhub" ? "ConciseV2" : "ConciseWithPadding",
     timeoutMs = 120000, onFrame,
     optionsSets = [],                 // extra BizChat optionsSets (code interpreter, memory, …)
@@ -318,7 +323,7 @@ export function oneTurn(o) {
   const streamHub = transport === "streamhub";
 
   const turn = {
-    token, claims, text, agentId, tone, streamingMode, optionsSets, plugins,
+    token, claims, text, agentId, tone, thinkingLevel, streamingMode, optionsSets, plugins,
     variants, scenario, licenseType, temporaryChat,
     allowedMessageTypes: [...new Set([...baseAllowed, ...extraAllowed])],
     sessionId: crypto.randomUUID(),
@@ -345,6 +350,7 @@ export function oneTurn(o) {
     let turnCount = null;
     const itemTypes = new Set();
     const billing = [];
+    const costs = [];
     let settled = false;
 
     // StreamHub text, per message (the proxy's TurnTextComposer, reduced). A
@@ -373,7 +379,7 @@ export function oneTurn(o) {
         fullText, deltaText, snapshotText,
         disengaged, messageTypes: [...messageTypes].sort(), contentOrigin,
         scores, throttle, result, serviceVersion, turnCount,
-        itemTypes: [...itemTypes].sort(), billing,
+        itemTypes: [...itemTypes].sort(), billing, costs,
         elapsedMs: Date.now() - t0, frameCount, error: error ?? null,
       });
     }
@@ -435,6 +441,10 @@ export function oneTurn(o) {
       }
       if (item.type === "billing_info") {
         billing.push(item);
+        return;
+      }
+      if (item.type === "cost_info") {
+        costs.push(item);
         return;
       }
       if (item.type === "request_end") {

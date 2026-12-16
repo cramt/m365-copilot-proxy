@@ -1,4 +1,4 @@
-import { type ModelSessionOptions, enabledBackends, formatModelId, getAvailableModels, listModelEntries, runtimeCatalog } from "@m365-copilot/core";
+import { type Backend, type ModelSessionOptions, defaultBackend, enabledBackends, formatModelId, getAvailableModels, listModelEntries, resolveModelRoute, runtimeCatalog } from "@m365-copilot/core";
 import { ChatCompletionRequest } from "./schemas.js";
 import { SessionPool, handleChatCompletion } from "./handler.js";
 import { ImageGenerationRequest, handleImageGeneration } from "./images.js";
@@ -60,8 +60,11 @@ const MAX_OUTPUT_TOKENS = Number(process.env.M365_MAX_OUTPUT_TOKENS) || 1_000_00
 export async function buildModelsPayload() {
   const created = Math.floor(Date.now() / 1000);
   const backends = enabledBackends();
+  // Read once for the whole list: a bad M365_DEFAULT_BACKEND logs once, not once per model.
+  const bareBackend = defaultBackend();
   const catalog = backends.some((b) => b !== "chat") ? await runtimeCatalog() : null;
-  const entry = (id: string, window: number, extra: Record<string, unknown> = {}) => ({
+  // Chat turns take images; the agent runtime's don't yet (AetherSession passes no attachments).
+  const entry = (id: string, window: number, backend: Backend, extra: Record<string, unknown> = {}) => ({
     id,
     object: "model",
     created,
@@ -73,14 +76,15 @@ export async function buildModelsPayload() {
     max_context_length: window,
     max_input_tokens: window,
     max_output_tokens: MAX_OUTPUT_TOKENS,
+    input_modalities: backend === "chat" ? ["text", "image"] : ["text"],
     ...extra,
   });
   return {
     object: "list",
     data: [
-      ...getAvailableModels().map((id) => entry(id, CONTEXT_WINDOW_TOKENS)),
+      ...getAvailableModels().map((id) => entry(id, CONTEXT_WINDOW_TOKENS, resolveModelRoute(id, bareBackend).backend)),
       ...listModelEntries(backends, catalog).map((m) =>
-        entry(formatModelId(m), m.window ?? CONTEXT_WINDOW_TOKENS, {
+        entry(formatModelId(m), m.window ?? CONTEXT_WINDOW_TOKENS, m.backend, {
           x_m365_backend: m.backend,
           x_m365_model: m.base,
           x_m365_uses_credits: m.credits,

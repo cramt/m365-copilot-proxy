@@ -83,13 +83,14 @@ export interface ModelEntry {
 // hypotheses.md §47: GPT-6.x answered ~252k tokens in one turn and refused
 // ~291k (its standard 272k window); GPT-6 Think Deeper 81k and not 97k; the
 // Claude models 2M characters (~645k tokens, Sonnet 5 refused 2.6M; Sonnet 5.5
-// and Fable refused ~806k tokens). Opus 5.5, Sonnet 4.6, GPT-6.3 Astra and
-// GPT-6.2 weren't measured and take their family's number; GPT-5.x has none.
+// and Fable refused ~806k tokens); GPT-6.3 Astra read ~1M tokens in one turn
+// but kept ~272k across turns (§73 F213). Opus 5.5, Sonnet 4.6 and GPT-6.2
+// weren't measured and take their family's number; GPT-5.x has none.
 // "Uses credits" is the web picker's mark, and StreamHub bills those turns (§45
-// F122). The picker doesn't list GPT-6.3 Astra, so it has no such mark (§70),
-// and its GPT-6.2 item carries none in the selector's reply (§71 F201).
+// F122). The picker listed GPT-6.3 Astra with it on 2026-12-15 (§73), and its
+// GPT-6.2 item carries none in the selector's reply (§71 F201).
 const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: boolean }> = [
-  { base: "gpt-6.3-astra", window: 272_000 },
+  { base: "gpt-6.3-astra", window: 272_000, credits: true },
   { base: "gpt-6.2", window: 272_000 },
   { base: "gpt-6.2-sol", window: 272_000 },
   { base: "gpt-6.2-astra", window: 272_000, credits: true },
@@ -199,13 +200,17 @@ export interface ModelRoute {
 // `<base>(<backend>)` and any `_<tag>` suffixes after it.
 const SUFFIXED_ID = /^(.+?)\((chat|cowork|code)\)((?:_[a-z0-9.]+)*)$/i;
 
-/** Route a requested model ID to its backend (see the notes at the top of this file). */
-export function resolveModelRoute(requested: string): ModelRoute {
+/**
+ * Route a requested model ID to its backend (see the notes at the top of this file).
+ * `fallback` is where an ID without a backend goes; a caller routing many IDs at once
+ * passes `defaultBackend()` read once, so a bad M365_DEFAULT_BACKEND is logged once.
+ */
+export function resolveModelRoute(requested: string, fallback?: Backend): ModelRoute {
   const id = requested.trim();
   const m = SUFFIXED_ID.exec(id);
   if (!m) {
-    const fallback = defaultBackend();
-    if (fallback !== "chat" && runtimeEntry(id)) return runtimeRoute(requested, fallback, id);
+    const bare = fallback ?? defaultBackend();
+    if (bare !== "chat" && runtimeEntry(id)) return runtimeRoute(requested, bare, id);
     return { requested, backend: "chat", model: id };
   }
   const backend = m[2].toLowerCase() as Backend;

@@ -1414,7 +1414,9 @@ export async function handleChatCompletion(
       let stream: TurnStream;
       try {
         // The final turn's agent-ness: a change of it would open another M365 session (ModelSession.run).
-        stream = await session.run(parts[i], model, opts.signal, useToolAgent, [], waitForBudget, turnOptions);
+        // No reasoning effort: the model only acknowledges a part, and a higher thinking level would
+        // make that slower and cost more credits for a reply nobody reads (§73).
+        stream = await session.run(parts[i], model, opts.signal, useToolAgent, [], waitForBudget, {});
         for await (const _ack of stream) { /* acknowledged, not forwarded */ }
       } catch (err: any) {
         session.newConversation();

@@ -26,6 +26,8 @@ import {
   requestUsesAgent,
   resetAgentRoutes,
   STREAMHUB_MODELS,
+  thinkingLevelFor,
+  thinkingLevelsForModel,
   toneUsesToolAgent,
   toolRequestUsesAgent,
 } from "./copilot.js";
@@ -279,14 +281,15 @@ describe("GPT-6.2 Sol and Astra, GPT-6 Astra, Claude Fable (§45)", () => {
   });
 });
 
-describe("GPT-6.3 Astra (§70)", () => {
-  it("routes gpt-6.3-astra on the included scenario, with no budget in meteredBudgetOf", () => {
-    // Both scenarios served it on a premium account, whose metering map has no GPT63AstraQuery
-    // key; a non-premium account is refused it on both (F196).
+describe("GPT-6.3 Astra (§70, §73)", () => {
+  it("routes gpt-6.3-astra on the paid scenario, with no budget in meteredBudgetOf", () => {
+    // The included scenario answered without working the problem out at every thinking level;
+    // the paid one reasoned and honoured them (§73). Its metering keys read 0 on an account
+    // billed in credits and the turns were served (§73), and a premium account's map has none (F196).
     expect(getAvailableModels()).toContain("gpt-6.3-astra");
     expect(getToneForModel("gpt-6.3-astra")).toBe("Gpt_63_Astra_Reasoning");
-    expect(PAID_SCENARIO_TONES.has("Gpt_63_Astra_Reasoning")).toBe(false);
-    expect(getScenarioForModel("gpt-6.3-astra")).toEqual(INCLUDED);
+    expect(PAID_SCENARIO_TONES.has("Gpt_63_Astra_Reasoning")).toBe(true);
+    expect(getScenarioForModel("gpt-6.3-astra")).toEqual(PAID);
     expect(meteredBudgetOf("gpt-6.3-astra")).toBeNull();
   });
 
@@ -297,6 +300,31 @@ describe("GPT-6.3 Astra (§70)", () => {
     expect(toneUsesToolAgent("Gpt_63_Astra_Reasoning")).toBe(true);
     expect(requestUsesAgent("gpt-6.3-astra", true)).toBe(true);
     expect(requestUsesAgent("gpt-6.3-astra", false)).toBe(false);
+  });
+});
+
+describe("thinking levels (§73)", () => {
+  it("passes an effort the tone takes, lowercased; minimal and none as low, Codex's ultra as the highest", () => {
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "max")).toBe("max");
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", " XHigh ")).toBe("xhigh");
+    expect(thinkingLevelFor("Claude_Fable", "medium")).toBe("medium");
+    expect(thinkingLevelFor("Claude_Fable", "minimal")).toBe("low");
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "none")).toBe("low");
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "ultra")).toBe("max");
+  });
+
+  it("sends nothing without an effort, for a value that isn't one, or for a tone without levels", () => {
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", undefined)).toBeNull();
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "")).toBeNull();
+    expect(thinkingLevelFor("Gpt_63_Astra_Reasoning", "turbo")).toBeNull();
+    expect(thinkingLevelFor("Gpt_62_Astra_Reasoning", "max")).toBeNull();
+    expect(thinkingLevelFor("Claude_Opus", "ultra")).toBeNull();
+  });
+
+  it("lists a model's levels by its tone", () => {
+    expect(thinkingLevelsForModel("gpt-6.3-astra")).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(thinkingLevelsForModel("claude-fable")).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(thinkingLevelsForModel("gpt-6.2-astra")).toEqual([]);
   });
 });
 

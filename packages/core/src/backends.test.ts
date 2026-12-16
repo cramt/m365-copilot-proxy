@@ -53,6 +53,15 @@ describe("model IDs with a backend", () => {
     expect(resolveModelRoute("claude-sonnet-5.5").backend).toBe("chat");
   });
 
+  it("takes the default backend from its caller instead, read once for a whole list", () => {
+    process.env.M365_DEFAULT_BACKEND = "cowork";
+    expect(resolveModelRoute("claude-sonnet-5.5", "chat").backend).toBe("chat");
+    delete process.env.M365_DEFAULT_BACKEND;
+    expect(resolveModelRoute("claude-sonnet-5.5", "cowork")).toMatchObject({ backend: "cowork", runtimeModel: "sonnet-5.5" });
+    expect(resolveModelRoute("claude-sonnet-5", "cowork").backend).toBe("chat");
+    expect(resolveModelRoute("claude-sonnet-5.5(code)", "cowork").backend).toBe("code"); // a named backend wins
+  });
+
   it("reads M365_BACKENDS leniently, and lists all three backends by default", () => {
     expect(enabledBackends()).toEqual(["chat", "cowork", "code"]);
     process.env.M365_BACKENDS = " Cowork, chat,cowork,bogus ";
@@ -67,9 +76,9 @@ describe("model IDs with a backend", () => {
     expect(listModelEntries(["cowork"], null).length).toBeGreaterThan(3); // no catalog: the whole table
   });
 
-  it("lists gpt-6.3-astra on Chat with the GPT-6.x window and without _credit, since the web picker doesn't list it (§70 F196)", () => {
+  it("lists gpt-6.3-astra on Chat with the GPT-6.x window and _credit: the web picker marks it as using credits (§73)", () => {
     const ids = listModelEntries(["chat"]).map(formatModelId);
-    expect(ids).toContain("gpt-6.3-astra(chat)_272k");
+    expect(ids).toContain("gpt-6.3-astra(chat)_272k_credit");
     expect(ids).toContain("gpt-6.2-astra(chat)_272k_credit");
   });
 

@@ -219,6 +219,8 @@ Key fields inside `arguments[0]` (full shape in `session.ts::sendChat`):
 | `message.text` | The actual prompt string. |
 | `message.author` | `"user"` |
 | `tone` | **Selects the model** — see §5. |
+| `thinkingLevel` | Optional: the reasoning effort the web client's model selector offers for some tones (its item's `thinkingLevels`, e.g. `low` … `max`), sent beside `tone`, in StreamHub's `chatStreamRequest` too. Without it a turn gets the item's default. The server takes any string (an unknown one answered as the default did). The proxy sends the request's `reasoning_effort` here for the tones in `TONE_THINKING_LEVELS` (hypotheses §73). |
+| `fastModeLevel` | Optional `fast` / `standard`, sent beside `tone` by the web client for items with `fastModeLevels`. The proxy doesn't send it. |
 | `source` | `"officeweb"` |
 | `streamingMode` | `"ConciseWithPadding"` |
 | `isStartOfSession` | `true` on the first turn of a conversation, `false` after. |
@@ -245,6 +247,11 @@ The web client uploads a pasted image first, then points the chat message at it:
 Nothing else is needed: no GPT-V `optionsSets` on the turn, and it works with the tool agent attached
 (hypotheses §33 F86). `core/src/image-input.ts`; the handler sends the OpenAI `image_url` (data URL)
 parts of the messages a turn carries.
+
+`GET /v1/models` advertises `input_modalities: ["text", "image"]` for models routed
+to Chat, so clients such as Codex allow image attachments. Cowork and Code stay
+text-only: their current adapter does not forward attachments. Plain aliases
+follow `M365_DEFAULT_BACKEND` when determining their advertised capabilities.
 
 ### Documents in a turn
 
@@ -290,7 +297,7 @@ There is no `model` parameter. The `tone` string on the chat message picks the m
 | `claude-opus` / `claude-opus-5.5` / `claude-opus-5` | `Claude_Opus` **+ paid scenario** | **real Opus — Claude Opus 5.5** (self-IDs "Claude Opus 5.5", cutoff 2026-06, since at least 2026-10-01; it was Opus 5, cutoff 2026-05, in September — `claude-opus-5` is kept as an alias). Reachable ONLY under `scenario=OfficeWebPaidCopilot` (see below). Metered by priority access (below). Tool requests carry the tool agent, with the `relay_batch` framing (hypotheses §24) |
 | `claude-opus-4.8` / `claude-opus-4.5` | `Claude_Opus` **+ included scenario** | **Claude Opus 4.8** (self-IDs "Claude Opus 4.8; Anthropic", cutoff 2026-01 or 2025-01, since 2026-10-11 at the latest; it was Claude Opus 4.5 before, and `claude-opus-4.5` is kept as an alias), premium accounts only, and **not** metered by priority access. Same tone as the row above: the scenario picks the model. Serves with the tool agent and without it on a premium account; on a non-premium one it is the "registered but dead" route either way, which the proxy reports as a 502 `model_route_unavailable`. Tool requests carry the agent: agent-less it has its own code interpreter and, under a framing that doesn't steer it out (`baseline`), works there instead of in the harness (1/10 vs 8/10 with the agent); under `relay_batch`, its default, the two paths tie (30/30 each, 2.60 vs 2.53 turns per task) (hypotheses §36). Tool-less requests go agent-less. Opus 4.5 served ONLY with the agent; its system prompt called it "Claude Opus 5", and it sometimes ended a tool fence with its native call markup (`</invoke>`, `</parameter>`, `</function_calls>`), which the parser strips (§24 F54, F57) |
 | `claude-auto` | `Claude_Auto` **+ paid scenario, over StreamHub** | **Opus 5.5 by self-ID, not counted in Opus's priority-access budget** (2026-11-23, hypotheses §62). Self-IDs "Claude Opus 5.5" (cutoff 2026-06) on the paid scenario over either transport and under `officeweb`, and sends chain-of-thought summaries as `Claude_Opus` does. Over Chathub's paid scenario every turn lowers `ClaudeOpusQueryDaily` and `ClaudeOpusQuery75` by 1, as `Claude_Opus` does; over StreamHub none did, while StreamHub's `Claude_Opus` turns did (below, *priority access*). So the proxy sends it over StreamHub whatever `M365_TRANSPORT` says (`STREAMHUB_MODELS`), under the paid scenario, agent-less. A non-premium account gets `ClaudeUnavailableForLicense` on either transport. On the included scenario the tone self-IDs as the GPT-5 chat model. Default framing `relay_batch` |
-| `claude-fable` / `claude-fable-5.1` | `Claude_Fable` | **Claude Fable 5.1** ("Fable 5.1" in the web client, marked "Uses credits"), mapped since 2026-11-18 — see the `Claude_Fable` note below. Serves on the included scenario; agent-less like every Claude tone but Opus. Its StreamHub turns are charged to the user's Copilot credits. Default framing `relay_batch`, unbenched (hypotheses §45) |
+| `claude-fable` / `claude-fable-5.1` | `Claude_Fable` | **Claude Fable 5.1** ("Fable 5.1" in the web client, marked "Uses credits"; "Fable 5.2" there on 2026-12-15), mapped since 2026-11-18 — see the `Claude_Fable` note below. Serves on the included scenario; agent-less like every Claude tone but Opus. Its StreamHub turns are charged to the user's Copilot credits. Its selector item has `thinkingLevels` low … max (default high), which the proxy sends from `reasoning_effort` (hypotheses §73; not measured on this tone). On a premium account not billed in credits (2026-12-16) it self-IDed as "Microsoft Copilot" on the included scenario, "GPT-5" on the paid one and "GPT-5.6" under `officeweb` (§73 F221). Default framing `relay_batch`, unbenched (hypotheses §45) |
 | `gpt-5.5` / `gpt-5.5-quick` | `Gpt_5_5_Chat` | current GPT generation |
 | `gpt-5.5-think-deeper` | `Gpt_5_5_Reasoning` | |
 | `gpt-5.6-think-deeper` | `Gpt_5_6_Reasoning` | confirmed live 2026-08-06; "GPT-5.6 Sol Think deeper" in the web client's model selector (hypotheses §63 F179) |
@@ -301,7 +308,7 @@ There is no `model` parameter. The `tone` string on the chat message picks the m
 | `gpt-6.2` | `Gpt_62_Chat` **+ paid scenario** | "GPT-6.2" in the web client's model selector (2026-12-11 and 2026-12-14). On a premium account on 2026-12-14 it served on Chathub's included and paid scenarios and over StreamHub's `officeweb`, agent-less on each and with the tool agent attached on both Chathub scenarios. On the paid scenario and under `officeweb` it self-IDed as GPT-6.2 with an April 2026 cutoff and knew who was elected pope in May 2025; on the included one it self-IDed as the GPT-5 chat model with a June 2024 cutoff and, like `Gpt_5_5_Chat` there, didn't. So the tone is in `PAID_SCENARIO_TONES`. A non-premium account is refused it on every route, with the agent too (`PremiumModelUnavailableForLicense`). On that premium account no route's turn lowered a metering key, and no map has a key for the tone. It sent no chain of thought (Chathub's paid scenario and StreamHub, agent-less), nor in the 298 turns of the framing sweep, with the agent. 3 of those 298 turns ended `Success` with EarlyProgress's message, no answer and `turnState: Failed`, and the empty-reply retry got the answer each time; without the agent the proxy answers that turn with a 502 `scenario_not_served` (hypotheses §71 F205, H71c, #215). Default framing `relay_batch`: with the agent, on that account and the paid scenario, 20/20 bench tasks at 2.15 turns per task against `relay`'s 2.65, and 10/10 real-pi runs at 3.0 turns per run against 5.1; the `<system>`-tagged framings gave up on 25 of 50 bench tasks (hypotheses §71) |
 | `gpt-6.2-sol` | `Gpt_62_Sol_Reasoning` | "GPT-6.2 Sol" in the web client (since 2026-11-17; picking it sends this tone and no other model field). Self-IDs as the GPT-6 reasoning model, as in the web client. Serves on the included scenario (2026-11-18, n=1) and over StreamHub; the paid scenario's metering carries `GPT62SolQuery*` budgets, so the proxy stays on the included one, like `gpt-6.1-sol`. On a premium account on 2026-11-28 one turn on each route (Chathub's included and paid scenarios, StreamHub's `officeweb`) lowered `GPT62SolQueryDaily` and `GPT62SolQueryWeekly` by 1, and on the included scenario the tone self-IDed as the GPT-5 chat model (hypotheses §66 F186, F187). In the web client's model selector (`RefreshNavPane`) since 2026-11-25 (§66 F185). Default framing `relay_batch`, unbenched (hypotheses §45) |
 | `gpt-6.2-astra` | `Gpt_62_Astra_Reasoning` | "GPT-6.2 Astra" in the web client, marked "Uses credits": its StreamHub turns reported a `billing_info` charge to the user's Copilot credits (`PremiumModelsInM365Chat`, `creditInUse`) on Nov 17–18, and none on Nov 20 (hypotheses §49 F143). Otherwise routed like `gpt-6.2-sol` (`GPT62AstraQuery*` budgets on the paid scenario). The near misses `Gpt_61_Astra_Reasoning`, `Gpt_62_Luna_Reasoning` and `Gpt_63_Astra_Reasoning` were rejected on 2026-11-17 (hypotheses §45); `Gpt_63_Astra_Reasoning` served on 2026-12-14 (next row) |
-| `gpt-6.3-astra` | `Gpt_63_Astra_Reasoning` | Not in the web client's model selector (2026-12-14). StreamHub's validator rejected the tone on 2026-11-17 (hypotheses §45 F121); on 2026-12-14 it served a premium account on Chathub's included and paid scenarios and over StreamHub's `officeweb`, agent-less on each and with the tool agent attached on both Chathub scenarios, and self-IDed as the GPT-6 reasoning model with a 2025-12 cutoff. A non-premium account is refused it on both scenarios, with the agent too (`PremiumModelUnavailableForLicense`). Routed on the included scenario, with the agent on tool requests. On that premium account no route's turn lowered a metering key, and its maps have no `GPT63AstraQuery*` key; a non-premium account's map has both at 0. It sent no chain of thought (Chathub's included scenario with the agent and without it, StreamHub without it). Default framing `relay_batch`: with the agent, on that account and the included scenario, 20/20 bench tasks at 2.10 turns per task against `relay`'s 2.85, and 10/10 real-pi runs (hypotheses §70) |
+| `gpt-6.3-astra` | `Gpt_63_Astra_Reasoning` **+ paid scenario** | StreamHub's validator rejected the tone on 2026-11-17 (hypotheses §45 F121); on 2026-12-14 it served a premium account on Chathub's included and paid scenarios and over StreamHub's `officeweb`, agent-less on each and with the tool agent attached on both Chathub scenarios, and self-IDed as the GPT-6 reasoning model with a 2025-12 cutoff. A non-premium account is refused it on both scenarios, with the agent too (`PremiumModelUnavailableForLicense`). On that premium account no route's turn lowered a metering key, and its maps have no `GPT63AstraQuery*` key; a non-premium account's map has both at 0. On 2026-12-15 the web client's model selector listed it as "GPT-6.3 Astra" for an account billed in Copilot credits (`usageBasedBillingEnabled`, "This advanced model uses credits to run"), with `thinkingLevels` low … max (default medium); that account's maps had the keys at 0 and its turns were served. The thinking level works: at `max` it reasoned 87–101 s over StreamHub and 94–98 s on the paid scenario and solved a counting problem, at the default 60–69 s and didn't. On the included scenario it answered the same problem in about 5 s without working it out, at every level, so the tone is in `PAID_SCENARIO_TONES` (hypotheses §73). On a premium account not billed in credits (2026-12-16; no `UsageBasedBilling`, no `GPT63AstraQuery*` keys, no selector item) it answered that problem in 4–10 s without working it out on every route, the paid scenario and `officeweb` included, at `low`, the default and `max`, while serving everything else (§73 F221): the model that reasons came only to the account billed in credits. One turn read 2.6M characters (1,009,188 o200k tokens), but a conversation kept no more than the other GPT-6.x tones do (§73). It sent no chain of thought (Chathub's included scenario with the agent and without it, StreamHub without it). Default framing `relay_batch`: with the agent, on that account and the included scenario, 20/20 bench tasks at 2.10 turns per task against `relay`'s 2.85, and 10/10 real-pi runs (hypotheses §70) |
 | `gpt-6-astra` | `Gpt_6_Astra_Reasoning` **+ paid scenario** | GPT-6 Astra, also billed to Copilot credits. Gated like `Gpt_6_Reasoning`: the BotConnection apology on the included scenario, served on the paid one and over StreamHub (2026-11-18, n=1). The web client's picker replaced it with GPT-6.2 Astra on 2026-11-17 (hypotheses §45) |
 | `gpt-5.4` / `gpt-5.4-think-deeper` | `Gpt_5_4_Reasoning` | |
 | `gpt-5.4-quick` | `Gpt_5_4_Chat` | was `Gpt_5_4_Quick` (retired) |
@@ -466,6 +473,15 @@ organization did not enable this model."`; the GPT items have `policyExpression:
 in the list can still show as disabled in the client. On a premium account on 2026-12-11 and 2026-12-14 it
 listed seven items: `Magic`, `Chat`, `Reasoning`, `Claude_Sonnet` (Sonnet 5.5), `Claude_Opus` (Opus 5.5),
 `Gpt_62_Chat` (GPT-6.2) and `Gpt_62_Sol_Reasoning` (GPT-6.2 Sol) (hypotheses §70 F196, §71 F201).
+
+On an account billed in Copilot credits on 2026-12-15 it listed fourteen: those seven with Fable 5.2
+(`Claude_Fable`) and GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`), and `DeepSeek_Flash` (Copilot-1),
+`Mai_Auto` (MAI Flash), `Grok_Reasoning` (Grok 4.6), `Forum` (Compare) and `Enhance` (Critique), which
+nothing maps (hypotheses §73 F210). An item can carry more than its tone and title:
+`thinkingLevels: {options, default, infoMessage}` (GPT-6.3 Astra and Fable `low` … `max`, defaults medium
+and high; Grok `low` … `high`), which the client sends as the request's `thinkingLevel` (§4);
+`fastModeLevels`; and the billing fields `usageBasedBillingEnabled`, `serviceMeterName:
+"PremiumModelsInM365Chat"` and `status` (`creditInUse` on the items the client marks as using credits).
 
 **From the browser's HTTP cache.** The same items can be read without making the request: the client's
 menu JSON pairs a tone `id` with a `menuItemTitle`, for example
@@ -1196,6 +1212,12 @@ user's cluster, `{"endpoint": "https://mcsaetherruntime-eus2.us-ia302.gateway.pr
 | `conversationId` (header and body) | `<tid>:<oid>:<uuid>` | `code-<uuid>` |
 | `x-container-config` | `renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=<id>:copilot`, plus `;reasoningEffort=<level>` when set | `appGenerationEnabled=true;appGenerationConnectorsEnabled=true;model=<id>;reasoningEffort=<level>` (`medium` by default) |
 
+On both tabs the proxy sends a level the model's catalog entry lists in `supported_effort_levels`
+(`runtimeEffort`): Codex's `ultra` goes as the model's highest, and an unlisted level is lowered to the highest
+listed level below it, or raised to the lowest listed level when none is below it. Without the catalog (it
+didn't answer within 10 s, or lists no levels for the model) the request's level goes as it is, `ultra` as
+`max`.
+
 **A turn** is three calls:
 1. `POST /v1/prewarm` with `{}`: 200 `{"status":"accepted"}`. Once per conversation, as the web app does.
 2. `POST /v1/messages` with `{content: [{type: "text", text}, …], conversationId, messageId, queue: true,
@@ -1207,6 +1229,22 @@ user's cluster, `{"endpoint": "https://mcsaetherruntime-eus2.us-ia302.gateway.pr
    keep-alive comes every 30 s.
 
 The server keeps the conversation: a follow-up sends only its new message, and is cheaper (cached).
+
+**Attachments.** The first-party client uploads files with multipart field `file` to
+`POST /v1/conversations/<conversationId>/files?conflict=error`, using the same
+conversation/config/auth headers as its messages. `<conversationId>` is the full
+Cowork `tid:oid:uuid` or Code `code-uuid`, not Cowork's short session key.
+The HTTP 200 reply includes `file_id`, `filename`, `size_bytes` and `workspace_url`.
+The next `/v1/messages` request includes `{type: "attachment", workspaceUrl: <workspace_url>}`
+alongside its text item. Images are uploaded as files too, not inline `image_url` items.
+Verified Nov 21 on one premium account with GPT-6.2 Sol (`gpt-6.2-sol-substrate`):
+PNG, TXT, PDF, DOCX and XLSX all uploaded and their hidden validation codes were
+read correctly on both backends (one turn each, 5/5 files per turn; hypotheses §48 H48b).
+This verifies file ingestion, not direct native vision on every model or arbitrary
+file-format support. `AetherSession.run` still does not forward these inputs, so
+the proxy continues advertising Cowork/Code as text-only until that adapter is implemented.
+
+**Turn events.**
 
 | event | `data` |
 |---|---|

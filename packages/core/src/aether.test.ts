@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AetherSession, containerConfig, resetRuntimeEndpoint, resetRuntimeTracking, runtimeCatalog, runtimeFailure, sseEvents, textItems, trackRuntimeConversations } from "./aether.js";
+import { AetherSession, containerConfig, resetRuntimeEndpoint, resetRuntimeTracking, runtimeCatalog, runtimeEffort, runtimeFailure, runtimeModelEfforts, sseEvents, textItems, trackRuntimeConversations } from "./aether.js";
 import { RuntimeLedger } from "./runtime-ledger.js";
 
 const RUNTIME = "https://runtime.test";
@@ -16,7 +16,7 @@ interface Call {
 }
 
 /** A scripted runtime: each subscribe answers with the next stream, built from the posted message's ID. */
-function fakeRuntime(streams: Array<(mid: string) => string[]>, modelsResponse: () => Response = () => Response.json({ models: [{ id: "opus-5.5" }, { id: "sonnet-5.5" }], auto_health_buckets: ["anthropic"] })) {
+function fakeRuntime(streams: Array<(mid: string) => string[]>, modelsResponse: (init: RequestInit) => Response | Promise<Response> = () => Response.json({ models: [{ id: "opus-5.5" }, { id: "sonnet-5.5" }], auto_health_buckets: ["anthropic"] })) {
   const calls: Call[] = [];
   let mid = "";
   const fetchImpl = vi.fn(async (input: string | URL, init: RequestInit = {}) => {
@@ -27,7 +27,7 @@ function fakeRuntime(streams: Array<(mid: string) => string[]>, modelsResponse: 
     if (url.endsWith("/v1/routing")) return Response.json({ endpoint: RUNTIME, geo: "unitedstates" });
     if (url === `${RUNTIME}/v1/prewarm`) return Response.json({ status: "accepted" });
     if (call.method === "DELETE" && url.startsWith(`${RUNTIME}/v1/conversations/`)) return new Response(null, { status: 204 });
-    if (url === `${RUNTIME}/v1/models`) return modelsResponse();
+    if (url === `${RUNTIME}/v1/models`) return modelsResponse(init);
     if (url === `${RUNTIME}/v1/messages` && /model=gpt-gone/.test(headers["x-container-config"] ?? "")) {
       return Response.json({ detail: { type: "error", code: "MODEL_NOT_IN_CATALOG", message: "Model 'gpt-gone:copilot' is not a known catalog entry.", model: "gpt-gone:copilot" } }, { status: 400 });
     }
@@ -278,6 +278,102 @@ describe("AetherSession", () => {
     resetRuntimeEndpoint();
     vi.stubGlobal("fetch", fakeRuntime([], () => new Response("down", { status: 503 })).fetchImpl);
     expect(await runtimeCatalog(async () => token)).toBeNull();
+    expect(await runtimeModelEfforts("opus-5.5", async () => token)).toBeNull();
+  });
+
+  it("sends Codex's ultra as the model's highest effort, and lowers one the model doesn't take, by the catalog", async () => {
+    // The catalog of Dec 15 2026: GPT-6.2 Sol (substrate) stops at xhigh, the others go to max.
+    const models = () => Response.json({ models: [
+      { id: "gpt-6.2-sol-substrate", supported_effort_levels: ["low", "medium", "high", "xhigh"] },
+      { id: "gpt-6.2-astra", supported_effort_levels: ["low", "medium", "high", "xhigh", "max"] },
+    ] });
+    const { calls, fetchImpl } = fakeRuntime([answered(["a"]), answered(["b"]), answered(["c"])], models);
+    vi.stubGlobal("fetch", fetchImpl);
+    const session = new AetherSession({ mode: "cowork", getToken: async () => token });
+    await drain(await session.run("one", "gpt-6.2-astra", undefined, true, [], undefined, { reasoningEffort: "ultra" }));
+    await drain(await session.run("two", "gpt-6.2-sol-substrate", undefined, true, [], undefined, { reasoningEffort: "ultra" }));
+    await drain(await session.run("three", "gpt-6.2-sol-substrate", undefined, true, [], undefined, { reasoningEffort: "max" }));
+    const efforts = calls.filter((c) => c.url.endsWith("/v1/messages")).map((c) => /reasoningEffort=(\w+)/.exec(c.headers["x-container-config"])?.[1]);
+    expect(efforts).toEqual(["max", "xhigh", "xhigh"]);
+    expect(calls.filter((c) => c.url.endsWith("/v1/models"))).toHaveLength(1);
+  });
+
+  it("gives a model's catalog levels as a copy, and null for a model with none or one not listed", async () => {
+    const models = () => Response.json({ models: [
+      { id: "gpt-6.2-sol-substrate", supported_effort_levels: ["low", "medium", "high", "xhigh"] },
+      { id: "opus-5.5" },
+    ] });
+    const { calls, fetchImpl } = fakeRuntime([], models);
+    vi.stubGlobal("fetch", fetchImpl);
+    const levels = await runtimeModelEfforts("gpt-6.2-sol-substrate", async () => token);
+    expect(levels).toEqual(["low", "medium", "high", "xhigh"]);
+    levels!.pop();
+    expect(await runtimeModelEfforts("gpt-6.2-sol-substrate", async () => token)).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(await runtimeModelEfforts("opus-5.5", async () => token)).toBeNull();
+    expect(await runtimeModelEfforts("gpt-unknown", async () => token)).toBeNull();
+    expect(calls.filter((c) => c.url.endsWith("/v1/models"))).toHaveLength(1);
+  });
+
+  it("sends ultra as max when the catalog can't be read", async () => {
+    const { calls, fetchImpl } = fakeRuntime([answered(["a"])], () => new Response("down", { status: 503 }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const session = new AetherSession({ mode: "cowork", getToken: async () => token });
+    expect(await drain(await session.run("one", "gpt-6.2-astra", undefined, true, [], undefined, { reasoningEffort: "ultra" }))).toEqual(["a"]);
+    const message = calls.find((c) => c.url.endsWith("/v1/messages"))!;
+    expect(message.headers["x-container-config"]).toMatch(/;reasoningEffort=max$/);
+  });
+
+  it("doesn't fetch the catalog for an effort the runtime has no level for", async () => {
+    const { calls, fetchImpl } = fakeRuntime([answered(["a"]), answered(["b"])]);
+    vi.stubGlobal("fetch", fetchImpl);
+    const session = new AetherSession({ mode: "cowork", getToken: async () => token });
+    await drain(await session.run("one", "opus-5.5", undefined, true, [], undefined, { reasoningEffort: "turbo" }));
+    await drain(await session.run("two", "opus-5.5", undefined, true, [], undefined, { reasoningEffort: "   " }));
+    expect(calls.filter((c) => c.url.endsWith("/v1/models"))).toHaveLength(0);
+    const configs = calls.filter((c) => c.url.endsWith("/v1/messages")).map((c) => c.headers["x-container-config"]);
+    expect(configs).toHaveLength(2);
+    for (const config of configs) expect(config).not.toContain("reasoningEffort");
+  });
+
+  it("lets a turn stop waiting for the catalog on its own abort, while another turn waiting on the same fetch goes on", async () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const models = async () => {
+      await released;
+      return Response.json({ models: [{ id: "gpt-6.2-sol-substrate", supported_effort_levels: ["low", "medium", "high", "xhigh"] }] });
+    };
+    const { calls, fetchImpl } = fakeRuntime([answered(["b"])], models);
+    vi.stubGlobal("fetch", fetchImpl);
+    const stop = new AbortController();
+    const first = new AetherSession({ mode: "cowork", getToken: async () => token }).run("one", "gpt-6.2-sol-substrate", stop.signal, true, [], undefined, { reasoningEffort: "max" });
+    const second = new AetherSession({ mode: "cowork", getToken: async () => token }).run("two", "gpt-6.2-sol-substrate", undefined, true, [], undefined, { reasoningEffort: "ultra" });
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith("/v1/models"))).toHaveLength(1));
+    stop.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    release();
+    expect(await drain(await second)).toEqual(["b"]);
+    expect(calls.filter((c) => c.url.endsWith("/v1/models"))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.endsWith("/v1/prewarm"))).toHaveLength(1); // the aborted turn stopped before it
+    const efforts = calls.filter((c) => c.url.endsWith("/v1/messages")).map((c) => /reasoningEffort=(\w+)/.exec(c.headers["x-container-config"])?.[1]);
+    expect(efforts).toEqual(["xhigh"]);
+  });
+
+  it("gives up on a catalog that doesn't answer in 10 s", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const silent = (init: RequestInit) => new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+      vi.stubGlobal("fetch", fakeRuntime([], silent).fetchImpl);
+      const levels = runtimeModelEfforts("opus-5.5", async () => token);
+      await vi.advanceTimersByTimeAsync(9_999);
+      let settled = false;
+      void levels.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await levels).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("subscribes again when the stream ends before the run, without repeating what it read", async () => {
@@ -318,5 +414,24 @@ describe("agent runtime helpers", () => {
   it("maps failures and builds container configs", () => {
     expect(runtimeFailure(undefined, undefined, 10)).toEqual({ value: "InternalError", errorCode: "agent_runtime_failure", message: undefined });
     expect(containerConfig("cowork", "sonnet-5.5", "max")).toBe("renderUi=true;durableArtifactsEnabled=true;acceptLanguage=en-us;model=sonnet-5.5:copilot;reasoningEffort=max");
+  });
+
+  it("maps effort names onto the runtime's, Codex's ultra included, with and without the model's levels", () => {
+    expect(runtimeEffort("minimal")).toBe("low");
+    expect(runtimeEffort(" High ")).toBe("high");
+    expect(runtimeEffort("ultra")).toBe("max");
+    expect(runtimeEffort("turbo")).toBeNull();
+    expect(runtimeEffort(undefined)).toBeNull();
+    const sol = ["low", "medium", "high", "xhigh"];
+    expect(runtimeEffort("ultra", sol)).toBe("xhigh");
+    expect(runtimeEffort("max", sol)).toBe("xhigh");
+    expect(runtimeEffort("medium", sol)).toBe("medium");
+    expect(runtimeEffort("low", ["high", "max"])).toBe("high");
+    expect(runtimeEffort("medium", ["low", "high", "max"])).toBe("low");
+    // A list with no level this knows counts as none; listed levels are read case- and space-blind.
+    expect(runtimeEffort("high", ["unknown"])).toBe("high");
+    expect(runtimeEffort("ultra", ["unknown"])).toBe("max");
+    expect(runtimeEffort("max", ["HIGH", "XHIGH"])).toBe("xhigh");
+    expect(runtimeEffort("ultra", [" High ", "XHIGH"])).toBe("xhigh");
   });
 });

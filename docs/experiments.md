@@ -22,6 +22,22 @@ pnpm build && pnpm run proxy 4141          # one shell; add env flags per experi
 
 Bench scorecards land in `scripts/bench/out/<label>-<ts>.json` — diff them.
 
+### E-RUNTIME-ATTACHMENTS — Cowork/Code files (hypotheses §48 H48b)
+
+- **Read-only discovery:** `node scripts/runtime-attachments-probe.mjs`.
+  Prints route status and any exposed attachment/message schemas, never tokens or file listings.
+- **Verify:** `node scripts/runtime-attachments-probe.mjs --verify --out=results.json`.
+  Renders the PNG and PDF with Playwright's Chromium (`CHROMIUM_PATH` names another browser; on Windows
+  an installed Chrome is used when it isn't set), uploads synthetic PNG, TXT, PDF, DOCX and XLSX
+  files, then asks for random codes absent from the prompt. One turn on Cowork, a 30-second gap,
+  then one on Code. Deletes both probe conversations; prints and optionally saves results.
+  Exit 0 requires, on both backends, a run that ended `ok`, every code read, and the conversation
+  deleted (a 2xx, or 404 for one already gone).
+- **Auth:** the proxy's usual sign-in. On Windows, `M365_AUTH_MODE=wam` uses the Windows account broker
+  instead (E-AUTH-WAM; in PowerShell, `$env:M365_AUTH_MODE = "wam"` first).
+- **Cost:** discovery uses no chat turns; verification consumes Copilot credits (~77 total in the
+  Nov 21 sample). Default model `gpt-6.2-sol-substrate`; `--model=ID` overrides it.
+
 ### E-AUTH-WAM — Native Windows broker (hypotheses §44)
 
 - **Hypothesis:** WAM can satisfy token protection for the existing client and
@@ -324,6 +340,42 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   conversation.
 - **Last run:** 2026-12-14 for ten of the requests and 2026-12-13 for sixteen more, the others on 2026-12-12
   and before (hypotheses §69 F191).
+
+### E-THINK — does a tone's `thinkingLevel` change how it reasons? (§73 F211, F212, F221, H73a)
+- **Hypothesis:** for a tone whose selector item lists `thinkingLevels` (`chathub-tones.mjs --save`, then the
+  item's `thinkingLevels`), a turn at `max` reasons longer than one at `low` and gets a hard problem right more
+  often, on the route the proxy sends it on.
+- **Run** (an account the selector offers the tone to), one level per turn, interleaved:
+  ```sh
+  node scripts/thinking-level-probe.mjs --tone Gpt_63_Astra_Reasoning --levels max,low,max,low \
+    --transport streamhub --gap 45 --save
+  ```
+  The default prompt is F211's counting problem (1,172,272); `--prompt "…"` takes another, one not in the
+  training data with a known answer. `--transport chathub --scenario OfficeWebPaidCopilot --license-type
+  Premium` tries the paid scenario; without `--scenario`, Chathub turns go under the included one. Read the
+  account first: GPT-6.3 Astra reasoned only on an account billed in credits (F221), whose metering map
+  (`node scripts/metering.mjs`) has `GPT63AstraQuery*` keys.
+- **Read:** first-text time and answer per level, and `progress`: "Coding and executing" is the model's own
+  sandbox, which can solve a problem fast at any level. A problem from a public contest shows nothing (F211).
+  Asking the model for its level doesn't read it out either: to "Respond with only your reasoning effort
+  level" GPT-6.3 Astra on the paid scenario said "I can't share that internal setting." at `max` and `low` and
+  "Medium" with none, and Fable on the included scenario "Low" at `max` and `low` (Dec 16, n=1 each).
+- **Cost:** one turn per level, each a new conversation; credit-billed models charge more at higher levels.
+- **Last run:** 2026-12-15, `Gpt_63_Astra_Reasoning` (hypotheses §73).
+
+### E-NEEDLE — how much does one turn read, and how much does a conversation keep? (§47 F128, §73 F213)
+- **Hypothesis:** a model reads a message up to its window whole: three codes at 1%, 50% and 99% of log
+  filler all come back.
+- **Run:** `node scripts/context-needle-probe.mjs --tone <tone> --sizes 780000,900000 --save`, one size per
+  turn; then double the size while every code comes back, and halve the gap once one doesn't. `--transport
+  chathub --scenario OfficeWebPaidCopilot --license-type Premium` measures the paid scenario's model, which
+  the proxy sends `gpt-6.3-astra` to. Count the saved
+  prompts' tokens (`scripts/context-needle-out/`) with tiktoken's `o200k_base`. For what a conversation keeps,
+  send the same prompt through the proxy as one user message (parts) and as an opening followed by a question.
+- **Read:** codes found, `result`, and time. A turn past the window may end in a refusal, in M365's canned
+  "Sorry…", or in nothing at all (F213's 3.4M).
+- **Cost:** one long turn per size; on a credit-billed model, a costly one.
+- **Last run:** 2026-12-15, `Gpt_63_Astra_Reasoning` (hypotheses §73 F213).
 
 ---
 

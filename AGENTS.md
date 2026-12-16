@@ -231,7 +231,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   (`priority-access.ts`) and `meteredBudgetOf()` maps a model to one; walls are remembered per budget.
   GPT-6.1 Sol's and GPT-6.2 Sol's (`GPT61SolQuery*` / `GPT62SolQuery*`, daily and weekly) are listed for `usage`
   and `metering.mjs`, and no model maps to them; so is GPT-6.3 Astra's (`GPT63AstraQuery*`), 0 in a non-premium
-  account's map and absent from a premium account's, whose turns lowered no key on any route (§70 F196).
+  account's map and absent from a premium account's, whose turns lowered no key on any route (§70 F196). An
+  account billed in Copilot credits has the keys at 0 too and is served all the same (§73): a 0 there is no wall.
   On a premium account each `Gpt_62_Sol_Reasoning` turn spent its
   budget on every route, the included scenario's too (§66 F186), and each `Gpt_61_Sol_Reasoning` turn spent its
   budget over StreamHub and on the paid scenario, not on the included one (F188); other accounts haven't been
@@ -277,6 +278,23 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   default is per-model (Opus `relay_batch` for its turn-counted budget and the jailbreak classifier,
   §24 F56/F60; GPT-6 a user-voice relay for its sandbox, batched since §25 — see the agent bullet
   below). See docs/hypotheses.md §17, §22, §25.
+- **`reasoning_effort` is Chat's `thinkingLevel` — only for the tones whose selector item lists levels.**
+  The web client's selector (`RefreshNavPane`, `scripts/chathub-tones.mjs`) gives an item `thinkingLevels`
+  (GPT-6.3 Astra and Fable `low` … `max`, Grok `low` … `high`), and the request carries the pick as
+  `thinkingLevel` beside `tone`, on both transports. `TONE_THINKING_LEVELS` / `thinkingLevelFor` (`copilot.ts`)
+  send the request's effort for those tones (Codex's `ultra` as the highest) and nothing otherwise: the server takes any string silently
+  (an unknown level answered as the default), so a level on another tone proves nothing. It works: GPT-6.3
+  Astra at `max` reasoned 87–101 s and solved what the default (60–69 s) didn't (§73 F211). The included
+  scenario's `Gpt_63_Astra_Reasoning` answered in ~5 s without reasoning at every level, so that tone is in
+  `PAID_SCENARIO_TONES` (F212) — measure a level's effect on each scenario before trusting a tone's default
+  route. And on each kind of account: on a premium account not billed in credits (no `GPT63AstraQuery*` keys
+  in its metering map, no selector item) the tone didn't reason on any route at any level, and `Claude_Fable`
+  self-IDed as a GPT model (F221). `scripts/thinking-level-probe.mjs` is the probe.
+- **One turn can read more than a conversation keeps.** GPT-6.3 Astra answered a 2.6M-character turn
+  (1,009,188 o200k tokens), but M365 didn't keep a 900k opening for the next turn, and over the proxy's
+  400 kB parts it lost the first part (§73 F213), as GPT-6.x does past ~270k. So `/v1/models` labels the
+  window a conversation gets (`_272k`), not the one-turn number; `M365_TURN_CHUNK_BYTES=0` gives a one-off
+  request the long window. `scripts/context-needle-probe.mjs` measures it.
 - **One tone can be two models — `Claude_Sonnet` is Sonnet 4.6 (included) and Sonnet 5.5 (paid);
   `Claude_Sonnet_5` is Sonnet 4.6 (included) and Sonnet 5 (paid).** Microsoft swapped the paid
   `Claude_Sonnet` from Sonnet 5 to 5.5 on 2026-10-06 and moved Sonnet 5 to the new tone, unannounced
@@ -398,7 +416,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   default; an ID without parentheses always stays on Chat). Its turns are charged to the user's Copilot
   credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
   follow the runtime's live catalog (`runtimeCatalog`), which dropped every GPT model on Nov 19 2026 and
-  refuses what it doesn't list (§48 F137). The handler skips Chat's machinery there: turn budget,
+  refuses what it doesn't list (§48 F137). `reasoning_effort` goes as a level the model's catalog entry
+  lists (`runtimeEffort`): Codex's `ultra` as its highest, `max` on GPT-6.2 Sol as `xhigh`, where it stops.
+  The handler skips Chat's machinery there: turn budget,
   degradation backoff, tool agent, priority access, the Bing fallback, parts (`turnLimit` 0) and the 12k
   output ceiling. The runtime keeps the history; a turn ends at `rl ok`/`fail`. Its conversations show in
   the user's Copilot app until deleted (no temporary mode), so the proxy deletes the ones it leaves (five
