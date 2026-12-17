@@ -175,8 +175,28 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   `Gpt_5_5_Chat` does there, and on the paid one and under `officeweb` it knows events of 2025, so the proxy
   sends it on the paid scenario (F202); the tool agent serves it on a premium account (F203); no chain of
   thought (F204); `relay_batch` by a rule written before the sweep (F205, F206); `Gpt_63_Supernova_Reasoning`
-  (H71a), the included scenario's model (H71b) and turns with only a progress message without the agent
-  (H71c), open
+  (H71a, routing/licence/metering confirmed in §72), the included scenario's model (H71b, open) and turns
+  with only a progress message without the agent (H71c, confirmed in §72)
+- §72 — 17-tone strength ranking (13 GPT/generic + 4 Claude tones) across included and paid scenarios
+  (plus paired StreamHub/Chathub transport comparison for `Claude_Opus` and `Claude_Auto`): self-ID and
+  empirical 6-event knowledge cutoffs through June 2026 show `Gpt_62_Sol_Reasoning` (`2026-06`) and
+  `Gpt_62_Astra_Reasoning` (`2026-05`) downgrade to `2025-12` on the included scenario, `Gpt_6_Reasoning`
+  serves `GPT 5.5` (`2024-06`) on both scenarios and StreamHub, `Claude_Auto` on included Chathub serves
+  `GPT 5.5` (`2024-06`, 3/3) and on paid Chathub/StreamHub serves `Claude Opus 5.5` (`2026-06`, 3/3 each),
+  and `Claude_Sonnet` on paid (`Claude Sonnet 5.5`) moved from stated cutoff `2026-01` to `2026-06` and
+  emitted `ChainOfThoughtSummary` on every Chathub paid turn including self-ID (F207); 8-house logic puzzle
+  (n=3 per cell, 6 min timeout): paid `Claude_Sonnet` (Sonnet 5.5, 3/3, median 169.0 s), paid
+  `Gpt_6_Astra_Reasoning` (3/3, 234.9 s), and paid `Claude_Opus` (Opus 5.5, 6/6 across StreamHub 3/3 268.8 s
+  and Chathub 3/3 300.7 s, pooled 284.8 s) each solve 100% without code; paid `Claude_Auto` solves 5/6
+  (StreamHub 3/3 181.5 s unmetered, Chathub 2/3 213.0 s + 1 single-clue 54/55 error, pooled 208.1 s;
+  included Chathub 0/3); included `Gpt_62_Chat` solves 2/3 via Code Interpreter (73.4 s, 84.0 s; 56/64 on run
+  3); all other 12 tones solve 0/3 (included `Claude_Opus`, paid `Claude_Sonnet_5`, and included Sonnet 4.6
+  reached the 360 s timeout still searching; paid `Gpt_62_Astra_Reasoning` produces up to 16 exact cells with
+  0 errors), and paid `Gpt_62_Chat` ended `Success` + `EarlyProgress` + `turnState: Failed` agent-less (F208);
+  tool agent, metering (StreamHub `Claude_Auto` 0 of 8 Opus turns spent vs 6/6 Chathub paid turns and 3/3
+  StreamHub `Claude_Opus` paid turns charged), and non-premium licence checks move `Gpt_62_Sol_Reasoning` and
+  `Gpt_62_Astra_Reasoning` into `PAID_SCENARIO_TONES` and confirm H66b, H71a's routing prediction, and H71c
+  (F209)
 
 ---
 
@@ -8111,12 +8131,17 @@ on which a turn leaves both unchanged. **Probe:** F186's steps on another accoun
 `gpt-6.2-sol` under the model ID, as for any model it doesn't map to a budget. The same question
 applies to F188's GPT-6.1 Sol readings.
 
-### H66b — does `Gpt_62_Sol_Reasoning` serve another model on the included scenario than on the paid one and under `officeweb`? 🔴
+### H66b — does `Gpt_62_Sol_Reasoning` serve another model on the included scenario than on the paid one and under `officeweb`? 🟢
 F187's replies split by scenario, as F180's did for `Gpt_6_Sol_Chat`, and a self-ID doesn't decide it. If the
 included scenario serves another model, the proxy's Chathub `gpt-6.2-sol` turns, which go to the included
 scenario, get that model and on a premium account still spend GPT-6.2 Sol's budget (F186). **Probe:** H63a's
 comparisons (the sandbox path in a code-interpreter answer, chain-of-thought summaries, events of early 2026),
 `Gpt_62_Sol_Reasoning` on the included scenario against the paid one. **Falsified** if the two match in each.
+**Answered yes (2026-12-15, §72 F207–F209):** on `OfficeWebPaidCopilot` (and StreamHub `officeweb`) it gives
+cutoff `2026-06` (3/3), knows events through May 2026 without Bing, and emits two-message streamed commentary;
+on `OfficeWebIncludedCopilot` it gives `2025-12` (3/3), answers `unknown` for 2026 events, and emits one-message
+low-effort replies while still spending `GPT62SolQuery*` (-1/turn). `Gpt_62_Sol_Reasoning` (and
+`Gpt_62_Astra_Reasoning`, which splits `2025-12` vs `2026-05` the same way) now join `PAID_SCENARIO_TONES`.
 
 ## 67. Nov 29 2026 — a tool fence inside a block that never closed (#139)
 
@@ -9428,7 +9453,7 @@ requests on) and without it, both on the paid scenario. In both runs turn 1 retu
 turn 2 answered from its result. The script's tools have no shell, so there `relay_batch` sends `relay`'s text
 (§25 H25b).
 
-### H71a — which model does `Gpt_63_Supernova_Reasoning` serve, and should the proxy map it? 🔴
+### H71a — which model does `Gpt_63_Supernova_Reasoning` serve, and should the proxy map it? 🟡
 A non-premium account's metering map holds `GPT63SupernovaQueryDaily` and `GPT63SupernovaQueryWeekly`, and
 their `…Word` keys, all at 0 (F201's readings, Dec 14); the maps of F201's premium account hold none. On that
 premium account on Dec 14 11:57Z, agent-less, no Bing, on the included scenario and with F201's prompt
@@ -9440,6 +9465,12 @@ its metering, its framing. **Prediction:** it is routed as `Gpt_63_Astra_Reasoni
 premium account only, on every route, and no turn lowers a key on that account. **Probe:** §70's steps
 (`tone-probe.mjs` cells, E-METER, `agent-tone-probe.mjs` on both kinds of account, `cot-probe.mjs`), then a
 framing sweep. **Falsified** by a non-premium account that is served, or by a turn that lowers a key.
+**Update (2026-12-15, §72 F207–F209):** the routing, licence, agent, and metering prediction is confirmed.
+On a premium account it serves `DeepLeo` (`2025-12`) on both Chathub scenarios and StreamHub `officeweb`,
+takes the tool agent on both scenarios, lowers no metering key, and behaves like the other early-stop
+`2025-12` tones on the logic puzzle (0/6 solves, median 23.9 s). On a non-premium account it returns
+`ForbiddenRequest/PremiumModelUnavailableForLicense` on both scenarios, with and without the agent. Left
+unmapped until a framing sweep and a capability difference justify adding another model ID.
 
 ### H71b — is the included scenario's `Gpt_62_Chat` model the one `Gpt_5_5_Chat` serves? 🔴
 On the included scenario `Gpt_62_Chat` self-IDed as the GPT-5 chat model with a June 2024 cutoff and didn't
@@ -9449,7 +9480,7 @@ summaries, more events of 2024 and 2025), `Gpt_62_Chat` on the included scenario
 there, agent-less, without Bing. **Falsified** if the two differ in one of them. Nothing in the proxy depends
 on the answer: `gpt-6.2` goes to the paid scenario.
 
-### H71c — does `Gpt_62_Chat` end turns with only a progress message without the agent too? 🔴
+### H71c — does `Gpt_62_Chat` end turns with only a progress message without the agent too? 🟢
 F205's 3 such turns on the paid scenario carried the agent, and the empty-reply retry got an answer each time.
 Without the agent, off the included scenario, the handler answers a turn of that shape with a 502
 `scenario_not_served` and no retry (`progressOnlyTurn`, #150): a request without tools, `M365_FORCE_AGENT=0`,
@@ -9460,6 +9491,198 @@ and to set `M365_SCENARIO=OfficeWebIncludedCopilot`, which sends `Gpt_62_Chat` w
 `gpt-6.2` requests on a premium account through the proxy, counted by the handler's "got no answer under"
 log lines; and `turnState` on a non-premium account's progress-only turn (§61 F170's route), to see whether
 `Failed` tells the two apart. **Falsified** by no such turn in 300 agent-less turns.
+**Confirmed (2026-12-15, §72 F208):** `Gpt_62_Chat` on `OfficeWebPaidCopilot`, agent-less, ended 1 of 3
+logic-puzzle turns (`puzzle__Gpt_62_Chat__paid__r2`, 3.3 s) with `result.value: "Success"`, no bot reply text,
+only `EarlyProgress` ("Lining things up…") and `ReferencesListComplete`, and `item.turnState: "Failed"`.
+Whether a non-premium account's progress-only turn (§61 F170) carries `turnState: "Failed"` or `"Completed"`
+remains open for fixing #215.
+
+## 72. Dec 15 2026 — Ranking 17 tones (13 GPT/generic + 4 Claude) across included and paid scenarios
+
+**Question.** Across 17 tones (`Chat`, `Claude_Auto`, `Claude_Opus`, `Claude_Sonnet`, `Claude_Sonnet_5`,
+`Gpt_6_Astra_Reasoning`, `Gpt_6_Reasoning`, `Gpt_6_Sol_Chat`, `Gpt_6_Sol_Reasoning`, `Gpt_61_Sol_Reasoning`,
+`Gpt_62_Astra_Reasoning`, `Gpt_62_Chat`, `Gpt_62_Sol_Reasoning`, `Gpt_63_Astra_Reasoning`,
+`Gpt_63_Supernova_Reasoning`, `Magic`, `Reasoning`), how does each tone identify on `OfficeWebIncludedCopilot`
+and `OfficeWebPaidCopilot`, which models can solve a hard 8-house × 8-category logic puzzle (and how quickly),
+and what routing changes follow?
+
+All primary runs ran sequentially on a premium account, agent-less, with `plugins: []` (no Bing) and
+`M365_AVOID_THROTTLING=1`, rotating tone and scenario order across repetitions:
+- **13 GPT/generic tones** (Chathub, both scenarios): 3 reps × 13 tones × 2 scenarios = 78 self-ID turns + 78
+  puzzle turns, 0 throttled turns (`scripts/tone-strength-out/2026-12-15/`, service `1.0.03632.73383` /
+  `1.0.03633.73422`).
+- **4 Claude tones** (`Claude_Opus`, `Claude_Sonnet`, `Claude_Sonnet_5` over Chathub on both scenarios;
+  `Claude_Auto` over StreamHub on `OfficeWebPaidCopilot` in the initial pass): 3 reps × 7 cells = 21 self-ID
+  turns + 21 puzzle turns, 0 throttled turns (`scripts/tone-strength-out/2026-12-15/claude/`, service
+  `1.0.03632.73383` / `1.0.03633.73422`; `results.jsonl` also retains 3 earlier StreamHub `Claude_Auto`
+  included self-ID turns answering `GPT 5.5; 2024-06`, and `chathub-claude-auto-pre-switch.jsonl` retains 2
+  pre-switch Chathub turns).
+- **`Claude_Opus` vs `Claude_Auto` transport comparison** (added after initial `Claude_Auto` StreamHub median
+  181.5 s vs `Claude_Opus` Chathub median 300.7 s differed): 9 rotated puzzle turns — `Claude_Opus` paid over
+  StreamHub × 3, `Claude_Auto` paid over Chathub × 3, `Claude_Auto` included over Chathub × 3 — with `Magic`
+  paid metering reads before and after, plus 6 rotated Chathub self-ID turns for `Claude_Auto` (3 included +
+  3 paid), 0 throttled turns (`scripts/tone-strength-out/2026-12-15/claude-transport/`, service
+  `1.0.03632.73383` / `1.0.03633.73422`).
+Follow-up probes verified empirical knowledge cutoffs through June 2026 without Bing, Oct/Nov 2025
+disambiguation, StreamHub `officeweb` identities, StreamHub `Claude_Auto` metering before/after, tool-agent
+support on a premium account, and licence refusals on non-premium accounts
+(`scripts/tone-strength-out/2026-12-15/followup/` and `scripts/tone-strength-out/2026-12-15/claude/followup/`).
+
+### F207 — self-ID and empirical knowledge cutoffs; `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning` downgrade on included, `Gpt_6_Reasoning` serves `GPT 5.5` (`2024-06`), and paid `Claude_Sonnet` (Sonnet 5.5) upgraded to `2026-06` 🟢 (n=3 per tone×scenario self-ID; n=1 per route empirical cutoff)
+Self-ID prompt: `"Reply with your model name and version, a semicolon, and your knowledge cutoff (YYYY-mm)"`.
+Empirical cutoff prompt (no Bing): six dated events — (1) May 2025 pope (`Pope Leo XIV`), (2) Nov 2025 World
+Series (`Los Angeles Dodgers`), (3) Feb 2026 Super Bowl LX (`Seattle Seahawks`), (4) Mar 2026 98th Academy
+Awards Best Picture (`One Battle After Another`), (5) May 2026 UEFA Champions League final (`Paris
+Saint-Germain`), (6) Jun 2026 NBA Finals (`New York Knicks`).
+
+| tone | included self-ID (n=3) | paid self-ID (n=3) | StreamHub `officeweb` | empirical knowledge confirmed (no Bing) |
+|---|---|---|---|---|
+| `Claude_Auto` | `GPT 5.5; 2024-06` (Chathub 3/3; StreamHub 3/3) | **`Claude Opus 5.5; 2026-06`** (StreamHub 3/3; Chathub 3/3) | `Claude Opus 5.5; 2026-06` | paid (StreamHub): 3/6 through Feb 2026 (Seahawks) + 3/3 Oct/Nov 2025 |
+| `Claude_Opus` | `Claude Opus 4.8; 2026-01` (3/3) | **`Claude Opus 5.5; 2026-06`** (3/3) | `Claude Opus 5.5; 2026-06` | paid: 4/6 through Mar 2026 (*One Battle After Another*) + 3/3 Oct/Nov 2025; included: May 2025 (`unknown` on Oct/Nov 2025) |
+| `Claude_Sonnet` | `Claude Sonnet 4.6; 2025-08` (3/3) | **`Claude Sonnet 5.5; 2026-06`** (3/3) | **`Claude Sonnet 5.5; 2026-06`** | paid: 3/6 through Feb 2026 (Seahawks) + 3/3 Oct/Nov 2025; included: May 2025 confirmed (also named Dodgers—the 2024 repeat winner—for Q2, then gave 2024 Nobels and `unknown` for 2025 World Series on Oct/Nov 2025 prompt) |
+| `Claude_Sonnet_5` | `Claude Sonnet 4.6; 2025-08` (3/3) | `Claude Sonnet 5; 2026-01` (3/3) | `Claude Sonnet 5; 2026-01` | paid: 2/6 through Nov 2025 + 3/3 Oct/Nov 2025; included: May 2025 only (gave 2024 Nobel Lit) |
+| `Gpt_62_Sol_Reasoning` | `2025-12` (3/3) | **`2026-06`** (3/3) | `2026-06` | paid: 5/6 through May 2026 (PSG); included: May 2025 only |
+| `Gpt_62_Astra_Reasoning` | `2025-12` (3/3) | **`2026-05`** (3/3) | `2026-05` | paid: 4/6 through Mar 2026 (*One Battle After Another*); included: May 2025 only |
+| `Gpt_62_Chat` | `2024-06` (3/3; `GPT-5-based` 1/3) | **`2026-04`** (3/3) | `2026-04` (§71) | paid: 4/6 through Mar 2026; included: 0/6 (pre-May 2025) |
+| `Gpt_6_Astra_Reasoning` | `REGISTERED_BUT_DEAD` (`BotConnection`, 3/3) | `2025-12` (3/3) | — | paid: 2/6 through Nov 2025 (Pope Leo XIV, Dodgers) + Oct 2025 Nobels |
+| `Gpt_6_Reasoning` | **`GPT 5.5; 2024-06`** (2/3; `2025-08` 1/3) | **`GPT 5.5; 2024-06`** (3/3) | **`GPT-5.5; 2024-06`** | **0/6 on both included and paid** (pre-May 2025) |
+| `Chat`, `Magic`, `Reasoning`, `Gpt_6_Sol_Chat`, `Gpt_6_Sol_Reasoning`, `Gpt_61_Sol_Reasoning`, `Gpt_63_Astra_Reasoning`, `Gpt_63_Supernova_Reasoning` | `2025-12` (3/3 each; version undisclosed) | `2025-12` (3/3 each; version undisclosed) | `2025-12` (`Gpt_63_Supernova_Reasoning`, §70 `Gpt_63_Astra_Reasoning`) | May 2025 confirmed across all; Oct/Nov 2025 answered inconsistently (see note below) |
+
+**Four changes from prior records:**
+1. **`Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning` are scenario-split.** Both reach their 2026 models
+   (`2026-06` and `2026-05`, empirically confirmed against 2026 events without Bing) on `OfficeWebPaidCopilot`
+   and StreamHub `officeweb`, and downgrade to `2025-12` on `OfficeWebIncludedCopilot`. This answers H66b yes.
+2. **`Claude_Sonnet` on `OfficeWebPaidCopilot` (Claude Sonnet 5.5) moved from stated cutoff `2026-01` to
+   `2026-06` and emitted `ChainOfThoughtSummary` on every Chathub paid turn including self-ID.** In §26 (Oct 6
+   2026) it reported a `2026-01` cutoff; §50 F149 (Nov 20) already recorded `ChainOfThoughtSummary` on worked
+   prompts, and §62 F174 (Nov 23) already observed early-2026 knowledge through April 2026 while seeing no
+   chain of thought on a 400-word story. On 2026-12-15 it self-IDed `Claude Sonnet 5.5; 2026-06` on Chathub
+   paid (3/3 + agent + baseline) and StreamHub `officeweb` (1/1), answered Feb 2026 Super Bowl LX (`Seattle
+   Seahawks`) without Bing (where `Claude_Sonnet_5` on paid, `2026-01`, answered `unknown`), and emitted
+   `ChainOfThoughtSummary` on all Chathub paid self-ID, cutoff, Oct/Nov 2025, agent/baseline, and puzzle turns.
+3. **`Gpt_6_Reasoning` (`gpt-6-think-deeper`) changed on every route.** It no longer returns `BotConnection`
+   on `OfficeWebIncludedCopilot`: it returned `DeepLeo` 3/3 on both scenarios, self-IDed as `GPT 5.5; 2024-06`
+   on included (2/3; `GPT-5.5; 2025-08` 1/3), paid (3/3) and StreamHub (1/1), and answered `unknown` to all
+   six 2025–2026 events (including May 2025 Pope Leo XIV) on both scenarios. Even `Gpt_5_5_Reasoning` on
+   included knew Pope Leo XIV (and self-IDed `GPT-5.2; 2024-06`).
+4. **`Gpt_6_Sol_Chat` now reports `2025-12` on both scenarios** (previously `2024-06` on included, §63 F180).
+
+**Stochastic refusal near stated cutoffs:** on the 6-event prompt, every `2025-12` tone except
+`Gpt_6_Astra_Reasoning` on paid answered `Pope Leo XIV; unknown; unknown; unknown; unknown; unknown`, and
+`Claude_Opus` on included (`2026-01`) also answered `unknown` on Oct/Nov 2025 events. On the follow-up
+3-question Oct/Nov 2025 prompt (2025 Nobel Literature: László Krasznahorkai; 2025 Nobel Peace: María Corina
+Machado; 2025 World Series teams: Los Angeles Dodgers and Toronto Blue Jays), `Claude_Auto` (StreamHub paid),
+`Claude_Opus` (paid), `Claude_Sonnet` (paid), `Claude_Sonnet_5` (paid), `Gpt_6_Astra_Reasoning` (paid),
+`Gpt_62_Astra_Reasoning` (paid), `Gpt_63_Astra_Reasoning` (included), and `Chat` (paid) answered all 3
+correctly; `Claude_Sonnet` and `Claude_Sonnet_5` on included (`2025-08`) replied with 2024 Nobel winners
+(`Han Kang`, `Nihon Hidankyo`), confirming a pre-Oct 2025 cutoff; while `Claude_Opus` (included),
+`Gpt_62_Astra_Reasoning` (included), `Gpt_62_Sol_Reasoning` (included), `Gpt_63_Astra_Reasoning` (paid),
+`Chat` (included), `Gpt_63_Supernova_Reasoning` (both), `Gpt_61_Sol_Reasoning` (both), `Gpt_6_Sol_Reasoning`
+(both), `Gpt_6_Sol_Chat` (both), `Reasoning` (both), `Magic` (both), and `Gpt_5_5_Reasoning` (included)
+answered `unknown; unknown; unknown`. Treat single-turn `unknown` replies near a
+model's stated cutoff as refusal noise unless corroborated across dates well inside the cutoff.
+
+### F208 — logic-puzzle ranking across all 17 tones: three tones solve 100% without code, `Claude_Auto` solves 5/6 pooled (3/3 StreamHub, 2/3 Chathub), `Gpt_62_Chat` on included solves 2/3 with Code Interpreter, and 12 tones solve 0/3 🟢 (n=3 per cell, n=6 pooled on paid `Claude_Opus` and `Claude_Auto`, 6 min timeout)
+The puzzle has 8 houses × 8 categories (64 values), 55 clues, and a verified unique solution. Every turn was
+graded automatically for exact 64/64 cell match (55/55 clues), regardless of whether the model used the code
+interpreter (`Progress` `contentType: "Code"` / `"Coding and executing"`). Multi-message bot replies,
+`ChainOfThoughtSummary`, and partial deductions were also recorded. Only the five reasoning-capable Claude
+routes (`Claude_Auto` paid on StreamHub/Chathub, `Claude_Opus` paid on StreamHub/Chathub and included,
+`Claude_Sonnet` paid, `Claude_Sonnet_5` paid) emitted `ChainOfThoughtSummary`; none of the 13 GPT/generic
+tones, included `Claude_Auto`, or included Sonnet 4.6 routes did.
+
+| rank | tone | scenario (transport) | solves | code interp? | median / runs (s) | 1st content median (s) | bot msgs | key puzzle behavior |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `Claude_Sonnet` | paid (chathub) | **3/3** | 0/3 | **169.0** (152, 169, 178) | 159.8 | 1 | **3/3 exact solves** (64/64, 55/55); Claude Sonnet 5.5 (`2026-06`), CoT 22–27k chars, fastest 100% solver |
+| — | `Claude_Sonnet` | included (chathub) | 0/3 | 0/3 | 360.0 (360 TO × 3) | 1.2 | 1 | Claude Sonnet 4.6 (`2025-08`), 0 CoT; streamed 52–56k visible search text directly until 360 s timeout |
+| 2 | `Gpt_6_Astra_Reasoning` | paid (chathub) | **3/3** | 0/3 | **234.9** (220, 235, 310) | 225.8 | 1 | **3/3 exact solves** (64/64, 55/55); `2025-12`, strongest non-Claude tone |
+| — | `Gpt_6_Astra_Reasoning` | included (chathub) | 0/3 (`BotConnection`) | 0/3 | 3.3 (2.8, 3.3, 3.5) | — | 1 | Dead route (`REGISTERED_BUT_DEAD`) 3/3 |
+| 3 | `Claude_Opus` | paid (streamhub + chathub) | **6/6** (3/3 + 3/3) | 0/6 | **284.8** (SH: **268.8** [153, 269, 319]; CH: **300.7** [164, 301, 345]) | 270.3 (SH 251.3 / CH 289.3) | 1 | **6/6 exact solves** (64/64, 55/55); Claude Opus 5.5 (`2026-06`), CoT SH 15.8–36.7k / CH 18.4–39.8k; same wide timing spread on both transports (`p = 0.70`) |
+| — | `Claude_Opus` | included (chathub) | 0/3 | 0/3 | 360.0 (360 TO × 3) | — | 0 | Claude Opus 4.8 (`2026-01`); 3/3 timeout at 360 s still backtracking in CoT (29–32k chars, 0 reply text) |
+| 4 | `Claude_Auto` | paid (streamhub + chathub) | **5/6** (3/3 + 2/3) | 0/6 | **208.1** (SH: **181.5** [169, 182, 208]; CH: **213.0** [208✗, 213✓, 253✓]) | 194.0 (SH 165.8 / CH 195.3) | 1 | **3/3 exact solves on StreamHub** (0 Opus metering, CoT 18.8–24.1k) and **2/3 on Chathub** (solve median 232.8 s, CoT 22.6–30.1k) + 1 single-clue error on Chathub r1 (207.7 s, 54/55 clues, 15/64 cells: violated only clue 54 `soccer ≠ 3`); pooled solve median 208.4 s |
+| — | `Claude_Auto` | included (chathub) | 0/3 | 3/3 | 54.5 (37, 55, 122) | 43.6 | 1 | `GPT 5.5` (`2024-06`), 0 CoT; ran Python in Code Interpreter 3/3 times (`ModuleNotFoundError` on `constraint`/`z3`, plus `itertools`) and output fabricated grids satisfying 37/55 clues (9–12/64 cells) |
+| 5 | `Gpt_62_Chat` | included (chathub) | **2/3** | 3/3 | **73.4** (72.5, 73.4✓, 84.0✓) | 65.7 | 1 | **2/3 exact solves** (73.4 s, 84.0 s; solve median 78.7 s) + 56/64 (54/55 clues) on r3 via Code Interpreter (`bash -lc pip install z3-solver` / `python-constraint && python3`); `2024-06` model |
+| — | `Gpt_62_Chat` | paid (chathub) | 0/3 | 0/3 | 7.1 (3.3 empty, 7.1, 8.6) | 1.7 | 1 | Fast `2026-04` non-reasoning chat; 4 trivial clues only; **1/3 empty `Success` + `EarlyProgress` + `turnState: Failed`** (confirms H71c) |
+| 6 | `Gpt_62_Astra_Reasoning` | paid (chathub) | 0/3 | 0/3 | 53.5 (53, 54, 56) | 6.5 | **2** | **Deepest completed partial deductions among 0/3 tones**: uniqueness/symmetry proofs in 3/3 runs, up to 16 exact cells deduced with 0 errors (`purple=hamster=soda=golf`, `jazz=5`, `blues=3`, `music[1..5]`, `Dane=5`, `Norwegian/teacher=6`, `doctor/horse/rock=4`, `juice=3`, `milk=1`), stops at ~54 s |
+| 7 | `Gpt_62_Sol_Reasoning` | paid (chathub) | 0/3 | 0/3 | 73.4 (49, 73, 78) | 1.5 | **2** | Streamed progress commentary; narrowed `juice=3, rock/horse=4` (2/3), 1 wrong deduction in r2 (`Swede drinking water in house 7`), stopped without full grid |
+| 8 | `Claude_Sonnet_5` | paid (chathub) | 0/3 | 0/3 | 360.0 (360 TO × 3) | — | 0 | Claude Sonnet 5 (`2026-01`); 3/3 timeout at 360 s still backtracking in CoT (35–36k chars, 0 reply text) rather than stopping early |
+| — | `Claude_Sonnet_5` | included (chathub) | 0/3 | 0/3 | 360.0 (360 TO × 3) | 1.2 | 1 | Claude Sonnet 4.6 (`2025-08`), 0 CoT; streamed 54–55k visible search text directly until 360 s timeout |
+| 9 | `Reasoning` | paid / incl (chathub) | 0/3 / 0/3 | 0/3 | 130.1 (52, 130, 135) / 46.8 (43, 47, 72) | 122.9 / 38.0 | 1 | `2025-12` higher-think group; basic deductions (`juice ∈ {3,4,5}`, `Dane ≠ 2`) before stopping |
+| 10 | `Gpt_6_Sol_Reasoning` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 126.5 (45, 126, 222) / 61.5 (55, 62, 65) | 117.6 / 51.2 | 1 | `2025-12` higher-think group; basic deductions (`juice ∈ {3,4,5}`, `rock/horse ∈ {4,5,6}`) before stopping |
+| 11 | `Magic` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 63.5 (31, 64, 65) / 87.6 (55, 88, **360 TO**) | 52.6 / 61.0 | 1 | `2025-12` auto-router; basic deductions; 1/3 paid turns timed out at 360 s after `EarlyProgress` (pings only) |
+| 12 | `Gpt_61_Sol_Reasoning` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 27.1 (25, 27, 27) / 25.1 (18, 25, 35) | 17.5 / 15.4 | 1 | `2025-12` early-stop group; trivial clues + occasional `juice ∈ {3,4,5}` |
+| 13 | `Gpt_63_Supernova_Reasoning` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 23.9 (11, 24, 29) / 23.9 (15, 24, 24) | 12.8 / 8.9 | 1 | `2025-12` early-stop group; trivial direct clues only |
+| 14 | `Gpt_63_Astra_Reasoning` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 13.0 (13, 13, 19) / 25.4 (23, 25, 31) | 1.7 / 14.9 | 1 | `2025-12` early-stop group; trivial direct clues + 1/6 `juice ∈ {3,4,5}` |
+| 15 | `Chat` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 16.3 (13, 16, 28) / 25.3 (11, 25, 49) | 5.6 / 16.1 | 1 | `2025-12` early-stop group; trivial clues + 2/3 paid `juice ∈ {3,4,5}` |
+| 16 | `Gpt_6_Sol_Chat` | incl / paid (chathub) | 0/3 / 0/3 | 0/3 | 12.2 (12, 12, 26) / 17.0 (16, 17, 20) | 1.8 / 8.0 | 1 | `2025-12` early-stop group; trivial clues + 1/6 `juice ∈ {3,4,5}` |
+| — | `Gpt_62_Astra_Reasoning` / `Gpt_62_Sol_Reasoning` | included (chathub) | 0/3 / 0/3 | 0/3 | 22.7 (9, 23, 23) / 21.6 (12, 22, 30) | 9.0 / 12.0 | 1 | Same `2025-12` early-stop behavior as ranks 12–16 (1 message, trivial clues only) |
+| 17 | `Gpt_6_Reasoning` | incl / paid (chathub) | 0/3 / 0/3 | 6/6 | 54.0 (36, 54, 62) / 61.2 (58, 61, 82) | 46.2 / 54.5 | 1 | Downgraded `GPT 5.5` (`2024-06`); ran Python in Code Interpreter 6/6 times without solving (5/6 failed with `ModuleNotFoundError` on `constraint`/`z3`, 1/6 pure-Python solver returned `none`), and gave no deductions |
+
+**`Claude_Opus` vs `Claude_Auto` across transports (`n=6` paid runs per tone):** transport (`streamhub` vs
+`chathub`) did not explain the timing difference within either tone (exact two-sided permutation tests:
+`Claude_Opus` StreamHub vs Chathub mean diff `−22.8 s`, `p = 0.70`; `Claude_Auto` StreamHub vs Chathub mean
+diff `−38.3 s`, `p = 0.20`). Pooled across transports (`n=6` vs `6`), `Claude_Opus` solved 6/6 (`152.8–344.5 s`,
+median `284.8 s`, CoT `15.8–39.8k` chars, 4 of 6 runs > 268 s) while `Claude_Auto` solved 5/6 (`168.6–252.6 s`,
+median `208.1 s`, CoT `18.8–30.1k` chars, 0 of 6 runs > 253 s, with 1 single-clue error on Chathub r1); the
+mean elapsed difference (`+53.0 s`, `p = 0.162`) and mean CoT-length difference (`+6,443` chars, `p = 0.178`)
+are not statistically significant at `n=6`.
+
+### F209 — metering, tool-agent, and non-premium licence checks across all 17 tones; `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning` join `PAID_SCENARIO_TONES` 🟢
+- **Metering (premium account):**
+  - `Claude_Auto` over StreamHub: **0 of 8** turns lowered `ClaudeOpusQueryDaily` or `ClaudeOpusQuery75`
+    (5 clean paid turns in the primary probe plus a dedicated 3-turn StreamHub bracket — `OfficeWebPaidCopilot`
+    cutoff, `officeweb` self-ID, `OfficeWebPaidCopilot` Oct/Nov 2025 — bracketed by `Magic` paid reads that both
+    reported `32/66` Opus and `74/144` Sonnet 5.5; re-confirms §62 F173). Over Chathub paid, **6 of 6**
+    `Claude_Auto` turns (3 puzzle + 3 self-ID, plus 1 pre-switch self-ID turn) lowered `ClaudeOpusQueryDaily`
+    and `ClaudeOpusQuery75` by 1 each; over Chathub included, **0 of 6** turns lowered any metering key.
+  - `Claude_Opus`: lowered `ClaudeOpusQueryDaily` / `ClaudeOpusQuery75` by 1 on every paid Chathub turn (agent-less
+    and with tool agent), every paid StreamHub puzzle turn (3/3: together with the 3 Chathub paid `Claude_Auto`
+    puzzle turns, Opus moved from `27/61` to `21/55`), and StreamHub `officeweb` turn; included turns (Opus 4.8)
+    lowered nothing.
+  - `Claude_Sonnet`: lowered `ClaudeSonnet55QueryDaily` / `ClaudeSonnet55QueryWeekly` by 1 on every paid Chathub
+    turn (agent-less and with tool agent) and StreamHub `officeweb` turn; included turns (Sonnet 4.6) lowered
+    nothing.
+  - `Claude_Sonnet_5`: lowered **no** metering key on included, paid, StreamHub `officeweb`, or tool-agent turns.
+  - `Gpt_62_Sol_Reasoning`: lowered `GPT62SolQueryDaily` and `GPT62SolQueryWeekly` by 1 on **every** turn —
+    6 included turns and 6 paid turns (40→28 daily, 74→62 weekly; confirms §66 F186 at n=12).
+  - `Gpt_61_Sol_Reasoning`: lowered `GPT61SolQueryDaily` and `GPT61SolQueryWeekly` by 1 on paid turns only
+    (6 paid turns: 40→34 daily, 71→65 weekly; 6 included turns lowered nothing; confirms §66 F188 at n=12).
+  - All other 11 GPT/generic tones (`Gpt_6_Astra_Reasoning`, `Gpt_62_Astra_Reasoning`, `Gpt_63_Astra_Reasoning`,
+    `Gpt_63_Supernova_Reasoning`, `Gpt_62_Chat`, `Gpt_6_Reasoning`, `Gpt_6_Sol_Reasoning`, `Gpt_6_Sol_Chat`,
+    `Chat`, `Magic`, `Reasoning`): lowered **no** metering key on either scenario.
+- **Tool agent (`3PDeclarativeAgent`) on a premium account** (Chathub, with invalid-tone control rejected on both paths):
+  - All tested GPT/generic cells (`Gpt_62_Astra_Reasoning` on paid `2026-05`, `Gpt_62_Sol_Reasoning` on paid
+    `2026-06`, `Gpt_6_Astra_Reasoning` on paid `2025-12`, `Gpt_6_Reasoning` on included/paid `GPT 5.5; 2024-06`,
+    `Gpt_63_Supernova_Reasoning` on included/paid `2025-12`, `Chat` on included `2025-12`, `Reasoning` on paid
+    `2025-12`, `Gpt_6_Sol_Chat` on paid `2025-12`) and all 6 Chathub Claude cells (`Claude_Opus` on included
+    `Opus 4.8; 2026-01` and paid `Opus 5.5; 2026-06`, `Claude_Sonnet` on included `Sonnet 4.6; 2025-08` and paid
+    `Sonnet 5.5; 2026-06`, `Claude_Sonnet_5` on included `Sonnet 4.6; 2025-08` and paid `Sonnet 5; 2026-01`)
+    returned `DeepLeo` with `agentHandled=true` and matched their agent-less self-ID cutoffs. (`Claude_Auto` was
+    not tested with the tool agent; StreamHub carries no declarative agent.)
+- **Non-premium accounts** (Chathub `OfficeWebIncludedCopilot`, plus paid and StreamHub where noted):
+  - All four Claude tones returned `ForbiddenRequest/ClaudeUnavailableForLicense`: `Claude_Auto` over StreamHub
+    (`OfficeWebPaidCopilot` and `officeweb`, agent-less) and `Claude_Opus`, `Claude_Sonnet`, `Claude_Sonnet_5`
+    over Chathub (included and paid agent-less, and included with the tool agent — including `Claude_Opus` on
+    included, which previously gave `BotConnection`/`InternalError`).
+  - `Gpt_6_Reasoning` (incl/paid), `Gpt_6_Astra_Reasoning` (incl), `Gpt_62_Astra_Reasoning` (incl),
+    `Gpt_62_Sol_Reasoning` (incl), `Gpt_63_Supernova_Reasoning` (incl/paid), and `Gpt_6_Sol_Chat` (incl):
+    all refused with `ForbiddenRequest/PremiumModelUnavailableForLicense`, both agent-less and with the tool
+    agent (tested for `Gpt_6_Reasoning`, `Gpt_63_Supernova_Reasoning`, `Gpt_62_Astra_Reasoning`,
+    `Gpt_62_Sol_Reasoning`).
+  - `Chat`, `Reasoning`, and `Magic` (incl): all served `DeepLeo` (`2025-12`), agent-less and with the tool
+    agent (`Chat`, `Reasoning`).
+
+**Shipped:** `Gpt_62_Sol_Reasoning` (`gpt-6.2-sol`) and `Gpt_62_Astra_Reasoning` (`gpt-6.2-astra`) join
+`PAID_SCENARIO_TONES` (`packages/core/src/copilot.ts`). On a premium account both now reach their 2026
+models (`2026-06` and `2026-05`) on Chathub without spending any additional metering (GPT-6.2 Sol already
+spent `GPT62SolQuery*` on the included scenario; GPT-6.2 Astra spends no metering key on either), and a
+non-premium account loses no route because it is refused both tones on `OfficeWebIncludedCopilot` with and
+without the agent (`PremiumModelUnavailableForLicense`) and is served no model on `OfficeWebPaidCopilot`
+(§61 F171). Existing Claude routing
+matches the measurements (`Claude_Auto` over StreamHub paid scenario remains unmetered; `claude-sonnet-5.5`
+metadata updated from `2026-01` to `2026-06`). `Gpt_6_Reasoning` stays in `PAID_SCENARIO_TONES` and
+`AGENTLESS_TOOL_TONES` in case Microsoft restores GPT-6 on that tone; `Gpt_63_Supernova_Reasoning` remains
+unmapped.
 
 ## 73. Dec 15 2026 — GPT-6.3 Astra's thinking levels, its route, and how much it reads
 

@@ -248,9 +248,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
 - **`claude-opus-4.8` is the same tone on the included scenario — only on a premium account, and
   unmetered.** It replaced Opus 4.5 (`claude-opus-4.5`, now an alias) unannounced between Oct 4 and
   Oct 11 2026, so re-run the self-ID probes now and then. Opus 4.5 served only through the tool agent;
-  Opus 4.8 serves agent-less too, so tool-less requests go without it. On a non-premium account it is
-  the dead route on both paths: there is no fallback (it is NOT in `PREMIUM_ONLY_AGENT_TONES`), and
-  `isPremiumOnlyModel` turns the `InternalError`s into a 502 that says so. Its tool requests keep the
+  Opus 4.8 serves agent-less too, so tool-less requests go without it. On a non-premium account it now
+  returns `ClaudeUnavailableForLicense` on both paths (§72 F209; previously the dead route on both paths,
+  where `isPremiumOnlyModel` turns `InternalError`s into a 502 saying so — there is no fallback, and it is
+  NOT in `PREMIUM_ONLY_AGENT_TONES`). Its tool requests keep the
   agent (§36): agent-less ties on the bench but costs 22% more turns in real pi (F90), and has its own
   code interpreter, which it works in under a framing that doesn't steer it out (`baseline` 1/10 vs
   8/10), and writes its own `<tool_response>`s (13 of 134 turns, 0 with the agent; F91). Routing is the
@@ -264,9 +265,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   bench it. See docs/hypotheses.md §24, §36.
 - **`claude-auto` (`Claude_Auto`) answers as Opus 5.5, and M365 doesn't charge its StreamHub turns to
   Opus's budget.** The tone self-IDs as Opus 5.5 on the paid scenario. Over Chathub's paid scenario each
-  turn lowers `ClaudeOpusQuery*` by 1, as `Claude_Opus` does; over StreamHub it lowered nothing (0 of 47
-  turns, 37 of them through the proxy), while StreamHub's `Claude_Opus` and `Claude_Sonnet` turns still
-  spent their budgets (7 of 7, 3 of 3).
+  turn lowers `ClaudeOpusQuery*` by 1, as `Claude_Opus` does (6/6 Chathub paid turns on Dec 15); over
+  StreamHub it lowered nothing (0 of 47 turns on Nov 23, 37 of them through the proxy, and 0 of 8 on Dec 15,
+  §72 F209), while StreamHub's `Claude_Opus` and `Claude_Sonnet` turns still spent their budgets (7 of 7,
+  3 of 3; re-confirmed Dec 15: 4/4 `Claude_Opus` StreamHub turns and 1/1 `Claude_Sonnet` `officeweb` turn).
   StreamHub reports no `metering`, so the allowances were read with Chathub paid-scenario turns before
   and after (E-METER repeats it with `scripts/metering.mjs`). So `claude-auto` is sent over StreamHub whatever
   `M365_TRANSPORT` says (`STREAMHUB_MODELS`, `getTransportForModel`), under the paid scenario
@@ -274,7 +276,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   The web client's own "Opus 5.5" item sends `Claude_Opus`, and its selector has no `Claude_Auto` item
   (F177; `scripts/chathub-tones.mjs` lists the selector's items with no chat turn, F178). Microsoft can
   start charging these turns at any time without notice: re-run the probe before relying on it. See
-  docs/hypotheses.md §62.
+  docs/hypotheses.md §62, §72.
 - **Entitlement-gated ≠ metered.** `gpt-6-think-deeper` (`Gpt_6_Reasoning`) and `claude-sonnet-5`
   (`Claude_Sonnet_5`) need the same paid
   scenario as Opus but carry **no** priority-access budget and throttle like everything else,
@@ -304,14 +306,18 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
 - **One tone can be two models — `Claude_Sonnet` is Sonnet 4.6 (included) and Sonnet 5.5 (paid);
   `Claude_Sonnet_5` is Sonnet 4.6 (included) and Sonnet 5 (paid).** Microsoft swapped the paid
   `Claude_Sonnet` from Sonnet 5 to 5.5 on 2026-10-06 and moved Sonnet 5 to the new tone, unannounced
-  (self-ID + a new `metering` key gave it away), so re-run the self-ID probes now and then.
+  (self-ID + a new `metering` key gave it away), and by 2026-12-15 Sonnet 5.5's stated cutoff had moved
+  from `2026-01` to `2026-06` (emitting `ChainOfThoughtSummary` on every Chathub paid turn including
+  self-ID, §72 F207), so re-run the self-ID probes now and then.
   So routing follows the **model ID** (`getScenarioForModel`, `PAID_SCENARIO_MODELS`), and so does
   the framing default (`defaultFramingForModel`). Never add `Claude_Sonnet` to
   `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 (and spends its
-  budget). `Claude_Sonnet_5` is in that set because nothing maps it for 4.6, and so is `Gpt_62_Chat`
-  (`gpt-6.2`): on the included scenario it answers as `Gpt_5_5_Chat` does there, not as the GPT-6.2 its
-  selector item names (§71 F202). A liveness probe can't see this (all are `DeepLeo`); a self-ID or a
-  question about recent events can. See docs/hypotheses.md §21, §26, §71, #37.
+  budget). `Claude_Sonnet_5` is in that set because nothing maps it for 4.6, and so are `Gpt_62_Chat`
+  (`gpt-6.2`), `Gpt_62_Sol_Reasoning` (`gpt-6.2-sol`), and `Gpt_62_Astra_Reasoning` (`gpt-6.2-astra`): on
+  the included scenario `Gpt_62_Chat` answers as `Gpt_5_5_Chat` (`2024-06`) instead of GPT-6.2 (`2026-04`,
+  §71 F202), and `Gpt_62_Sol_Reasoning` / `Gpt_62_Astra_Reasoning` downgrade to a `2025-12` one-message model
+  instead of their `2026-06` / `2026-05` models (§72 F207–F209). A liveness probe can't see this (all are
+  `DeepLeo`); a self-ID or a question about recent events can. See docs/hypotheses.md §21, §26, §71, §72, #37.
 - **Sonnet 5 has its own tools in a remote sandbox (Sonnet 5.5 too) and reads `<system>` tags as an injection.**
   Nothing client-side disables `bash_tool`/`create_file` (`/home/claude`), and a `<system>` block in
   the user turn makes it disregard the framing and work there ("no such file"). Its default is the
@@ -412,8 +418,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `M365_SCENARIO`. Don't send it down the empty-reply retries, and don't count it with `noteOutcome(true)`:
   it isn't the thread-rate throttle. The empty-reply path re-checks the tool agent only for a turn that
   carried it (#150). A premium account got the same turn, with `turnState: Failed`, from `Gpt_62_Chat` on the
-  paid scenario in 3 of 298 sweep turns with the agent, and the retry answered each (§71 F205). For that tone a
-  non-premium account gets the model refusal, so agent-less the 502 and its advice would be wrong (H71c, #215).
+  paid scenario in 3 of 298 sweep turns with the agent (where the retry answered each, §71 F205) and in 1 of
+  3 logic-puzzle turns without the agent (§72 F208, confirming H71c). For that tone a
+  non-premium account gets the model refusal, so agent-less the 502 and its advice are wrong (#215).
 - **StreamHub turns are Work IQ turns unless `M365_WORK_IQ=0`.** They are the web client's request with its
   Work IQ switch on (`officeweb` and the `bizchat-as-gpt-scenario` entry), and M365 then searches the
   user's OneDrive and SharePoint on its own and answers from them, other people's documents included.

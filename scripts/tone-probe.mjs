@@ -57,68 +57,85 @@ const TONES = [
   // which is Sonnet 4.6 on included. All cells read LIVE with this `pong`
   // prompt — LIVE says a model answered, not which one; a self-ID prompt is
   // what tells them apart.
-  { tone: "Claude_Sonnet", note: "included scenario: Claude Sonnet 4.6", ...INCLUDED },
-  { tone: "Claude_Sonnet", note: "PAID scenario: Claude Sonnet 5.5 (model ID claude-sonnet-5.5) — spends its priority access", ...PAID },
-  { tone: "Claude_Sonnet_5", note: "PAID scenario: Claude Sonnet 5 (model ID claude-sonnet-5)", ...PAID },
+  { tone: "Claude_Sonnet", note: "included scenario: Claude Sonnet 4.6 (2025-08)", ...INCLUDED },
+  { tone: "Claude_Sonnet", note: "PAID scenario: Claude Sonnet 5.5 (model ID claude-sonnet-5.5, cutoff 2026-06 as of 2026-12-15, §72) — spends its priority access", ...PAID },
+  { tone: "Claude_Sonnet_5", note: "PAID scenario: Claude Sonnet 5 (model ID claude-sonnet-5, 2026-01)", ...PAID },
   { tone: "Anthropic_Claude", note: "speculative Claude" },
   { tone: "Claude_Reasoning", note: "accepted but actually GPT-5 — don't use" },
 
   // Opus, both entitlements, so the scenario effect is measured not assumed.
   // The included cell is Opus 4.8 (`claude-opus-4.8`), on a premium account
   // only, agent-less as well as with the agent (agent-tone-probe.mjs); a
-  // non-premium account gets the BotConnection apology. It was Opus 4.5 until
+  // non-premium account now gets ClaudeUnavailableForLicense (§72; was the
+  // BotConnection apology before Nov 2026). It was Opus 4.5 until
   // October 2026, which was dead here agent-less on every account (§24, §36).
-  { tone: "Claude_Opus", note: "included scenario: expect DeepLeo + Opus 4.8 on a premium account, the BotConnection apology on a non-premium one", ...INCLUDED },
-  { tone: "Claude_Opus", note: "PAID scenario: expect DeepLeo + Opus 5.5 (spends priority access)", ...PAID },
+  { tone: "Claude_Opus", note: "included scenario: expect DeepLeo + Opus 4.8 (2026-01) on a premium account, ClaudeUnavailableForLicense on a non-premium one (§72; was BotConnection before Nov 2026)", ...INCLUDED },
+  { tone: "Claude_Opus", note: "PAID scenario: expect DeepLeo + Opus 5.5 (2026-06; spends priority access)", ...PAID },
 
   // Claude_Auto (`claude-auto`, §62), paired too: on the paid scenario it
-  // self-IDs as Opus 5.5, on the included one as a GPT model. Its paid turns
-  // spend Opus's priority-access budget over Chathub, as Claude_Opus's do, and
-  // none over StreamHub, which is why the proxy always sends `claude-auto` over
-  // StreamHub. A non-premium account gets ClaudeUnavailableForLicense.
+  // self-IDs as Opus 5.5 (2026-06), on the included one as a GPT model. Its
+  // paid turns spend Opus's priority-access budget over Chathub, as
+  // Claude_Opus's do, and none over StreamHub (re-confirmed 0/8 on 2026-12-15,
+  // §72), which is why the proxy always sends `claude-auto` over StreamHub. A
+  // non-premium account gets ClaudeUnavailableForLicense.
   { tone: "Claude_Auto", note: "included scenario: expect DeepLeo + a GPT model by self-ID", ...INCLUDED },
-  { tone: "Claude_Auto", note: "claude-auto — PAID scenario: expect DeepLeo + Opus 5.5 by self-ID (over Chathub spends priority access; over StreamHub doesn't)", ...PAID },
+  { tone: "Claude_Auto", note: "claude-auto — PAID scenario: expect DeepLeo + Opus 5.5 (2026-06) by self-ID (over Chathub spends priority access; over StreamHub doesn't, §62/§72)", ...PAID },
 
-  // GPT-6, likewise paired. Entitlement-gated exactly like Opus but NOT
-  // separately metered, so these two cells are cheap — they spend one ordinary
-  // message each and can stay in a sweep that drops the Opus cells.
-  { tone: "Gpt_6_Reasoning", note: "included scenario: expect the BotConnection apology", ...INCLUDED },
-  { tone: "Gpt_6_Reasoning", note: "PAID scenario: expect DeepLeo + a real answer", ...PAID },
+  // GPT-6, paired. Used to return the BotConnection apology on included and
+  // GPT-6 on paid; on 2026-12-15 on a premium account both scenarios served
+  // DeepLeo and self-IDed as GPT 5.5 (2024-06), while a non-premium account got
+  // PremiumModelUnavailableForLicense (§72). Not separately metered.
+  { tone: "Gpt_6_Reasoning", note: "included scenario: was BotConnection; on 2026-12-15 DeepLeo (GPT 5.5 2024-06) on premium, PremiumModelUnavailableForLicense on non-premium (§72)", ...INCLUDED },
+  { tone: "Gpt_6_Reasoning", note: "PAID scenario: expect DeepLeo on premium (2026-12-15: GPT 5.5 2024-06, §72)", ...PAID },
 
-  // GPT-6 Sol ("GPT 6.0 Sol" in the web client, #23). NOT gated: LIVE on the
-  // included scenario on premium and non-premium accounts alike — the
-  // included cell is the regression detector if Microsoft gates it. The chat
-  // sibling is accepted too and unmapped: here it self-IDs as the GPT-5 chat
-  // model, while on the paid scenario and over StreamHub's `officeweb` it
-  // self-IDs as GPT-6 reasoning, and the web client's "GPT-6" item sends it
-  // (§63 F179, F180, H63a). Keep it here to notice if that changes.
-  { tone: "Gpt_6_Sol_Reasoning", note: "gpt-6-sol — included scenario: expect DeepLeo on every account", ...INCLUDED },
-  { tone: "Gpt_6_Sol_Chat", note: "unmapped: self-IDs as the GPT-5 chat model here, as GPT-6 reasoning on the paid scenario", ...INCLUDED },
+  // GPT-6 Sol ("GPT 6.0 Sol" in the web client, #23). LIVE on a premium account
+  // on both scenarios; non-premium accounts are refused by licence (§49 F146).
+  // `Gpt_6_Sol_Chat` is accepted and unmapped: on 2026-12-15 it gave a 2025-12
+  // cutoff on both scenarios on a premium account (previously 2024-06 on
+  // included and GPT-6 reasoning on paid / StreamHub `officeweb`, §63 F180, §72).
+  { tone: "Gpt_6_Sol_Reasoning", note: "gpt-6-sol — included scenario: expect DeepLeo on premium, PremiumModelUnavailableForLicense on non-premium", ...INCLUDED },
+  { tone: "Gpt_6_Sol_Chat", note: "unmapped: 2025-12 on both scenarios on premium (2026-12-15, §72), PremiumModelUnavailableForLicense on non-premium", ...INCLUDED },
 
-  // GPT-6.1 Sol ("GPT-6.1 Sol" in the web client, §27). Same shape as GPT-6
-  // Sol: LIVE on the included scenario on every account. The paid scenario
-  // serves it on a premium account too but spends the GPT61Sol priority-access
-  // budget (40/day, 75/week), so there's no paid cell here.
-  { tone: "Gpt_61_Sol_Reasoning", note: "gpt-6.1-sol — included scenario: expect DeepLeo on every account", ...INCLUDED },
+  // GPT-6.1 Sol ("GPT-6.1 Sol" in the web client, §27). LIVE on the included
+  // scenario on a premium account without spending its budget; the paid
+  // scenario spends GPT61SolQueryDaily/Weekly (40/day, 75/week, §66 F188, §72),
+  // so there's no paid cell here.
+  { tone: "Gpt_61_Sol_Reasoning", note: "gpt-6.1-sol — included scenario: expect DeepLeo on premium (unmetered here)", ...INCLUDED },
 
-  // GPT-6.2 Sol and GPT-6.2 Astra (web client, 2026-11-17, §45): LIVE on the
-  // included scenario, where they're routed; the paid scenario carries their
-  // GPT62SolQuery / GPT62AstraQuery budgets, so no paid cell. GPT-6 Astra is
-  // gated like GPT-6: the BotConnection apology on included, served on paid.
-  // GPT-6.2 Astra and Fable turns report a charge to the user's Copilot credits
-  // over StreamHub; GPT-6 Astra is a credits model too (MC1519122).
-  { tone: "Gpt_62_Sol_Reasoning", note: "gpt-6.2-sol — included scenario: expect DeepLeo", ...INCLUDED },
-  { tone: "Gpt_62_Astra_Reasoning", note: "gpt-6.2-astra — included scenario: expect DeepLeo (uses credits)", ...INCLUDED },
+  // GPT-6.2 Sol and GPT-6.2 Astra (web client, 2026-11-17, §45; scenario split
+  // confirmed 2026-12-15, §72): on the paid scenario (and StreamHub `officeweb`)
+  // they serve their 2026 models (`2026-06` and `2026-05`, verified against 2026
+  // events), while on the included scenario both downgrade to a `2025-12` model.
+  // Both are now in PAID_SCENARIO_TONES; `Gpt_62_Sol_Reasoning` spends
+  // GPT62SolQuery* on both scenarios, and `Gpt_62_Astra_Reasoning` spends no
+  // metering key on either. GPT-6 Astra gives the BotConnection apology on
+  // included and serves on paid (3/3 logic-puzzle solves, §72).
+  { tone: "Gpt_62_Sol_Reasoning", note: "included scenario: DeepLeo on premium (2025-12 downgrade; still spends GPT62SolQuery*)", ...INCLUDED },
+  { tone: "Gpt_62_Sol_Reasoning", note: "gpt-6.2-sol — PAID scenario: expect DeepLeo (2026-06, spends GPT62SolQuery*)", ...PAID },
+  { tone: "Gpt_62_Astra_Reasoning", note: "included scenario: DeepLeo on premium (2025-12 downgrade)", ...INCLUDED },
+  { tone: "Gpt_62_Astra_Reasoning", note: "gpt-6.2-astra — PAID scenario: expect DeepLeo (2026-05; uses credits)", ...PAID },
   { tone: "Gpt_6_Astra_Reasoning", note: "included scenario: expect the BotConnection apology", ...INCLUDED },
-  { tone: "Gpt_6_Astra_Reasoning", note: "gpt-6-astra — PAID scenario: expect DeepLeo (uses credits)", ...PAID },
+  { tone: "Gpt_6_Astra_Reasoning", note: "gpt-6-astra — PAID scenario: expect DeepLeo (2025-12; uses credits)", ...PAID },
 
-  // GPT-6.3 Astra (§70): StreamHub's validator rejected it on 2026-11-17 (§45
-  // F121); on 2026-12-14 it was LIVE on both scenarios on a premium account,
-  // whose metering map has no GPT63AstraQuery key, and a non-premium account
-  // was refused it on both (PremiumModelUnavailableForLicense). The web client's
-  // model selector doesn't list it. The proxy routes it on the included scenario.
-  { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — included scenario: expect DeepLeo on a premium account, PremiumModelUnavailableForLicense on a non-premium one", ...INCLUDED },
-  { tone: "Gpt_63_Astra_Reasoning", note: "PAID scenario: serves too on a premium account", ...PAID },
+  // GPT-6.3 Astra (§70, §73): StreamHub's validator rejected it on 2026-11-17
+  // (§45 F121); on 2026-12-14 it was LIVE on both scenarios on a premium
+  // account, whose metering map has no GPT63AstraQuery key, and a non-premium
+  // account was refused it on both (PremiumModelUnavailableForLicense). Listed
+  // in the web client's model selector on credit-billed accounts, where it
+  // reasons on paid/`officeweb` and answers without working problems out on
+  // included (§73; on non-credit-billed accounts it does not reason on any
+  // route, §73 F221). The proxy routes it on the paid scenario
+  // (PAID_SCENARIO_TONES).
+  { tone: "Gpt_63_Astra_Reasoning", note: "included scenario: DeepLeo on a premium account (does not reason here), PremiumModelUnavailableForLicense on a non-premium one", ...INCLUDED },
+  { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — PAID scenario: expect DeepLeo on a premium account (reasons on credit-billed accounts, §73)", ...PAID },
+
+  // GPT-6.3 Supernova (§71 H71a, §72): unmapped, not in the model selector.
+  // On 2026-12-15 LIVE on both scenarios and StreamHub on a premium account
+  // (2025-12, tool agent supported, no metering key lowered), and refused with
+  // PremiumModelUnavailableForLicense on a non-premium account with and without
+  // the agent.
+  { tone: "Gpt_63_Supernova_Reasoning", note: "unmapped: included scenario — DeepLeo (2025-12) on premium, PremiumModelUnavailableForLicense on non-premium (§72)", ...INCLUDED },
+  { tone: "Gpt_63_Supernova_Reasoning", note: "unmapped: PAID scenario — DeepLeo (2025-12) on premium (§72)", ...PAID },
 
   // GPT-6.2 (`Gpt_62_Chat`, §71), the web client's "GPT-6.2" item. On
   // 2026-12-14 it served a premium account on both scenarios and over
@@ -160,8 +177,8 @@ const TONES = [
   { tone: "Grok_Reasoning", note: "unmapped: in the web client's tone enum", ...INCLUDED },
   { tone: "Muse_Spark", note: "unmapped: in the web client's tone enum", ...INCLUDED },
   { tone: "Gpt_5_2_Auto", note: "unmapped: in the web client's tone enum", ...INCLUDED },
-  { tone: "Chat", note: "the web client's \"Quick response\" item (§63 F179); `Gpt_Chat` is REJECTED (§19 F34)", ...INCLUDED },
-  { tone: "Reasoning", note: "the web client's \"Think deeper\" item (§63 F179); `Gpt_Reasoning` is REJECTED (§19 F34)", ...INCLUDED },
+  { tone: "Chat", note: "the web client's \"Quick response\" item (§63 F179); `Gpt_Chat` is REJECTED (§19 F34); serves 2025-12 on both premium and non-premium (§72)", ...INCLUDED },
+  { tone: "Reasoning", note: "the web client's \"Think deeper\" item (§63 F179); `Gpt_Reasoning` is REJECTED (§19 F34); serves 2025-12 on both premium and non-premium (§72)", ...INCLUDED },
   // Guessed names for the picker's "GPT-5.6 Sol" items, which the web client's
   // selector data maps to Gpt_5_6_Chat / Gpt_5_6_Reasoning (H-SOL56, confirmed
   // 2026-11-23, §63 F179). A guess that comes back LIVE would be news.

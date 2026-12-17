@@ -147,7 +147,9 @@ export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol
  *   the paid scenario's map since at least Nov 18 (§45 F121), and in a premium account's
  *   included-scenario maps too (§61 F167). On a premium account on 2026-11-28 a
  *   `Gpt_62_Sol_Reasoning` turn lowered both by 1 on each route tried, the
- *   included scenario's too (§66 F186).
+ *   included scenario's too (§66 F186; re-confirmed 2026-12-15 at n=12 across
+ *   both scenarios, §72 F209, and `gpt-6.2-sol` now routes on the paid scenario
+ *   for its `2026-06` model).
  * - GPT-6.3 Astra: `GPT63AstraQueryDaily` and `GPT63AstraQueryWeekly`, both 0
  *   in a non-premium account's map on 2026-12-14, where the model is refused
  *   (`PremiumModelUnavailableForLicense`). A premium account's maps had neither
