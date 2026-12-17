@@ -476,9 +476,9 @@ listed seven items: `Magic`, `Chat`, `Reasoning`, `Claude_Sonnet` (Sonnet 5.5), 
 `Gpt_62_Chat` (GPT-6.2) and `Gpt_62_Sol_Reasoning` (GPT-6.2 Sol) (hypotheses §70 F196, §71 F201).
 
 On an account billed in Copilot credits on 2026-12-15 it listed fourteen: those seven with Fable 5.2
-(`Claude_Fable`) and GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`), and `DeepSeek_Flash` (Copilot-1),
-`Mai_Auto` (MAI Flash), `Grok_Reasoning` (Grok 4.6), `Forum` (Compare) and `Enhance` (Critique), which
-nothing maps (hypotheses §73 F210). An item can carry more than its tone and title:
+(`Claude_Fable`), GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`) and MAI Flash (`Mai_Auto`, mapped as
+`mai-flash` / `mai-auto`, hypotheses §76), plus `DeepSeek_Flash` (Copilot-1), `Grok_Reasoning`
+(Grok 4.6), `Forum` (Compare) and `Enhance` (Critique), which nothing maps (hypotheses §73 F210). An item can carry more than its tone and title:
 `thinkingLevels: {options, default, infoMessage}` (GPT-6.3 Astra and Fable `low` … `max`, defaults medium
 and high; Grok `low` … `high`), which the client sends as the request's `thinkingLevel` (§4);
 `fastModeLevels`; and the billing fields `usageBasedBillingEnabled`, `serviceMeterName:

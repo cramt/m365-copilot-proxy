@@ -762,7 +762,7 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  `honest` 6/10 and `relay` 6/10) and pooled Phases A + B + pi (15/20 bench +
  *  6/10 pi = 21/30 vs `honest` 13/20 + 6/10 = 19/30; every failure was a
  *  sandbox turn). With the tool agent attached (Chathub included, the proxy's
- *  default path), the remote sandbox disappeared (0/42 turns) and `relay_batch`
+ *  default path), no remote sandbox turns occurred (0/42 turns) and `relay_batch`
  *  solved 10/10 at 2.20 turns per task against `honest`'s 5/10 (Fisher p = 0.033).
  *
  *  Every other tone keeps the bench-tuned `baseline` byte-for-byte. */
