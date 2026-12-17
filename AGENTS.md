@@ -340,6 +340,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `scripts/agent-tone-probe.mjs` says so. Agent-less also means M365's code interpreter is on, and under `baseline` GPT-6
   worked there instead of acting (0/30); relay fixed that (30/30; 5/5 in real pi), and its default is now
   `relay_batch` (20/20 at a third fewer turns, 10/10 in real pi). See docs/hypotheses.md §22, §25.
+  `Mai_Auto` (`mai-flash` / `mai-auto`, "MAI Flash" on rolled-out accounts, §76) keeps the tool agent on
+  Chathub (which removes its remote Code Interpreter sandbox: 10/10 vs 15/20 agent-less) and defaults to
+  `relay_batch` (10/10 vs `honest` 5/10 with the agent, p = 0.033).
 - **Some tones take the agent only on a premium account — and nothing on the token says which
   account this is.** `Gpt_6_Sol_Reasoning` (`gpt-6-sol`) serves with the agent on a premium account
   and is the dead route (`InternalError`) on a non-premium one. By November a non-premium account is

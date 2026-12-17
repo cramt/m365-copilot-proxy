@@ -88,6 +88,12 @@ describe("model IDs with a backend", () => {
     expect(resolveModelRoute("gpt-6.2(chat)_272k")).toMatchObject({ backend: "chat", model: "gpt-6.2" });
   });
 
+  it("lists mai-flash on Chat without a measured window or _credit (§76)", () => {
+    const ids = listModelEntries(["chat"]).map(formatModelId);
+    expect(ids).toContain("mai-flash(chat)");
+    expect(resolveModelRoute("mai-flash(chat)")).toMatchObject({ backend: "chat", model: "mai-flash" });
+  });
+
   it("lists only real Chat models, and every listed ID routes back to its entry", () => {
     process.env.M365_BACKENDS = "chat,cowork,code";
     const chatIds = new Set(getAvailableModels());

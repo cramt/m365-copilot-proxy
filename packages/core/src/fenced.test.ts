@@ -897,6 +897,12 @@ describe("defaultFramingForTone", () => {
     expect(defaultFramingForModel("gpt-5.5")).toBeUndefined();
   });
 
+  it("gives mai-flash / mai-auto (Mai_Auto) relay_batch: won with the agent (10/10 vs 5/10, p = 0.033) and agent-less (§76)", () => {
+    expect(defaultFramingForTone("Mai_Auto")).toBe("relay_batch");
+    expect(defaultFramingForModel("mai-flash")).toBe("relay_batch");
+    expect(defaultFramingForModel("mai-auto")).toBe("relay_batch");
+  });
+
   it("gives both Opus models relay_batch — no jailbreak trips, and fewest turns (§24 F56, F60)", () => {
     // minimal 12/30 and baseline 8/30 tasks Disengaged, the user-voice relays 0.
     // relay_batch: 2.30 turns per bench task vs relay's 3.65 — and Opus 5.5's

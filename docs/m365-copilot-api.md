@@ -316,6 +316,7 @@ There is no `model` parameter. The `tone` string on the chat message picks the m
 | `gpt-5.3-think-deeper` | `Gpt_5_3_Reasoning` | |
 | `gpt-5.2` / `gpt-5.2-quick` | `Gpt_5_2_Chat` | was `Gpt_5_2_Quick` (retired) |
 | `gpt-5.2-think-deeper` | `Gpt_5_2_Reasoning` | |
+| `mai-flash` / `mai-auto` | `Mai_Auto` | "MAI Flash" (`Microsoft`) in the web client's model selector on accounts where it has rolled out (Dec 2026). Serves on the included scenario, with or without the tool agent, emits `ChainOfThoughtSummary` on both transports, and has a March 2026 knowledge cutoff (verified against Feb 2026 events without Bing). On accounts whose selector does not list it, the validator still accepts the tone and serves the account/scenario's GPT fallback (2024-06 included, 2025-12 paid). No metering key exists for it; Chathub turns spend `TotalTurnUsageDaily` on a non-premium account and StreamHub `OfficeWebIncludedCopilot` turns spend 0. Agent-less it has a remote Code Interpreter sandbox (hitting `ComputerUseLimiter` on non-premium container limits); attaching the tool agent removes the sandbox (`relay_batch`: 10/10 with agent vs 5/10 `honest`, p = 0.033; 15/20 bench + 6/10 pi agent-less vs 0/50 for `<system>`-tagged framings). Default framing `relay_batch`. `Mai_Pro` and `Mai_Flash` are also accepted by the validator and remain unmapped (served GPT-5 included / GPT-5.6 paid on 2026-12-15; hypotheses §76) |
 
 Mapping lives in `MODEL_TONES` (`copilot.ts`). `*_Reasoning` tones take 10–30s.
 
@@ -475,9 +476,9 @@ listed seven items: `Magic`, `Chat`, `Reasoning`, `Claude_Sonnet` (Sonnet 5.5), 
 `Gpt_62_Chat` (GPT-6.2) and `Gpt_62_Sol_Reasoning` (GPT-6.2 Sol) (hypotheses §70 F196, §71 F201).
 
 On an account billed in Copilot credits on 2026-12-15 it listed fourteen: those seven with Fable 5.2
-(`Claude_Fable`) and GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`), and `DeepSeek_Flash` (Copilot-1),
-`Mai_Auto` (MAI Flash), `Grok_Reasoning` (Grok 4.6), `Forum` (Compare) and `Enhance` (Critique), which
-nothing maps (hypotheses §73 F210). An item can carry more than its tone and title:
+(`Claude_Fable`), GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`) and MAI Flash (`Mai_Auto`, mapped as
+`mai-flash` / `mai-auto`, hypotheses §76), plus `DeepSeek_Flash` (Copilot-1), `Grok_Reasoning`
+(Grok 4.6), `Forum` (Compare) and `Enhance` (Critique), which nothing maps (hypotheses §73 F210). An item can carry more than its tone and title:
 `thinkingLevels: {options, default, infoMessage}` (GPT-6.3 Astra and Fable `low` … `max`, defaults medium
 and high; Grok `low` … `high`), which the client sends as the request's `thinkingLevel` (§4);
 `fastModeLevels`; and the billing fields `usageBasedBillingEnabled`, `serviceMeterName:

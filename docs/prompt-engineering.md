@@ -123,6 +123,14 @@ and a give-up on the other 11. The three user-voice framings did neither. Its fi
 `relay`, solved 20/20 bench tasks and 10/10 real-pi runs each. Under `relay` most real-pi turns did one step
 (a read, the change or the test), 5.1 turns per run; `relay_batch` took 3.0 (−41%) and 19% fewer bench turns
 (p = 5·10⁻⁴), so it defaults to `relay_batch`.
+MAI Flash (`Mai_Auto`, `mai-flash` / `mai-auto`, hyp §76) serves on the included scenario on accounts where
+it has rolled out. Agent-less (StreamHub included), it has a remote Code Interpreter sandbox: all five
+`<system>`-tagged / non-user-voice framings went into that sandbox and scored 0/10 each (49 sandbox turns,
+9 jailbreak trips), while `relay_batch` led the screen (7/10 vs `honest` 6/10 and `relay` 6/10) and pooled
+Phases A + B + pi (15/20 bench + 6/10 pi = 21/30 vs `honest` 13/20 + 6/10 = 19/30; every failure was a
+sandbox turn). With the tool agent attached (Chathub included, the proxy's default path), no remote sandbox
+turns occurred (0/42 turns) and `relay_batch` solved 10/10 at 2.20 turns per task against `honest`'s 5/10
+(p = 0.033), so it keeps the tool agent and defaults to `relay_batch`.
 
 ## Claude Opus: when every framing solves, count the Disengages
 
@@ -219,7 +227,7 @@ the harness's own system prompt becomes `<harness_system_prompt>`.
 **The default is model-aware** (`defaultFramingForModel`, falling back to `defaultFramingForTone`).
 `Claude_Opus` (Opus 4.8 and 5.5), `Claude_Sonnet` (as Sonnet 4.6), `Gpt_6_Reasoning`,
 `Gpt_6_Sol_Reasoning` (hyp §28) and
-`Gpt_61_Sol_Reasoning` (GPT-6.1 Sol, hyp §27), `Gpt_5_6_Reasoning` (GPT-5.6 Think Deeper, hyp §58 F159: 20/20 at 2.30 turns a task vs relay's 2.85 and baseline's 19/20), `Gpt_63_Astra_Reasoning` (GPT-6.3 Astra, hyp §70 F200), `Gpt_62_Chat` (GPT-6.2, hyp §71 F206: 20/20 at 2.15 turns a task vs relay's 2.65; the `<system>`-tagged framings gave up on 25 of 50 tasks), `Claude_Auto` (hyp §62 F176), and unbenched `Gpt_62_Sol_Reasoning`, `Gpt_62_Astra_Reasoning`, `Gpt_6_Astra_Reasoning` and `Claude_Fable` (hyp §45) → `relay_batch`; Sonnet 5 (`claude-sonnet-5`, its own `Claude_Sonnet_5` tone since 2026-10-06) and
+`Gpt_61_Sol_Reasoning` (GPT-6.1 Sol, hyp §27), `Gpt_5_6_Reasoning` (GPT-5.6 Think Deeper, hyp §58 F159: 20/20 at 2.30 turns a task vs relay's 2.85 and baseline's 19/20), `Gpt_63_Astra_Reasoning` (GPT-6.3 Astra, hyp §70 F200), `Gpt_62_Chat` (GPT-6.2, hyp §71 F206: 20/20 at 2.15 turns a task vs relay's 2.65; the `<system>`-tagged framings gave up on 25 of 50 tasks), `Mai_Auto` (MAI Flash, hyp §76 F226: 10/10 at 2.20 turns per task with the agent vs `honest` 5/10, p = 0.033; 15/20 bench + 6/10 pi agent-less), `Claude_Auto` (hyp §62 F176), and unbenched `Gpt_62_Sol_Reasoning`, `Gpt_62_Astra_Reasoning`, `Gpt_6_Astra_Reasoning` and `Claude_Fable` (hyp §45) → `relay_batch`; Sonnet 5 (`claude-sonnet-5`, its own `Claude_Sonnet_5` tone since 2026-10-06) and
 Sonnet 5.5 (`claude-sonnet-5.5`, `Claude_Sonnet` on the paid scenario, keyed on the model ID;
 inherits Sonnet 5's relay, hyp §26) → `relay` — though on the bench relay_batch cut its turns by a
 third (3.35 → 2.20, 40/40, both paths, hyp §30); real pi decides, ~90 budget units. **Every other model keeps `baseline` byte-for-byte** (including

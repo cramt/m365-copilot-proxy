@@ -129,6 +129,19 @@ const TONES = [
   { tone: "Gpt_62_Chat", note: "included scenario: DeepLeo on a premium account (self-IDs as the GPT-5 chat model), PremiumModelUnavailableForLicense on a non-premium one", ...INCLUDED },
   { tone: "Gpt_62_Chat", note: "gpt-6.2 — PAID scenario: expect DeepLeo on a premium account (self-IDs as GPT-6.2)", ...PAID },
 
+  // MAI Flash (`Mai_Auto`, §76), listed as "MAI Flash" in the web client's
+  // model selector on accounts where it has rolled out. There it serves on the
+  // included scenario (2026-03 cutoff, ChainOfThoughtSummary, verified against
+  // Feb 2026 events without search). On accounts without it in the selector,
+  // the tone is accepted and falls back to the account/scenario's GPT model.
+  // `Mai_Pro` and `Mai_Flash` are accepted too and unmapped: on 2026-12-15 they
+  // served GPT-5 (included) / GPT-5.6 (paid) on all three tested accounts.
+  { tone: "Mai_Auto", note: "mai-flash / mai-auto — included scenario: expect DeepLeo (2026-03 on rolled-out accounts)", ...INCLUDED },
+  { tone: "Mai_Auto", note: "PAID scenario: GPT fallback on non-rolled-out premium account, InvalidCopilotLicense on non-premium", ...PAID },
+  { tone: "Mai_Pro", note: "unmapped: accepted by validator; served GPT-5 (included) on 2026-12-15 (§76)", ...INCLUDED },
+  { tone: "Mai_Pro", note: "unmapped: accepted by validator; served GPT-5.6 (paid) on 2026-12-15 (§76)", ...PAID },
+  { tone: "Mai_Flash", note: "unmapped: accepted by validator; served GPT-5 (included) on 2026-12-15 (§76)", ...INCLUDED },
+
   // Claude_Fable: present in the real web client's tone list (§12.6 decompile)
   // alongside Claude_Sonnet. It self-identified as GPT-5 for months (§10), so it
   // stayed out of MODEL_TONES; it serves Fable 5.1 now and is mapped as

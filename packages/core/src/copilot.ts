@@ -23,6 +23,17 @@ const MODEL_TONES: Record<string, string> = {
   "m365-copilot": "magic",
   "auto": "magic",
 
+  // MAI Flash (`Mai_Auto`, listed as "MAI Flash" / Microsoft in the web
+  // client's model selector on accounts where it has rolled out; docs §76).
+  // Serves on the included scenario, with or without the tool agent (attaching
+  // the agent removes its remote Code Interpreter sandbox), and emits
+  // ChainOfThoughtSummary messages. On accounts whose selector does not list
+  // it, the validator still accepts the tone and serves the account/scenario's
+  // GPT fallback (2024-06 included, 2025-12 paid). No metering key exists for
+  // it in any account's map.
+  "mai-flash": "Mai_Auto",
+  "mai-auto": "Mai_Auto",
+
   // Generic modes. No unversioned tone survives: `Gpt_Quick`, `Gpt_Chat` and
   // `Gpt_Reasoning` are all REJECTED, so these pin to a versioned tone.
   // GPT-5.5 over GPT-5.6, deliberately (bench, confab-retry off, §19): 5.5
