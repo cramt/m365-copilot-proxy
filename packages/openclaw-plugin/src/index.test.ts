@@ -70,6 +70,9 @@ describe("generateOpenClawConfig", () => {
     // The selector's "GPT-6.2" item, a chat tone (`Gpt_62_Chat`) that sent no chain of thought; premium
     // accounts only, like GPT-6.3 Astra (hypotheses §71).
     expect(models.find((m) => m.id === "gpt-6.2")).toMatchObject({ name: "GPT-6.2 (premium)", reasoning: false });
+    // The selector's "MAI Flash" item (`Mai_Auto`), emits ChainOfThoughtSummary (hypotheses §76).
+    expect(models.find((m) => m.id === "mai-flash")).toMatchObject({ name: "MAI Flash", reasoning: true });
+    expect(models.find((m) => m.id === "mai-auto")).toMatchObject({ name: "MAI Flash", reasoning: true });
     expect(models.find((m) => m.id === "gpt-5.6-think-deeper")?.reasoning).toBe(true);
     // Gpt_5_6_Chat is a chat tone, not a reasoning one — it must not inherit
     // its sibling's `reasoning` flag just because the version number matches.

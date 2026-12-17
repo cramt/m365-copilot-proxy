@@ -754,6 +754,17 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  bench at 2.1 turns per task and 5/5 in real pi, with no sandbox turn in 37
  *  (docs §62 F176).
  *
+ *  `Mai_Auto` (`mai-flash` / `mai-auto`, "MAI Flash" in the web selector on
+ *  accounts where it has rolled out) defaults to `relay_batch` (docs §76).
+ *  Agent-less (StreamHub included), all five `<system>`-tagged / non-user-voice
+ *  framings went into M365's remote sandbox and scored 0/10 each (49 sandbox
+ *  turns, 9 jailbreak trips), while `relay_batch` led the screen (7/10 vs
+ *  `honest` 6/10 and `relay` 6/10) and pooled Phases A + B + pi (15/20 bench +
+ *  6/10 pi = 21/30 vs `honest` 13/20 + 6/10 = 19/30; every failure was a
+ *  sandbox turn). With the tool agent attached (Chathub included, the proxy's
+ *  default path), the remote sandbox disappeared (0/42 turns) and `relay_batch`
+ *  solved 10/10 at 2.20 turns per task against `honest`'s 5/10 (Fisher p = 0.033).
+ *
  *  Every other tone keeps the bench-tuned `baseline` byte-for-byte. */
 export function defaultFramingForTone(tone?: string): string | undefined {
   if (tone === "Claude_Opus") return "relay_batch";
@@ -770,6 +781,7 @@ export function defaultFramingForTone(tone?: string): string | undefined {
   if (tone === "Gpt_63_Astra_Reasoning") return "relay_batch";
   if (tone === "Gpt_62_Chat") return "relay_batch";
   if (tone === "Claude_Fable") return "relay_batch";
+  if (tone === "Mai_Auto") return "relay_batch";
   return undefined;
 }
 

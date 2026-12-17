@@ -438,6 +438,7 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `gpt-5.5-think-deeper` | Gpt_5_5_Reasoning | **Recommended default for agents/tool-calling** — 26/30 on the bench |
 | `gpt-5.5` / `gpt-5.5-quick` | Gpt_5_5_Chat | GPT-5.5 fast — 16/30 on the bench, the strongest benchmarked chat tone |
 | `m365-copilot` / `auto` | magic | Auto-routing — high-variance at tool-calling (confabulates; see below) |
+| `mai-flash` / `mai-auto` | Mai_Auto | MAI Flash ("MAI Flash" / Microsoft in the web UI on accounts where it has rolled out). Serves on the included scenario (works on non-premium accounts where rolled out; accounts without it in the selector get the account/scenario's GPT fallback). Emits chain-of-thought summaries (`reasoning_content`). Uses the tool agent on Chathub, which removes its remote Code Interpreter sandbox. Defaults to `relay_batch`: 10/10 on the bench at 2.20 turns per task with the agent (`honest`: 5/10), 15/20 bench + 6/10 pi agent-less ([hypotheses §76](docs/hypotheses.md)) |
 | `quick` | Gpt_5_5_Chat | Alias of `gpt-5.5` (its old `Gpt_Quick` tone was retired — see below) |
 | `think-deeper` | Gpt_5_5_Reasoning | Alias of `gpt-5.5-think-deeper` (its old `Gpt_Reasoning` tone was retired) |
 | `claude` / `claude-sonnet` / `claude-sonnet-4.6` | Claude_Sonnet | Real Anthropic Claude Sonnet 4.6 (agent-less path) — 78/90 on the bench with the `relay` framing (47/76 with `baseline`). Defaults to `relay_batch`: 40/40, and 21% fewer turns driving real pi (20/20). `claude-sonnet-4.5` is kept as an alias |
@@ -638,6 +639,21 @@ edit `config.json` here") and tripped M365's jailbreak classifier 12 times; the 
 user's own request did neither. `relay_batch` and `relay` both solved 20/20 on the bench and 10/10 runs
 driving real pi, and `relay_batch` took fewer turns: 2.15 per bench task against 2.65, and 3.0 per pi run
 against 5.1. Details: [hypotheses §71](docs/hypotheses.md).
+
+### MAI Flash (`mai-flash`, `mai-auto`) — included scenario, tool agent, and `relay_batch`
+
+The tone is `Mai_Auto`, listed as "MAI Flash" (Microsoft) in the web client's model selector on accounts
+where it has rolled out (Dec 2026). It serves on the included scenario with no separate priority-access
+budget, emits `ChainOfThoughtSummary` (`reasoning_content`), and has a March 2026 knowledge cutoff. On
+accounts whose selector does not list `Mai_Auto`, M365 still accepts the tone and falls back to the
+account/scenario's GPT model.
+
+**It keeps the tool agent on Chathub and defaults to `relay_batch`.** Agent-less (over StreamHub included),
+all five `<system>`-tagged / non-user-voice framings entered M365's remote Code Interpreter sandbox and
+scored 0/10 each, while `relay_batch` led (15/20 bench, 6/10 real pi; every failure was a sandbox turn).
+Attaching the tool agent over Chathub eliminated the remote sandbox (0/42 turns) and raised `relay_batch`
+to 10/10 at 2.20 turns per task against `honest`'s 5/10 (p = 0.033). Details:
+[hypotheses §76](docs/hypotheses.md).
 
 ### Sonnet 5 and 5.5 (`claude-sonnet-5`, `claude-sonnet-5.5`) — their own sandbox, and the `relay` framing
 

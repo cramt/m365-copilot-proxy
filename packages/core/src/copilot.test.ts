@@ -367,6 +367,39 @@ describe("GPT-6.2 (§71)", () => {
   });
 });
 
+describe("MAI Flash (§76)", () => {
+  afterEach(() => {
+    delete process.env.M365_TRANSPORT;
+  });
+
+  it("routes mai-flash and mai-auto on the included scenario, with no budget in meteredBudgetOf", () => {
+    expect(getAvailableModels()).toContain("mai-flash");
+    expect(getAvailableModels()).toContain("mai-auto");
+    expect(getToneForModel("mai-flash")).toBe("Mai_Auto");
+    expect(getToneForModel("mai-auto")).toBe("Mai_Auto");
+    expect(PAID_SCENARIO_TONES.has("Mai_Auto")).toBe(false);
+    expect(getScenarioForModel("mai-flash")).toEqual(INCLUDED);
+    expect(getScenarioForModel("mai-auto")).toEqual(INCLUDED);
+    expect(getScenarioForTone("Mai_Auto")).toEqual(INCLUDED);
+    expect(meteredBudgetOf("mai-flash")).toBeNull();
+    expect(priorityAccessFallbackModel("mai-flash")).toBeNull();
+  });
+
+  it("sends its tool requests with the agent on Chathub and agent-less on StreamHub", () => {
+    resetAgentRoutes();
+    expect(AGENTLESS_TOOL_TONES.has("Mai_Auto")).toBe(false);
+    expect(PREMIUM_ONLY_AGENT_TONES.has("Mai_Auto")).toBe(false);
+    expect(toneUsesToolAgent("Mai_Auto")).toBe(true);
+    expect(requestUsesAgent("mai-flash", true)).toBe(true);
+    expect(requestUsesAgent("mai-flash", false)).toBe(false);
+    expect(STREAMHUB_MODELS.has("mai-flash")).toBe(false);
+
+    process.env.M365_TRANSPORT = "streamhub";
+    expect(getTurnRouting("mai-flash")).toEqual({ transport: "streamhub", ...getStreamHubScenario() });
+    expect(requestUsesAgent("mai-flash", true)).toBe(false);
+  });
+});
+
 describe("Opus routing", () => {
   afterEach(() => {
     delete process.env.M365_SCENARIO;

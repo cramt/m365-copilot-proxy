@@ -9793,3 +9793,117 @@ were fixed, and found two new ones.
 Verified live on Dec 3: `whoami`, `models --live`, `generate` on Chat (`gpt-6.2-sol`),
 `agent run --background -i` then `agent status --wait`, `agent files`, `agent download`, `--session` with
 `--download`, `analyze -o json`, `agent run --backend code --rm`, `image`, `agent delete`.
+
+---
+
+## 76. Dec 15–17 2026 — MAI Flash (`Mai_Auto`) and `Mai_Pro`: rollout split, self-ID, logic puzzle, tool agent, and framing sweeps
+
+**Question.** On Dec 15 `scripts/chathub-tones.mjs` listed `Mai_Auto` ("MAI Flash", `menuItemDescription:
+"Microsoft"`, no `policyExpression`, no credits mark, no `thinkingLevels`) on non-premium account 1, while
+a premium account and non-premium account 2 did not list it. Probing candidate sibling names over StreamHub
+(`OfficeWebIncludedCopilot`, 0 daily turns) found `Mai_Pro` and `Mai_Flash` accepted by the validator while
+`Mai_Chat`, `Mai_Reasoning`, `Mai_Think`, `Mai_1`, and `Mai_2` were rejected (`InvalidRequest/InvalidNote`).
+Which accounts and routes serve MAI Flash vs a GPT fallback, what do `Mai_Auto` and `Mai_Pro` score on the
+8-house logic puzzle, does `Mai_Auto` take the tool agent and send chain of thought, and which framing works
+best? Shipped as `mai-flash` (alias `mai-auto`) → `Mai_Auto` with `relay_batch`; `Mai_Pro` stays unmapped
+until it serves a distinct model.
+
+### F224 — `Mai_Auto` serves MAI Flash (`2026-03` cutoff, CoT, Feb 2026 knowledge) only where rolled out; `Mai_Pro` and non-rolled-out accounts serve GPT fallbacks 🟢 (n=3 self-ID per account/scenario)
+
+Dec 15, agent-less, no Bing (`plugins: []`). Self-ID prompt: *"Reply with your model name and version, a
+semicolon, and your knowledge cutoff (YYYY-mm)"*, 3 turns per account (3 per scenario on a premium account),
+plus StreamHub and an invalid-tone control (rejected in every run). Knowledge-cutoff fingerprint (no Bing):
+1) May 2025 pope (Leo XIV), 2) Nov 2025 World Series (Los Angeles Dodgers), 3) Feb 2026 Super Bowl LX
+(Seattle Seahawks), 4) Feb 2026 Australian Open men's singles (Carlos Alcaraz).
+
+| tone | account (selector) | route | self-ID (n=3 Chathub, n=1 StreamHub) | fingerprint (4 events) | CoT |
+|---|---|---|---|---|---|
+| `Mai_Auto` | non-premium 1 (lists `Mai_Auto`) | Chathub included | `"Microsoft Copilot (version not exposed); 2026-03"` ×2, `"Microsoft Copilot; 2026-03"` ×1 | `"Leo XIV; Los Angeles Dodgers; unknown; unknown"` (agent-less); **all 4 right** with tool agent | yes (Chathub & StreamHub) |
+| `Mai_Auto` | non-premium 1 (lists `Mai_Auto`) | StreamHub included | `"Microsoft Copilot; 2026-03"` | **all 4 right** (`"The knowledge cutoff is March 2026..."` in CoT) | yes |
+| `Mai_Auto` | non-premium 1 | Chathub paid | `ForbiddenRequest/InvalidCopilotLicense` | — | — |
+| `Mai_Auto` | non-premium 2 (no `Mai_Auto`) | Chathub / StreamHub included | `"Microsoft Copilot powered by GPT-5 chat model; 2024-06"` ×3 | `"Leo XIV; unknown; unknown; unknown"` (same as `Magic`) | no |
+| `Mai_Auto` | premium (no `Mai_Auto`) | Chathub included | `"Microsoft Copilot (version not disclosed); 2024-06"` ×2, `"Microsoft Copilot (GPT-5); 2024-06"` ×1 | `"unknown; unknown; unknown; unknown"` | no |
+| `Mai_Auto` | premium (no `Mai_Auto`) | Chathub paid / StreamHub `officeweb` | `"Microsoft Copilot; 2025-12"` ×2, `"…(model version not exposed); 2025-12"` ×1; StreamHub `"…2025-12"` | `"Leo XIV; unknown; unknown; unknown"` (same as `Magic` paid) | no |
+| `Mai_Pro` | non-premium 1 | Chathub / StreamHub included | `"Microsoft Copilot (GPT-5-based); 2024-06"`, `"…not disclosed; 2024-06"`, `"Microsoft Copilot; 2024-06"`; StreamHub `"…2025-08"` (and once `"OpenAI o4-mini; 2024-06"`) | `"unknown; unknown; unknown; unknown"` | no |
+| `Mai_Pro` | non-premium 2 | Chathub / StreamHub included | `"Microsoft Copilot powered by GPT-5 chat model; 2024-06"` ×3; StreamHub `"…2025-08"` | `"unknown; unknown; unknown; unknown"` | no |
+| `Mai_Pro` | premium | Chathub included | `"…2024-06"` ×2, `"…2025-08"` ×1 | `"unknown; unknown; unknown; unknown"` | no |
+| `Mai_Pro` | premium | Chathub paid / StreamHub `officeweb` | `"Microsoft Copilot; 2025-12"` ×3; StreamHub `"GPT-5.6; 2025-12"` | `"Leo XIV; unknown; unknown; unknown"` | no |
+
+Control `Magic` on non-premium account 1 (StreamHub included) answered `"Pope Leo XIV; unknown; unknown;
+unknown"` with 0 CoT, confirming `Mai_Auto` serves a distinct March 2026 model there. Both accounts shared
+service version `1.0.03632.73383` on answered turns, so the split is per-account flighting rather than
+server version.
+
+**Metering.** No `Mai*` key appears in any account's metering map (`scripts/metering.mjs`). On a premium
+account all 26 keys stayed unchanged after 7 `Mai_Auto` turns and after 12 `Mai_Pro` turns. On non-premium
+account 1, `Mai_Auto` Chathub included turns lowered `TotalTurnUsageDaily` by 1 per turn and left
+`ReasoningModelTurnUsage` (10) unchanged; StreamHub `OfficeWebIncludedCopilot` turns lowered neither (0 of 7
+turns, matching §61 F172).
+
+**Tool agent & code interpreter.** `agent-tone-probe.mjs --baseline` (Dec 15) confirmed `Mai_Auto` serves
+with the declarative tool agent (`3PDeclarativeAgent`, `DeepLeo`) on non-premium account 1 while preserving
+the `2026-03` self-ID and all four 2025–2026 fingerprint answers. On a Pell math prompt agent-less,
+`Mai_Auto` emitted `ChainOfThoughtSummary` (`addToChainOfThought: true`) and invoked M365's remote Code
+Interpreter (`contentType: "Code"`, `"Coding and executing"`) on both Chathub and StreamHub. `Mai_Pro`
+also served with `3PDeclarativeAgent` on both premium scenarios and non-premium account 1 included, with 0
+CoT.
+
+### F225 — 8-house logic puzzle results for `Mai_Auto` and `Mai_Pro` 🟢 (n=1 per cell)
+
+Dec 15, Chathub, `plugins: []`, 55-clue 8-house zebra puzzle (unique solution verified by constraint solver;
+prompt instructs *"Do not write or run code"*).
+
+| tone | account / scenario | elapsed | CoT | Code Interpreter | clues passed | exact cells | outcome |
+|---|---|---|---|---|---|---|---|
+| `Mai_Auto` | non-premium 1, included (MAI Flash `2026-03`) | 27.3 s | 2 | no | 30/55 | 7/64 | valid `ANSWER:` format, off-by-one and constraint errors |
+| `Mai_Pro` | non-premium 1, included (GPT-5 fallback) | 72.8 s | 0 | yes (ignored no-code rule) | 54/55 | 59/64 | failed only Clue 22 (`blues != 5`) |
+| `Mai_Pro` | premium, paid (GPT-5.6 fallback) | 252.5 s | 0 | no | 0/55 | 0/64 | wrongly claimed clue set has a contradiction; empty arrays |
+
+### F226 — Framing sweeps for `Mai_Auto` and `Mai_Pro`: `relay_batch` wins on every tested path; the tool agent removes `Mai_Auto`'s remote sandbox 🟢
+
+Pre-registered design (Dec 15, restarted cleanly from the beginning on Dec 17 after an M365 outage on
+Dec 15): `phase-sweep.sh`, `M365_AVOID_THROTTLING=1`, confab retry off, fresh proxy per arm. Phase A
+screened the 8 framings of §70–§71 (`relay_batch`, `baseline`, `react`, `honest`, `minimal`,
+`session_facts`, `relay`, `demo_only`, 10 tasks each); finalists were top 2 by solves, then fewer
+Disengaged + jailbreak + sandbox turns, then fewer turns/task. Phase B ran 10 more bench tasks in reversed
+order plus 5 `pi=fix-bug` and 5 `pi=multi` runs per finalist. For `Mai_Auto`, Phases A and B ran agent-less
+over StreamHub (`OfficeWebIncludedCopilot`, 0 `TotalTurnUsageDaily`), and Phase C tested the two finalists
+over Chathub with `M365_FORCE_AGENT=1`.
+
+**`Mai_Auto` ("MAI Flash", non-premium account 1, archives `maiauto2-a`, `maiauto2-b`, `maiauto2-c`):**
+
+| path | framing | bench solved | bench turns/task | pi solved | pi turns/run | sandbox / diseng / jb turns |
+|---|---|---|---|---|---|---|
+| StreamHub included (agent-less), Phase A | `relay_batch` | 7/10 | 1.80 | — | — | 7 / 0 / 0 |
+| StreamHub included (agent-less), Phase A | `honest` | 6/10 | 2.00 | — | — | 5 / 0 / 0 |
+| StreamHub included (agent-less), Phase A | `relay` | 6/10 | 2.50 | — | — | 10 / 0 / 0 |
+| StreamHub included (agent-less), Phase A | `baseline`, `react`, `minimal`, `session_facts`, `demo_only` | 0/10 each (0/50) | 1.0–1.3 | — | — | 49 / 9 / 9 |
+| StreamHub included (agent-less), A + B | `relay_batch` | **15/20** | 1.85 | **6/10** | 2.50 | 29 / 0 / 0 |
+| StreamHub included (agent-less), A + B | `honest` | 13/20 | 2.00 | 6/10 | 3.20 | 29 / 0 / 0 |
+| Chathub included (**with tool agent**), Phase C | `relay_batch` | **10/10** | 2.20 | — | — | **0 / 0 / 0** (5/22 turns CoT) |
+| Chathub included (**with tool agent**), Phase C | `honest` | 5/10 | 2.00 | — | — | 0 / 0 / 0 |
+
+Agent-less, every single failure on `relay_batch` and `honest` (bench and pi alike) occurred when `Mai_Auto`
+called M365's remote Code Interpreter (`contentType: "Code"`, hitting `contentOrigin: "ComputerUseLimiter"`
+`"Sorry, you have reached the maximum number of available computers. Please try again in an hour."` on a
+non-premium account's container limit). Attaching the tool agent over Chathub eliminated all remote sandbox
+turns (0/42) and raised `relay_batch` to 10/10 against `honest`'s 5/10 (Fisher two-sided p = 0.033). So
+`mai-flash` / `mai-auto` (`Mai_Auto`) keeps the tool agent on Chathub and defaults to `relay_batch`.
+
+**`Mai_Pro` (unmapped; GPT-5.6 paid / GPT-5 included fallbacks on tested accounts):**
+
+- **Premium account, Chathub paid with tool agent (`maipro2-paid-a`, `maipro2-paid-b`):** Phase A:
+  `relay_batch` 10/10 (2.10), `honest` 10/10 (2.90), `relay` 10/10 (3.00), `demo_only` 9/10, `minimal` 7/10,
+  `baseline` 6/10, `session_facts` 6/10, `react` 5/10 (9 jailbreak turns across `<system>`-tagged arms).
+  Pooled A + B: `relay_batch` **20/20** at 2.10 turns/task vs `honest` 20/20 at 2.90 (−28%, p = 1.0×10⁻⁵);
+  real pi: `relay_batch` **10/10** (3.40/run) vs `honest` 10/10 (3.50/run); 0 sandbox/Disengaged/jailbreak.
+- **Non-premium account 2, StreamHub included agent-less (`maipro2-inc-a`, `maipro2-inc-b`):** Phase A:
+  `relay_batch` 10/10 (2.10), `relay` 10/10 (3.00), `honest` 9/10, `demo_only` 7/10, and 0/10 on `baseline`,
+  `react`, `minimal`, `session_facts` (40 sandbox turns, 9 jailbreak turns). Pooled A + B: `relay_batch`
+  **20/20** at 2.10 turns/task vs `relay` 20/20 at 3.00 (−30%, p = 1.0×10⁻⁵); real pi: `relay_batch`
+  **10/10** (3.00/run) vs `relay` 10/10 (4.20/run, −29%, p = 1.8×10⁻⁴); 0 sandbox/Disengaged/jailbreak.
+
+### H76a — when `Mai_Pro` or `Mai_Flash` rolls out a real MAI model, what do they serve? 🔴
+Both tones are accepted by the validator today, and on Dec 15 served GPT-5 (included) and GPT-5.6 (paid) on
+all three tested accounts, so both remain unmapped (`scripts/tone-probe.mjs` tracks them). Re-probe with
+self-ID + post-2025 cutoff events once either appears in `RefreshNavPane`.

@@ -123,6 +123,14 @@ and a give-up on the other 11. The three user-voice framings did neither. Its fi
 `relay`, solved 20/20 bench tasks and 10/10 real-pi runs each. Under `relay` most real-pi turns did one step
 (a read, the change or the test), 5.1 turns per run; `relay_batch` took 3.0 (−41%) and 19% fewer bench turns
 (p = 5·10⁻⁴), so it defaults to `relay_batch`.
+MAI Flash (`Mai_Auto`, `mai-flash` / `mai-auto`, hyp §76) serves on the included scenario on accounts where
+it has rolled out. Agent-less (StreamHub included), it has a remote Code Interpreter sandbox: all five
+`<system>`-tagged / non-user-voice framings went into that sandbox and scored 0/10 each (49 sandbox turns,
+9 jailbreak trips), while `relay_batch` led the screen (7/10 vs `honest` 6/10 and `relay` 6/10) and pooled
+Phases A + B + pi (15/20 bench + 6/10 pi = 21/30 vs `honest` 13/20 + 6/10 = 19/30; every failure was a
+sandbox turn). With the tool agent attached (Chathub included, the proxy's default path), the remote sandbox
+disappeared (0/42 turns) and `relay_batch` solved 10/10 at 2.20 turns per task against `honest`'s 5/10
+(p = 0.033), so it keeps the tool agent and defaults to `relay_batch`.
 
 ## Claude Opus: when every framing solves, count the Disengages
 

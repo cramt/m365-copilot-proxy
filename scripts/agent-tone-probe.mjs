@@ -104,6 +104,9 @@ export const DEFAULT_CELLS = [
   { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — premium accounts only, the agent on both scenarios", ...INCLUDED },
   // The same on both counts (§71 F203); the proxy sends it on the paid scenario.
   { tone: "Gpt_62_Chat", note: "gpt-6.2 — premium accounts only, the agent on both scenarios", ...PAID },
+  // MAI Flash (`Mai_Auto`, §76): serves with the agent on rolled-out non-premium
+  // accounts too (2026-03 cutoff preserved, removes remote Code Interpreter sandbox).
+  { tone: "Mai_Auto", note: "mai-flash / mai-auto — included scenario, agent supported", ...INCLUDED },
   // One tone, two models agent-less: Sonnet 4.6 included, Sonnet 5.5 paid
   // (§26). Sonnet 5 has its own tone now, paid only (included is Sonnet 4.6).
   { tone: "Claude_Sonnet", note: "claude-sonnet (Sonnet 4.6 agent-less)", ...INCLUDED },

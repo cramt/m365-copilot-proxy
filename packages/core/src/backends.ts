@@ -108,6 +108,7 @@ const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: bool
   { base: "claude-sonnet-5", window: 640_000 },
   { base: "claude-sonnet-4.6", window: 640_000 },
   { base: "claude-fable", window: 640_000, credits: true },
+  { base: "mai-flash" },
   { base: "m365-copilot" },
 ];
 
