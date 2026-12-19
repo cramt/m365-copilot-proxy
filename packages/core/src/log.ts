@@ -1,6 +1,7 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { envFlag, setEnvFlagWarningSink } from "./env-flags.js";
 
 const CONFIG_DIR = join(homedir(), ".config", "opencode-m365");
 // M365_LOG_FILE and M365_FRAME_DIR are relative to CONFIG_DIR (an absolute path
@@ -13,13 +14,16 @@ export const FRAME_DIR = resolve(CONFIG_DIR, process.env.M365_FRAME_DIR || "fram
 // M365_TRACE implies debug logging and disables all payload truncation, so
 // every WS frame, prompt, and response is recorded in full for reverse
 // engineering. M365_DEBUG keeps the lighter, truncated logging.
-const trace = !!process.env.M365_TRACE;
-const enabled = !!process.env.M365_DEBUG || trace;
 // Tailing ~/.config/opencode-m365/debug.log in a second terminal is the usual
-// way to watch a run; this mirrors the same lines to the proxy's own stdout so
-// one terminal is enough. Safe here because the proxy speaks HTTP — stdout is
-// not a protocol channel.
-const stdoutEnabled = !!process.env.M365_LOG_STDOUT;
+// way to watch a run; M365_LOG_STDOUT mirrors the same lines to the proxy's own
+// stdout so one terminal is enough. Safe here because the proxy speaks HTTP —
+// stdout is not a protocol channel.
+//
+// The three are read at the end of this module, once the warning sink below is
+// in place, so that an unreadable value for one of them reaches the log too.
+let trace = false;
+let enabled = false;
+let stdoutEnabled = false;
 
 /**
  * M365_LOG_MAX_BYTES as bytes: a plain number is bytes, `512KB` and `60MB` are
@@ -142,3 +146,15 @@ export const LOG_PATH = LOG_FILE;
 export function fileLoggingEnabled(): boolean {
   return enabled;
 }
+
+// A value that is neither an on/off spelling nor unset reads as the option's
+// default, and the proxy says so once (env-flags.ts): on stderr always, since
+// that is where a launcher's log gets it, and in the debug log when it is on.
+setEnvFlagWarningSink((message) => {
+  process.stderr.write(`[m365-copilot-proxy] ${message}\n`);
+  write("WARN", "config", message);
+});
+
+trace = envFlag("M365_TRACE");
+enabled = envFlag("M365_DEBUG") || trace;
+stdoutEnabled = envFlag("M365_LOG_STDOUT");

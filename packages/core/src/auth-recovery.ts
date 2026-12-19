@@ -1,3 +1,4 @@
+import { envFlag } from "./env-flags.js";
 import { createLogger } from "./log.js";
 
 const log = createLogger("backoff");
@@ -114,8 +115,9 @@ export function createBackoffController(opts: BackoffOptions): BackoffController
   };
 }
 
+// Either name turns it off; M365_NO_AUTO_REAUTH is the older one.
 const disabled = () =>
-  !!(process.env.M365_NO_BACKOFF ?? process.env.M365_NO_AUTO_REAUTH); // legacy alias
+  envFlag("M365_NO_BACKOFF") || envFlag("M365_NO_AUTO_REAUTH");
 
 const defaultController = createBackoffController({
   windowMs: Number(process.env.M365_BACKOFF_WINDOW_MS ?? 120_000),

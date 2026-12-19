@@ -426,6 +426,22 @@ describe("M365_INJECT_REPLY_TOOL", () => {
     delete process.env.M365_INJECT_REPLY_TOOL;
   });
 
+  it("stays off for M365_INJECT_REPLY_TOOL=0 and the other off spellings, and is on for the rest (#197)", async () => {
+    const fmt = await importFormat();
+    try {
+      for (const value of ["0", "false", "off", "no"]) {
+        process.env.M365_INJECT_REPLY_TOOL = value;
+        expect(fmt(userMsg, sampleTools)).not.toContain("```reply");
+      }
+      for (const value of ["1", "true", "on", "yes"]) {
+        process.env.M365_INJECT_REPLY_TOOL = value;
+        expect(fmt(userMsg, sampleTools)).toContain("```reply");
+      }
+    } finally {
+      delete process.env.M365_INJECT_REPLY_TOOL;
+    }
+  });
+
   it("doesn't double-inject a reply tool already provided by the caller", async () => {
     process.env.M365_INJECT_REPLY_TOOL = "1";
     const fmt = await importFormat();

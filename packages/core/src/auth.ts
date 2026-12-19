@@ -8,6 +8,7 @@ import {
 import { execSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { envFlag } from "./env-flags.js";
 import { createWamAuth } from "./wam-auth.js";
 import { atomicWritePrivate, CachePersistenceError } from "./storage.js";
 import { clientCertificatesFrom, type ClientCertificate } from "./client-cert.js";
@@ -72,11 +73,11 @@ const LOGIN_TIMEZONE = process.env.M365_LOGIN_TIMEZONE ?? "Europe/Copenhagen";
 
 /** Human completes SSO/MFA by hand (§13). Off by default: it opens a real window. */
 function interactiveApprovalEnabled(): boolean {
-  return process.env.M365_ENABLE_INTERACTIVE_APPROVAL === "1";
+  return envFlag("M365_ENABLE_INTERACTIVE_APPROVAL");
 }
 
 function interactiveAllowed(): boolean {
-  return process.env.M365_NO_INTERACTIVE !== "1";
+  return !envFlag("M365_NO_INTERACTIVE");
 }
 
 function interactiveTimeoutMs(): number {
@@ -924,8 +925,8 @@ async function doGetToken(): Promise<string> {
   // Automated (headless) login by default. A headless host (systemd, CI, second
   // PC) must fail LOUDLY rather than hang on an invisible prompt or pop a browser
   // tab — so the human-in-the-loop path stays strictly opt-in via
-  // M365_ENABLE_INTERACTIVE_APPROVAL=1, which is the caller asserting a display
-  // exists. M365_NO_INTERACTIVE=1 vetoes it regardless (§13).
+  // M365_ENABLE_INTERACTIVE_APPROVAL=1 (or true/on/yes), which is the caller
+  // asserting a display exists. M365_NO_INTERACTIVE vetoes it regardless (§13).
   const canPromptHuman = interactiveApprovalEnabled() && interactiveAllowed();
   if (!secrets) {
     if (canPromptHuman) return loginInteractiveForScopes(SCOPES);

@@ -232,6 +232,18 @@ describe("Codex catalog", () => {
     expect(efforts(models[2])).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
+  it("says that tool calls can be parallel for an on value of M365_ALLOW_MULTI_TOOL, and not for an off value (#197)", () => {
+    const parallel = () => codexCatalog([{ id: "claude-sonnet" }]).models[0].supports_parallel_tool_calls;
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_ALLOW_MULTI_TOOL = value;
+      expect(parallel()).toBe(false);
+    }
+    for (const value of ["1", "true", "on", "yes"]) {
+      process.env.M365_ALLOW_MULTI_TOOL = value;
+      expect(parallel()).toBe(true);
+    }
+  });
+
   it("offers a Chat tone's thinking levels, and images only where /v1/models lists them", () => {
     delete process.env.M365_DEFAULT_BACKEND;
     const { models } = codexCatalog([

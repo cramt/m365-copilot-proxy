@@ -236,6 +236,26 @@ describe("GPT-6 Sol routing (#23)", () => {
     expect(toolRequestUsesAgent("Gpt_5_5_Reasoning")).toBe(true);
     expect(toolRequestUsesAgent("Gpt_6_Sol_Reasoning")).toBe(false);
   });
+
+  it("reads M365_FORCE_AGENT's on/off spellings, and leaves anything else to the per-tone rule (#197)", () => {
+    try {
+      for (const value of ["1", "true", "on", "yes"]) {
+        process.env.M365_FORCE_AGENT = value;
+        expect(toolRequestUsesAgent("Claude_Sonnet")).toBe(true);
+        expect(toolRequestUsesAgent("Gpt_6_Sol_Reasoning")).toBe(true);
+      }
+      for (const value of ["0", "false", "off", "no"]) {
+        process.env.M365_FORCE_AGENT = value;
+        expect(toolRequestUsesAgent("Gpt_5_5_Reasoning")).toBe(false);
+      }
+      // A value that says neither is the third state: the tone decides.
+      process.env.M365_FORCE_AGENT = "sometimes";
+      expect(toolRequestUsesAgent("Gpt_5_5_Reasoning")).toBe(true);
+      expect(toolRequestUsesAgent("Claude_Sonnet")).toBe(false);
+    } finally {
+      delete process.env.M365_FORCE_AGENT;
+    }
+  });
 });
 
 describe("GPT-6.1 Sol routing (§27)", () => {
@@ -692,6 +712,25 @@ describe("StreamHub transport routing (§40)", () => {
     expect(getStreamHubScenario()).toEqual({ scenario: "officeweb", licenseType: "Premium" });
     process.env.M365_SCENARIO = "SomeOtherScenario";
     expect(getStreamHubScenario().scenario).toBe("SomeOtherScenario");
+  });
+
+  it("reads Work IQ's off spellings, not only 0 (#197)", () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_WORK_IQ = value;
+      try {
+        expect(getStreamHubScenario().scenario).toBe("OfficeWebPaidCopilot");
+      } finally {
+        delete process.env.M365_WORK_IQ;
+      }
+    }
+    for (const value of ["1", "true", "on", "yes"]) {
+      process.env.M365_WORK_IQ = value;
+      try {
+        expect(getStreamHubScenario().scenario).toBe("officeweb");
+      } finally {
+        delete process.env.M365_WORK_IQ;
+      }
+    }
   });
 
   it("takes the paid scenario with Work IQ off, as the web client's switch does (§64 F182)", () => {

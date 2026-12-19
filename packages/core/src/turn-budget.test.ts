@@ -96,6 +96,15 @@ describe("awaitTurnBudget", () => {
     expect(budgetConfig({ M365_BUDGET_MAX_WAIT_MIN: "90" }).maxWaitMin).toBe(90);
   });
 
+  it("reads M365_AVOID_THROTTLING's off spellings as off, not as any non-zero value (#197)", () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      expect(budgetConfig({ M365_AVOID_THROTTLING: value }).enabled).toBe(false);
+    }
+    for (const value of ["1", "true", "on", "yes"]) {
+      expect(budgetConfig({ M365_AVOID_THROTTLING: value }).enabled).toBe(true);
+    }
+  });
+
   it("is a no-op unless enabled", async () => {
     const { dir } = logDir();
     const res = await awaitTurnBudget({ cfg: cfgFor(dir, { enabled: false }), logged: false, sleep: () => { throw new Error("slept"); } });

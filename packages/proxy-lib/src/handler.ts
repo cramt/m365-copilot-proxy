@@ -8,6 +8,8 @@ import {
   resolveModelRoute,
   createLogger,
   trunc,
+  envFlag,
+  optionalEnvFlag,
   getToneForModel,
   getTurnRouting,
   INCLUDED_SCENARIO,
@@ -321,7 +323,7 @@ const DEFAULT_RUNTIME_CONVERSATION_TTL_MINUTES = 30;
 export function runtimeConversationTtlMs(): number {
   const minutes = Number(process.env.M365_RUNTIME_CONVERSATION_TTL_MINUTES);
   if (Number.isFinite(minutes) && minutes > 0) return minutes * 60_000;
-  return process.env.M365_SAVE_HISTORY === "1" ? conversationTtlMs() : DEFAULT_RUNTIME_CONVERSATION_TTL_MINUTES * 60_000;
+  return envFlag("M365_SAVE_HISTORY") ? conversationTtlMs() : DEFAULT_RUNTIME_CONVERSATION_TTL_MINUTES * 60_000;
 }
 /** How often the pool looks for idle runtime conversations while it holds any. */
 const RUNTIME_SWEEP_MS = 60_000;
@@ -770,7 +772,7 @@ function parseReply(text: string, tools: RequestTools, canAsk = false, upstream 
   const acted = withoutReplyBlocks(text, tools.own, tools.shown, leftOut, lineOf, opened);
   const read = parseToolCalls(acted, tools.own, leftOut);
   const answer = replyToolAnswer(text, read, tools.own, tools.shown);
-  const longAnswers = process.env.M365_LONG_ANSWER_GUARD === "1";
+  const longAnswers = envFlag("M365_LONG_ANSWER_GUARD");
   const whole = unwrapReplyBlocks(text, tools.own, tools.shown);
   // The other reading, for a reply that holds a ```reply block of the synthetic tool, or
   // that is an answer in the tool's JSON form. It has its own cut at a <tool_response>
@@ -837,7 +839,7 @@ function parseReply(text: string, tools: RequestTools, canAsk = false, upstream 
   // Whether two readings pass on the same calls: the first one, or every one with M365_ALLOW_MULTI_TOOL.
   const passSame = (a: ParsedToolCall[], b: ParsedToolCall[]): boolean => {
     const same = (x: ParsedToolCall, y: ParsedToolCall): boolean => x.function.name === y.function.name && x.function.arguments === y.function.arguments;
-    if (!process.env.M365_ALLOW_MULTI_TOOL) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
+    if (!envFlag("M365_ALLOW_MULTI_TOOL")) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
     return a.length === b.length && a.every((call, i) => same(call, b[i]));
   };
   // Whether the handler passes on a call from the lines of a block that never closed, or from the lines after
@@ -1002,7 +1004,7 @@ function readsTwoWays(
   firstAhead: boolean | null = null,
   alone: () => ReturnType<typeof readWithoutReplyTool> | null = () => null,
 ): Asked | "plain" | null {
-  const multi = !!process.env.M365_ALLOW_MULTI_TOOL;
+  const multi = envFlag("M365_ALLOW_MULTI_TOOL");
   const same = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
   // Whether the handler's first call is the first of a reading's tool blocks, the block `asked` not counted.
   const firstWithout = (blocks: ParsedToolCall[], asked: ParsedToolCall): boolean => {
@@ -1357,7 +1359,7 @@ export async function handleChatCompletion(
     liveReasoning?.(delta);
   };
   const reasoningSink = (): ((delta: string) => void) | undefined => {
-    if (process.env.M365_NO_REASONING) return undefined;
+    if (envFlag("M365_NO_REASONING")) return undefined;
     const held = heldReasoning;
     if (held) {
       const turn = held.push("") - 1;
@@ -1495,7 +1497,7 @@ export async function handleChatCompletion(
       // stopping at the tag cost Sonnet 4.6 (`claude-sonnet`, agent-less) 10%
       // more turns (§35 F89).
       // M365_NO_EARLY_STOP=1 waits for the turn to end instead.
-      const earlyStop = hasTools && !process.env.M365_NO_EARLY_STOP ? new AbortController() : null;
+      const earlyStop = hasTools && !envFlag("M365_NO_EARLY_STOP") ? new AbortController() : null;
       const stopAfter = earlyStopAfter();
       // An attempt that sends the whole history, in this one turn or in parts
       // ahead of it, opens the M365 conversation (or re-opens it). Not
@@ -1786,7 +1788,7 @@ export async function handleChatCompletion(
         useToolAgent && !agentFallbackDone &&
         PREMIUM_ONLY_AGENT_TONES.has(tone) &&
         !isAgentRouteAlive(tone) &&
-        process.env.M365_FORCE_AGENT !== "1" &&
+        optionalEnvFlag("M365_FORCE_AGENT") !== true &&
         copilotStream.result?.value === "InternalError" &&
         empty
       ) {
@@ -1849,7 +1851,7 @@ export async function handleChatCompletion(
       // has been streamed yet.
       if (
         (copilotStream.apology || copilotStream.contentOrigin === "Apology") &&
-        hasTools && !disengageRetried && !process.env.M365_NO_DISENGAGE_RETRY
+        hasTools && !disengageRetried && !envFlag("M365_NO_DISENGAGE_RETRY")
       ) {
         disengageRetried = true;
         session.newConversation();
@@ -1882,7 +1884,7 @@ export async function handleChatCompletion(
         // `softened` framing in a FRESH conversation (a Disengaged conversation stays
         // Disengaged). Drops the worst-case disengage ~100%→~4%. Off via
         // M365_NO_DISENGAGE_RETRY.
-        if (hasTools && !disengageRetried && !process.env.M365_NO_DISENGAGE_RETRY) {
+        if (hasTools && !disengageRetried && !envFlag("M365_NO_DISENGAGE_RETRY")) {
           disengageRetried = true;
           session.newConversation();
           // `softened` is the low-override twin of the `<system>`-tagged framings.
@@ -2084,7 +2086,7 @@ export async function handleChatCompletion(
       else if (reply.tagAfterCall) cutFabricated = true;
       return { ...reply, raw };
     };
-    const first = readReply(result.fullText, !process.env.M365_NO_FENCE_RETRY);
+    const first = readReply(result.fullText, !envFlag("M365_NO_FENCE_RETRY"));
     const raw = first.raw;
     log.debug("Raw response (tool mode):", trunc(raw, 1000));
     let { parsed, judged, text: fullText, measured, outside, acted, leftOut, lineOf, twoWays } = first;
@@ -2111,7 +2113,7 @@ export async function handleChatCompletion(
     // For an answer in the JSON form of the synthetic tool the check reads the answer's text, and
     // the text ahead of the block that it names is what the model wrote ahead of that block. The
     // reply as written is one JSON object, which would go out whole as the text beside the call.
-    const unread = twoWays || parsed.hasToolCalls || process.env.M365_NO_FENCE_RETRY ? null : unreadableToolCall(outside, body.tools, raw);
+    const unread = twoWays || parsed.hasToolCalls || envFlag("M365_NO_FENCE_RETRY") ? null : unreadableToolCall(outside, body.tools, raw);
     const unreadable: Asked | null = twoWays ?? (unread && first.jsonAnswer ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) } : unread);
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
@@ -2194,7 +2196,7 @@ export async function handleChatCompletion(
     // them, WITHOUT calling a tool — even though the environment is real (the bench +
     // pi both reproduce this). Re-prompt forcefully in the SAME conversation (one
     // thread, cheap). Disable with M365_NO_CONFAB_RETRY; tune count with M365_CONFAB_RETRIES.
-    const maxConfabRetries = process.env.M365_NO_CONFAB_RETRY
+    const maxConfabRetries = envFlag("M365_NO_CONFAB_RETRY")
       ? 0
       : Number(process.env.M365_CONFAB_RETRIES ?? 1);
     // The model never actually acted if no assistant turn in the history carried a
@@ -2299,7 +2301,7 @@ export async function handleChatCompletion(
       // premature success claim ride along at the end. Keeping only the first
       // call forces a real step-by-step loop where each call reacts to the
       // previous tool_response. Set M365_ALLOW_MULTI_TOOL to restore batching.
-      if (!process.env.M365_ALLOW_MULTI_TOOL && parsed.toolCalls.length > 1) {
+      if (!envFlag("M365_ALLOW_MULTI_TOOL") && parsed.toolCalls.length > 1) {
         log.info(`One-call-per-turn: keeping ${parsed.toolCalls[0].function.name}, dropping ${parsed.toolCalls.length - 1} batched call(s)`);
         droppedCalls = parsed.toolCalls.length - 1;
         parsed.toolCalls = [parsed.toolCalls[0]];
@@ -2350,7 +2352,7 @@ export async function handleChatCompletion(
       // block after the call (parseReply). The usual rules still leave out what
       // follows the call, the answer to a re-ask, and text that tells the user
       // to run the block.
-      const narration = process.env.M365_NO_NARRATION
+      const narration = envFlag("M365_NO_NARRATION")
         ? null
         : toolTurnNarration(acted, body.tools, unwrapReplyBlocks(saidIn, tools.own, tools.shown), saidAhead);
       return { kind: "tools", toolCalls: fixed, narration };

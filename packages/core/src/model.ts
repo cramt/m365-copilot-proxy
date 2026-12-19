@@ -1,4 +1,5 @@
 import { getToken } from "./auth.js";
+import { envFlag } from "./env-flags.js";
 import { CachePersistenceError } from "./storage.js";
 import { getOrCreateAgent } from "./agent.js";
 import { CopilotSession } from "./session.js";
@@ -110,7 +111,7 @@ export class ModelSession implements TurnSession {
     this.resolveToken = options.getToken ?? getToken;
     this.useAgent = options.useAgent !== false;
     this.temporaryChat =
-      options.temporaryChat ?? process.env.M365_SAVE_HISTORY !== "1";
+      options.temporaryChat ?? !envFlag("M365_SAVE_HISTORY");
   }
 
   /** Number of turns completed in this session */
@@ -209,7 +210,7 @@ export class ModelSession implements TurnSession {
     // want the image tool competing with fenced tool-call emission. Opt out with
     // M365_NO_IMAGE_GEN for a pure-text agent-less turn.
     const turnOpts = {
-      generateImages: !agentForTurn && !process.env.M365_NO_IMAGE_GEN,
+      generateImages: !agentForTurn && !envFlag("M365_NO_IMAGE_GEN"),
       images: annotations,
       onReasoning: turn.onReasoning,
       reasoningEffort: turn.reasoningEffort,

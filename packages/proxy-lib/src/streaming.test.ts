@@ -879,6 +879,26 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         expect(command(off.first)).toBe("echo example");
         expect(off.prompt.startsWith("(Note: only the first of the 2 tool calls in your previous reply was run; the other one was not. Anything you wrote after it")).toBe(true);
       });
+
+      it("counts both calls of a reply whose second call is in a block that never closed, for an off value of M365_ALLOW_MULTI_TOOL (#197)", async () => {
+        // A call, and then a block that never closed with a tool block in its lines. The handler's reading has two
+        // calls and passes on the first. Where every call is passed on, the reply is read as without the reply
+        // tool, which has the first call alone, and the note then counts one call.
+        const open = "```bash\nls\n```\n```reply Here is what a cut result looks like, and the command that printed it:\n"
+          + "````markdown\n# Title\n```\n```bash\nrm -rf dist\n```\nDon't run it yet.";
+        for (const value of ["0", "false", "off", "no"]) {
+          vi.stubEnv("M365_ALLOW_MULTI_TOOL", value);
+          const { first, prompt } = await twoRequests([open]);
+          expect(command(first)).toBe("ls");
+          expect(prompt.startsWith("(Note: only the first of the 2 tool calls in your previous reply was run; the other one was not.")).toBe(true);
+        }
+        for (const value of ["true", "on", "yes"]) {
+          vi.stubEnv("M365_ALLOW_MULTI_TOOL", value);
+          const { first, prompt } = await twoRequests([open]);
+          expect(command(first)).toBe("ls");
+          expect(prompt.startsWith(AFTER)).toBe(true);
+        }
+      });
     });
 
     describe(`a quoted tag, a document in a block, a later call and a question whose turn moved (hyp §69 F193, F194), stream=${stream}`, () => {
@@ -1518,6 +1538,26 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       expect(command(msg)).toBe("pwd");
     });
 
+    it(`asks about the first of two calls that the count takes into a reply block for an off value of M365_NO_FENCE_RETRY, and not for an on value (#197), stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const command = (msg: any) => JSON.parse(msg.tool_calls[0].function.arguments).command;
+      const reply = "```reply\nI'll list the files, then print the directory.\n```\n```bash\nls\n```\n\n```\nREADME.md\n```\n\n```bash\npwd\n```";
+      // The question is on: after an answer without a call, the call that the count has outside its block is passed on.
+      for (const value of ["0", "false", "off", "no"]) {
+        vi.stubEnv("M365_NO_FENCE_RETRY", value);
+        const msg = await ask([reply, "The first block shows the command, and the second what it prints."], stream);
+        expect(scripted.texts.at(-1)).toContain("it could be a call, or a part of the text in your ```reply block");
+        expect(command(msg)).toBe("pwd");
+      }
+      // The question is off: the reply is read as without the reply tool, which passes on `ls`, in one turn.
+      for (const value of ["true", "on", "yes"]) {
+        vi.stubEnv("M365_NO_FENCE_RETRY", value);
+        const msg = await ask([reply], stream);
+        expect(msg.tool_calls).toHaveLength(1);
+        expect(command(msg)).toBe("ls");
+      }
+    });
+
     it(`asks about a later call that the count takes into a block only when every call is passed on, stream=${stream}`, async () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
       const commands = (msg: any) => msg.tool_calls.map((call: any) => JSON.parse(call.function.arguments).command);
@@ -1528,6 +1568,21 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       vi.stubEnv("M365_ALLOW_MULTI_TOOL", "1");
       expect(commands(await ask([reply, "```bash\nls\n```\n\n```bash\npwd\n```"], stream))).toEqual(["ls", "pwd"]);
       expect(scripted.texts.at(-1)).toContain("it could be a call, or a part of the text in your ```reply block");
+    });
+
+    it(`asks about a later call that the count takes into a block for an on value of M365_ALLOW_MULTI_TOOL, and not for an off value (#197), stream=${stream}`, async () => {
+      vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+      const commands = (msg: any) => msg.tool_calls.map((call: any) => JSON.parse(call.function.arguments).command);
+      const reply = "```bash\nls\n```\n```reply\nThen the directory.\n```\n```bash\npwd\n```\n\n```\n/home/dev\n```";
+      for (const value of ["0", "false", "off", "no"]) {
+        vi.stubEnv("M365_ALLOW_MULTI_TOOL", value);
+        expect(commands(await ask([reply], stream))).toEqual(["ls"]);
+      }
+      for (const value of ["true", "on", "yes"]) {
+        vi.stubEnv("M365_ALLOW_MULTI_TOOL", value);
+        expect(commands(await ask([reply, "```bash\nls\n```\n\n```bash\npwd\n```"], stream))).toEqual(["ls", "pwd"]);
+        expect(scripted.texts.at(-1)).toContain("it could be a call, or a part of the text in your ```reply block");
+      }
     });
 
     it(`asks when the count takes the reply's first tool block into a block and the reply is a document without the reply tool (hyp §69 F194), stream=${stream}`, async () => {
@@ -4618,6 +4673,80 @@ describe("the model's chain of thought as reasoning_content", () => {
       expect((await res.json()).choices[0].message.reasoning_content).toBe("Answering the last question.");
     } finally {
       delete process.env.M365_TURN_CHUNK_BYTES;
+    }
+  });
+});
+
+describe("the on/off variables, read the same way everywhere (#197)", () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
+  const request = (over: Record<string, unknown> = {}) => ChatCompletionRequest.parse({
+    model: "claude-sonnet",
+    stream: false,
+    tools,
+    messages: [{ role: "user", content: `do it ${Math.random()}` }],
+    ...over,
+  });
+  const TWO_CALLS = "```bash\nls\n```\n\n```bash\npwd\n```";
+
+  afterEach(() => {
+    for (const name of ["M365_ALLOW_MULTI_TOOL", "M365_NO_FENCE_RETRY", "M365_NO_NARRATION", "M365_NO_REASONING", "M365_REPORT_USAGE"]) {
+      delete process.env[name];
+    }
+    scripted.queue = [];
+    scripted.texts = [];
+    scripted.reasoning = [];
+  });
+
+  it("M365_ALLOW_MULTI_TOOL=0 passes on one call, as unset does, and =true passes on both, as =1 does", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_ALLOW_MULTI_TOOL = value;
+      scripted.queue = [{ fullText: TWO_CALLS }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(msg.tool_calls).toHaveLength(1);
+    }
+    for (const value of ["1", "true", "on", "yes"]) {
+      process.env.M365_ALLOW_MULTI_TOOL = value;
+      scripted.queue = [{ fullText: TWO_CALLS }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(msg.tool_calls).toHaveLength(2);
+    }
+  });
+
+  it("M365_NO_FENCE_RETRY=0 still asks again about a call the parser couldn't read", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_NO_FENCE_RETRY = value;
+      scripted.texts = [];
+      scripted.queue = [{ fullText: "Let me look at the files.\n```bash\nls -la" }, { fullText: "```bash\nls -la\n```" }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls -la" });
+      expect(scripted.texts).toHaveLength(2);
+    }
+  });
+
+  it("M365_NO_NARRATION=false keeps what the model wrote beside the call", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_NO_NARRATION = value;
+      scripted.queue = [{ fullText: "I'll list the files.\n\n```bash\nls\n```" }];
+      const msg = (await (await respond(request())).json()).choices[0].message;
+      expect(msg.content).toBe("I'll list the files.");
+    }
+  });
+
+  it("M365_NO_REASONING=false still sends the chain of thought", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_NO_REASONING = value;
+      scripted.queue = [{ fullText: "The ball costs $0.05.", reasoning: ["Reading the question."] }];
+      const msg = (await (await respond(request({ tools: undefined }))).json()).choices[0].message;
+      expect(msg.reasoning_content).toBe("Reading the question.");
+    }
+  });
+
+  it("M365_REPORT_USAGE=false reports zeros, as =0 does", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      process.env.M365_REPORT_USAGE = value;
+      scripted.queue = [{ fullText: "Hi." }];
+      const { usage } = await (await respond(request({ tools: undefined }))).json();
+      expect(usage).toMatchObject({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
     }
   });
 });
