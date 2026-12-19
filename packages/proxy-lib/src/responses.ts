@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { defaultBackend, resolveModelRoute, thinkingLevelsForModel } from "@m365-copilot/core";
+import { defaultBackend, envFlag, resolveModelRoute, thinkingLevelsForModel } from "@m365-copilot/core";
 import { z } from "zod/v4";
 import { chatEvents, estimateTokens, gatewayModelId, randomId, sseFrame, type ChatUsage } from "./chat-events.js";
 import { handleChatCompletion, type SessionPool } from "./handler.js";
@@ -465,7 +465,7 @@ export function codexModelEntry(
     supports_search_tool: false,
     truncation_policy: { mode: "tokens", limit: 10_000 },
     // One tool call per turn unless M365_ALLOW_MULTI_TOOL: say so, and Codex asks for one at a time.
-    supports_parallel_tool_calls: !!process.env.M365_ALLOW_MULTI_TOOL,
+    supports_parallel_tool_calls: envFlag("M365_ALLOW_MULTI_TOOL"),
     supports_image_detail_original: false,
     // What /v1/models says (Chat takes images, the agent runtime's turns don't yet), else by backend.
     input_modalities: opts.inputModalities ?? (runtime ? ["text"] : ["text", "image"]),

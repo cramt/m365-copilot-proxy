@@ -839,7 +839,7 @@ function parseReply(text: string, tools: RequestTools, canAsk = false, upstream 
   // Whether two readings pass on the same calls: the first one, or every one with M365_ALLOW_MULTI_TOOL.
   const passSame = (a: ParsedToolCall[], b: ParsedToolCall[]): boolean => {
     const same = (x: ParsedToolCall, y: ParsedToolCall): boolean => x.function.name === y.function.name && x.function.arguments === y.function.arguments;
-    if (!process.env.M365_ALLOW_MULTI_TOOL) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
+    if (!envFlag("M365_ALLOW_MULTI_TOOL")) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
     return a.length === b.length && a.every((call, i) => same(call, b[i]));
   };
   // Whether the handler passes on a call from the lines of a block that never closed, or from the lines after
@@ -1004,7 +1004,7 @@ function readsTwoWays(
   firstAhead: boolean | null = null,
   alone: () => ReturnType<typeof readWithoutReplyTool> | null = () => null,
 ): Asked | "plain" | null {
-  const multi = !!process.env.M365_ALLOW_MULTI_TOOL;
+  const multi = envFlag("M365_ALLOW_MULTI_TOOL");
   const same = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
   // Whether the handler's first call is the first of a reading's tool blocks, the block `asked` not counted.
   const firstWithout = (blocks: ParsedToolCall[], asked: ParsedToolCall): boolean => {
@@ -2086,7 +2086,7 @@ export async function handleChatCompletion(
       else if (reply.tagAfterCall) cutFabricated = true;
       return { ...reply, raw };
     };
-    const first = readReply(result.fullText, !process.env.M365_NO_FENCE_RETRY);
+    const first = readReply(result.fullText, !envFlag("M365_NO_FENCE_RETRY"));
     const raw = first.raw;
     log.debug("Raw response (tool mode):", trunc(raw, 1000));
     let { parsed, judged, text: fullText, measured, outside, acted, leftOut, lineOf, twoWays } = first;
