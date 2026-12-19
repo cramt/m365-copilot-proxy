@@ -151,7 +151,7 @@ describe("every read of an on/off variable goes through the helper (#197)", () =
 
   it("has no direct process.env read of a variable that the helper reads elsewhere", () => {
     const files = sources(packages).map((file) => ({ file: relative(packages, file), text: readFileSync(file, "utf8") }));
-    const names = new Set(files.flatMap(({ text }) => [...text.matchAll(/\b(?:envFlag|optionalEnvFlag)\("(M365_[A-Z0-9_]+)"/g)].map((m) => m[1])));
+    const names = new Set(files.flatMap(({ text }) => [...text.matchAll(/\b(?:envFlag|optionalEnvFlag)\(["'](M365_[A-Z0-9_]+)["']/g)].map((m) => m[1])));
     expect(names.size).toBeGreaterThan(20);
     const direct = files.flatMap(({ file, text }) =>
       [...text.matchAll(/\benv(?:\.|\[["'])(M365_[A-Z0-9_]+)/g)].filter((m) => names.has(m[1])).map((m) => `${file}: ${m[1]}`));
