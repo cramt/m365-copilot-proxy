@@ -822,6 +822,13 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         expect(prompt).not.toContain("(Note:");
       });
 
+      it("reports the invented result despite an earlier tag before the call", async () => {
+        const reply = "Results use <tool_response>.\n\n```reply\nListing files.\n```\n\n```bash\nls\n```\n<tool_response>invented";
+        const { first, prompt } = await twoRequests([reply]);
+        expect(command(first)).toBe("ls");
+        expect(prompt).toContain("including the <tool_response> you wrote yourself, did not happen");
+      });
+
       it("finds the call after a block with words on its opening line", async () => {
         // The scanner reads that line as prose and finds no call in the reply as written. The note measures the
         // text after the call that was read.
@@ -3368,6 +3375,15 @@ describe("stopping a turn that writes its own <tool_response> (early stop)", () 
     expect(scripted.stoppedAfter).toBe(n);
     expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
   });
+
+  it.each(["Results use <tool_response>.\n\n", "```text\n<tool_response>example</tool_response>\n```\n\n"])(
+    "counts from the split result after the call despite an earlier tag in %s", async (prefix) => {
+      const msg = await toolTurn([prefix, ...runaway]);
+      expect(scripted.stoppedAfter).toBe(1 + deltasUntil(runaway, 2000));
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
+    },
+  );
 
   it("stops at the tag itself under M365_EARLY_STOP_AFTER=0, even split across deltas", async () => {
     const msg = await toolTurn(short, true, { M365_EARLY_STOP_AFTER: "0" });

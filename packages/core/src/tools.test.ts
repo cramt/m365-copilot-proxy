@@ -1639,6 +1639,15 @@ describe("truncateAtFabricatedToolResponse (a self-written <tool_response> is a 
     expect(isProseDocument(parseToolCalls(fabricated, [bash]))).toBe(true);
   });
 
+  it("skips an earlier tag before a call and stops at the first result after it", async () => {
+    const { truncateAtFabricatedToolResponse } = await import("./tools.js");
+    const head = "Results use <tool_response>.\n\n```bash\nls\n```";
+    const reply = head + "\n<tool_result>invented</tool_result>\n<tool_response>more";
+    expect(truncateAtFabricatedToolResponse(head, [bash])).toBe(head);
+    expect(truncateAtFabricatedToolResponse(reply, [bash])).toBe(head);
+    expect(truncateAtFabricatedToolResponse(reply)).toBe(head);
+  });
+
   it("also stops at a <tool_result> tag", async () => {
     const { truncateAtFabricatedToolResponse } = await import("./tools.js");
     expect(truncateAtFabricatedToolResponse("```bash\nls\n```\n<tool_result>\nx\n</tool_result>", [bash])).toBe("```bash\nls\n```");

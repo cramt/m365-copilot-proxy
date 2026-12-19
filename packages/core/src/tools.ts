@@ -676,7 +676,7 @@ export function looksLikeConfabulation(text: string | null): boolean {
 
 // A tool result the MODEL wrote. The proxy is the only thing that sends
 // <tool_response> blocks, so one in the model's own output is invented.
-const SELF_WRITTEN_RESULT = /<tool_(?:response|result)\b/i;
+const SELF_WRITTEN_RESULT = /<tool_(?:response|result)\b/gi;
 const ANY_FENCE = /```[A-Za-z0-9_.-]+[ \t]*\r?\n[\s\S]*?```/;
 
 /**
@@ -719,24 +719,31 @@ export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[]
 
 /** Where the stop sequence starts in `text` (see truncateAtFabricatedToolResponse), or -1. */
 export function fabricatedToolResponseAt(text: string, tools?: ToolDef[], shown?: ToolDef[]): number {
-  const i = text.search(SELF_WRITTEN_RESULT);
-  if (i < 0) return -1;
-  if (!tools || tools.length === 0) return ANY_FENCE.test(text.slice(0, i)) ? i : -1;
+  if (text.search(SELF_WRITTEN_RESULT) < 0) return -1;
+  if (!tools?.length) {
+    const fence = ANY_FENCE.exec(text);
+    if (!fence) return -1;
+    const end = fence.index + fence[0].length;
+    for (const { index } of text.matchAll(SELF_WRITTEN_RESULT)) {
+      if (index >= end) return index;
+    }
+    return -1;
+  }
   const lineOf: number[] = [];
   const acted = withoutReplyBlocks(text, tools, shown, undefined, lineOf);
-  // Where no ```reply block of the synthetic tool is left out of the reply or changed, the tag is its first one.
-  let cut = i;
-  if (acted !== text) {
-    const at = acted.search(SELF_WRITTEN_RESULT);
-    if (at < 0 || !parseToolCalls(acted.slice(0, at), tools).hasToolCalls) return -1;
-    cut = offsetInWritten(acted, at, text, lineOf);
+  // A mention or example before the call must not hide the model's later result.
+  for (const { index } of acted.matchAll(SELF_WRITTEN_RESULT)) {
+    let cut = index;
+    if (acted !== text) {
+      if (!parseToolCalls(acted.slice(0, index), tools).hasToolCalls) continue;
+      cut = offsetInWritten(acted, index, text, lineOf);
+    }
+    // Cutting a reply block can change which fences belong to it. Check the
+    // original prefix as the handler will read it, too.
+    const head = withoutReplyBlocks(text.slice(0, cut), tools, shown);
+    if (parseToolCalls(head, tools).hasToolCalls) return cut;
   }
-  // The reply cut there is what the handler reads next, so the call is looked for in it, read the same way.
-  // The cut reply and the whole one can differ in where a ```reply block ends: a tilde block that opens ahead
-  // of the tag and closes after it is skipped whole in the whole reply, and in the cut one its backtick fences
-  // are counted. The cut reply is then an answer without a call, and no tag in it follows a call of it.
-  const head = text.slice(0, cut);
-  return parseToolCalls(withoutReplyBlocks(head, tools, shown), tools).hasToolCalls ? cut : -1;
+  return -1;
 }
 
 /**
