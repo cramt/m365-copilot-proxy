@@ -715,7 +715,7 @@ export function getStreamHubScenario(): ScenarioRouting {
  * built-in BizChat entry (`bizchat-as-gpt-scenario`, session.ts). With Work IQ on,
  * the client's default and the proxy's, M365 searches the user's work files
  * (OneDrive, SharePoint) on its own and answers from them, other people's
- * documents included (hypotheses §64 F182). On unless set to 0/off/false.
+ * documents included (hypotheses §64 F182). On unless set to 0/false/off/no.
  */
 export function workIqEnabled(): boolean {
   return envFlag("M365_WORK_IQ", true);

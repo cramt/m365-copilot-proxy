@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { envFlag, setEnvFlagWarningSink } from "./env-flags.js";
+import { envFlag, setEnvFlagWarningSink, warnOnStderr } from "./env-flags.js";
 
 const CONFIG_DIR = join(homedir(), ".config", "opencode-m365");
 // M365_LOG_FILE and M365_FRAME_DIR are relative to CONFIG_DIR (an absolute path
@@ -150,11 +150,18 @@ export function fileLoggingEnabled(): boolean {
 // A value that is neither an on/off spelling nor unset reads as the option's
 // default, and the proxy says so once (env-flags.ts): on stderr always, since
 // that is where a launcher's log gets it, and in the debug log when it is on.
+// A warning about one of the three variables below is produced before `enabled`
+// is assigned, so it is kept and written once all three have been read.
+const early: string[] = [];
+let settled = false;
 setEnvFlagWarningSink((message) => {
-  process.stderr.write(`[m365-copilot-proxy] ${message}\n`);
-  write("WARN", "config", message);
+  warnOnStderr(message);
+  if (settled) write("WARN", "config", message);
+  else early.push(message);
 });
 
 trace = envFlag("M365_TRACE");
 enabled = envFlag("M365_DEBUG") || trace;
 stdoutEnabled = envFlag("M365_LOG_STDOUT");
+settled = true;
+for (const message of early) write("WARN", "config", message);

@@ -152,6 +152,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
 
 - ESM with `.js`-suffixed relative imports (tsdown/Node ESM). Keep that convention.
 - Zod for boundary validation. No `console.log` in library code — use `createLogger`.
+- Read an on/off variable (`M365_…=1`) with `envFlag` or `optionalEnvFlag`
+  (`packages/core/src/env-flags.ts`), not from `process.env`: a truthiness test reads `0` and
+  `false` as on (#197). A test in `env-flags.test.ts` fails on a direct read of a variable that
+  the helper reads elsewhere.
 - `vitest run` skips live tests unless `M365_LIVE=1` (see `describe.skipIf`).
 
 ## Running against real M365 (important)

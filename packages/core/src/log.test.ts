@@ -206,3 +206,69 @@ describe("rolling window over the debug log (M365_LOG_MAX_BYTES)", () => {
     }
   });
 });
+
+describe("the logging switches are on/off variables (#197)", () => {
+  const dirs: string[] = [];
+  function tempLog(): string {
+    const dir = mkdtempSync(join(tmpdir(), "m365-log-"));
+    dirs.push(dir);
+    return join(dir, "debug.log");
+  }
+  afterEach(() => {
+    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+    vi.doUnmock("node:fs");
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("reads 0, false, off and no as off for M365_DEBUG and M365_TRACE", async () => {
+    for (const value of ["0", "false", "off", "no"]) {
+      const log = tempLog();
+      const m = await load({ M365_DEBUG: value, M365_TRACE: value, M365_LOG_STDOUT: undefined, M365_LOG_FILE: log });
+      m.createLogger("test").info("a line");
+      expect(m.fileLoggingEnabled()).toBe(false);
+      expect(existsSync(log)).toBe(false);
+      expect(m.trunc("abcdef", 3)).toBe("abc");
+    }
+  });
+
+  it("reads 0, false, off and no as off for M365_LOG_STDOUT", async () => {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    for (const value of ["0", "false", "off", "no"]) {
+      const m = await load({ M365_DEBUG: "1", M365_TRACE: undefined, M365_LOG_STDOUT: value, M365_LOG_FILE: tempLog() });
+      m.createLogger("test").info("a line");
+    }
+    expect(stdout).not.toHaveBeenCalled();
+    const m = await load({ M365_DEBUG: "1", M365_TRACE: undefined, M365_LOG_STDOUT: "yes", M365_LOG_FILE: tempLog() });
+    m.createLogger("test").info("a line");
+    expect(stdout).toHaveBeenCalledTimes(1);
+  });
+
+  // M365_TRACE and M365_DEBUG are read before the log is known to be on, and
+  // log.ts keeps their warnings until then (#203 wrote them to stderr only).
+  it("writes the warning about an unreadable one to stderr, and to the debug log when the log is on", async () => {
+    const stderr: string[] = [];
+    vi.doMock("node:fs", async (importOriginal) => {
+      const fs = await importOriginal<typeof import("node:fs")>();
+      // The line for stderr is collected here instead of printed among the test results.
+      const writeSync = (...args: unknown[]) =>
+        args[0] === 2 ? stderr.push(String(args[1])) : (fs.writeSync as (...a: unknown[]) => number)(...args);
+      return { ...fs, writeSync };
+    });
+    const cases = [
+      { name: "M365_TRACE", env: { M365_DEBUG: "1", M365_TRACE: "verbose", M365_LOG_STDOUT: undefined }, logOn: true },
+      { name: "M365_DEBUG", env: { M365_DEBUG: "verbose", M365_TRACE: "1", M365_LOG_STDOUT: undefined }, logOn: true },
+      { name: "M365_LOG_STDOUT", env: { M365_DEBUG: "1", M365_TRACE: undefined, M365_LOG_STDOUT: "verbose" }, logOn: true },
+      { name: "M365_DEBUG", env: { M365_DEBUG: "verbose", M365_TRACE: undefined, M365_LOG_STDOUT: undefined }, logOn: false },
+    ];
+    for (const { name, env, logOn } of cases) {
+      const log = tempLog();
+      await load({ ...env, M365_LOG_FILE: log });
+      const warning = `${name}="verbose" is not an on/off value (use 1/true/on/yes or 0/false/off/no); ignoring it`;
+      expect(stderr.splice(0)).toEqual([`[m365-copilot-proxy] ${warning}\n`]);
+      const logged = existsSync(log) ? readFileSync(log, "utf8") : "";
+      if (logOn) expect(logged).toContain(`[WARN] [config] ${warning}\n`);
+      else expect(logged).toBe("");
+    }
+  });
+});
