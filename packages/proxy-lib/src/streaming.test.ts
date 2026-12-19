@@ -595,6 +595,50 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       expect((await send(answer(ceiling))).finish).toBe("length");
     });
 
+    // pi reads a "length" stop below its own output limit as a context overflow: it drops the
+    // answer, and under `pi -p` it prints nothing (Dec 14 2026, a 12,151-char review lost).
+    it.skipIf(!(ceiling >= 100))(`reports the client's output limit as reached on a "length" answer, stream=${stream}`, async () => {
+      const send = async (reply: string, limits: { max_completion_tokens?: number; max_tokens?: number }, askUsage = true) => {
+        scripted.queue = [{ fullText: reply }];
+        const response = await handleChatCompletion(ChatCompletionRequest.parse({
+          model: "gpt-5.6-think-deeper", stream, ...limits,
+          ...(stream && askUsage ? { stream_options: { include_usage: true } } : {}),
+          messages: [{ role: "user", content: "write the review" }],
+        }), new SessionPool());
+        if (!stream) {
+          const json = await response.json();
+          return { finish: json.choices[0].finish_reason, completion: json.usage.completion_tokens, content: json.choices[0].message.content };
+        }
+        const chunks = (await response.text()).split("\n")
+          .filter(line => line.startsWith("data: ") && line !== "data: [DONE]")
+          .map(line => JSON.parse(line.slice(6)));
+        return {
+          finish: chunks.map(chunk => chunk.choices?.[0]?.finish_reason).filter(Boolean).at(-1),
+          completion: chunks.map(chunk => chunk.usage?.completion_tokens).filter(n => n !== undefined).at(-1),
+          content: chunks.map(chunk => chunk.choices?.[0]?.delta?.content ?? "").join(""),
+        };
+      };
+      const long = "A".repeat(ceiling + 151);
+      const cut = await send(long, { max_completion_tokens: 16384 });
+      expect(cut.finish).toBe("length");
+      expect(cut.completion).toBe(16384);
+      expect(cut.content).toBe(long);
+      // The older name of the same limit.
+      expect((await send(long, { max_tokens: 9000 })).completion).toBe(9000);
+      // Usage not asked for (pi with supportsUsageInStreaming:false): a "length" answer still carries it.
+      expect((await send(long, { max_completion_tokens: 16384 }, false)).completion).toBe(16384);
+      if (stream) expect((await send("A short answer.", { max_completion_tokens: 16384 }, false)).completion).toBeUndefined();
+      // No limit asked: the estimate stands.
+      expect((await send(long, {})).completion).toBeLessThan(16384);
+      // An answer under the ceiling keeps its estimate.
+      const short = await send("A short answer.", { max_completion_tokens: 16384 });
+      expect(short.finish).toBe("stop");
+      expect(short.completion).toBeLessThan(100);
+      // M365_REPORT_USAGE=0 keeps its zeros, limit or not.
+      vi.stubEnv("M365_REPORT_USAGE", "0");
+      expect((await send(long, { max_completion_tokens: 16384 })).completion).toBe(0);
+    });
+
     it(`forces a call after a give-up written in a reply block, stream=${stream}`, async () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
       vi.stubEnv("M365_NO_CONFAB_RETRY", "");
