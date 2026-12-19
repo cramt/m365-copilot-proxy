@@ -18,6 +18,8 @@
  * "unset" is a value of its own (`M365_FORCE_AGENT`).
  */
 
+import { writeSync } from "node:fs";
+
 /** Values that turn an option on. */
 const ON = new Set(["1", "true", "on", "yes"]);
 /** Values that turn an option off. */
@@ -39,10 +41,26 @@ export function parseEnvFlag(raw: string | undefined): boolean | undefined {
 }
 
 /**
+ * One line on the proxy's stderr, written to the descriptor with its failure
+ * ignored. When stderr is a pipe whose reader has exited, a write through
+ * `process.stderr` fails with an `error` event that nothing handles: an
+ * in-process proxy exits, and in the standalone server Nitro's handler for
+ * uncaught exceptions writes the error to stderr, which fails again, without
+ * end. `console.error` ignores the first such failure only.
+ */
+export function warnOnStderr(message: string): void {
+  try {
+    writeSync(2, `[m365-copilot-proxy] ${message}\n`);
+  } catch {
+    // Nothing reads stderr, or its pipe is full: the line is dropped.
+  }
+}
+
+/**
  * Where a warning about an unreadable value goes: the proxy's stderr by
  * default, and the debug log too once `log.ts` has registered its sink.
  */
-let warnSink: (message: string) => void = (message) => process.stderr.write(`[m365-copilot-proxy] ${message}\n`);
+let warnSink: (message: string) => void = warnOnStderr;
 
 /** Route warnings about unreadable values somewhere other than stderr. */
 export function setEnvFlagWarningSink(sink: (message: string) => void): void {
