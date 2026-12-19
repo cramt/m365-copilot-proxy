@@ -363,6 +363,11 @@ export class TurnTextComposer {
     this.texts.set(id, text);
   }
 
+  /** Whether message `id` has any text yet. */
+  hasText(id: string): boolean {
+    return (this.texts.get(id) ?? "").length > 0;
+  }
+
   get text(): string {
     return [...this.texts.values()].filter((t) => t.length > 0).join("\n\n");
   }
@@ -1347,8 +1352,16 @@ export class CopilotSession {
             if (m.messageId) answerMessageIds.add(m.messageId);
             const text = cursorId && m.messageId === cursorId ? cursorBaseText(m, msgUpdate.data.cursor?.j) : m.text;
             if (typeof text !== "string") continue;
-            if (streamHub && cursorId && m.messageId === cursorId) {
-              composer.restart(cursorId, text);
+            // Since Dec 2026 Chathub also restates a message as empty at a second
+            // cursor and then re-sends its whole text as deltas, as StreamHub does;
+            // folding the empty restatement in doubled every reply ("PING7PING7").
+            // Only an empty restatement of a message that has text restarts it on
+            // Chathub: a shorter non-empty one may be M365's bracket stripping,
+            // which the deltas continue past (restoreStrippedBrackets).
+            const isCursorMsg = !!cursorId && m.messageId === cursorId;
+            const chathubRestart = !streamHub && isCursorMsg && text === "" && composer.hasText(cursorId);
+            if ((streamHub && isCursorMsg) || chathubRestart) {
+              composer.restart(cursorId!, text);
               advance(composer.text);
             } else if (text) {
               composer.snapshot(m.messageId, text);
