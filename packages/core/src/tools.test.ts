@@ -1602,6 +1602,9 @@ describe("truncateAtFabricatedToolResponse and an answer in a reply block (hyp Â
     expect(parseToolCalls(reply.slice(0, tag), [bash]).hasToolCalls).toBe(true);
     expect(withoutReplyBlocks(reply.slice(0, tag), [bash])).toBe("");
     expect(fabricatedToolResponseAt(reply, [bash])).toBe(-1);
+    // When a real call and its invented result follow that tilde block, the earlier tag is skipped and the later one cuts.
+    const withCall = reply + "\n\n```bash\nls\n```\n<tool_response>invented</tool_response>";
+    expect(fabricatedToolResponseAt(withCall, [bash])).toBe(withCall.lastIndexOf("<tool_response"));
     // Without the option the reply is read as it is, and the head holds the call.
     vi.stubEnv("M365_INJECT_REPLY_TOOL", "");
     expect(fabricatedToolResponseAt(reply, [bash])).toBe(tag);
@@ -1646,6 +1649,44 @@ describe("truncateAtFabricatedToolResponse (a self-written <tool_response> is a 
     expect(truncateAtFabricatedToolResponse(head, [bash])).toBe(head);
     expect(truncateAtFabricatedToolResponse(reply, [bash])).toBe(head);
     expect(truncateAtFabricatedToolResponse(reply)).toBe(head);
+  });
+
+  it("skips a tag inside a tool call body and still cuts at a result after the call", async () => {
+    const { truncateAtFabricatedToolResponse } = await import("./tools.js");
+    const call = '```bash\necho "<tool_response>x</tool_response>"\n```';
+    expect(truncateAtFabricatedToolResponse(call, [bash])).toBe(call);
+    expect(truncateAtFabricatedToolResponse(call + "\n<tool_response>invented</tool_response>", [bash])).toBe(call);
+  });
+
+  it("skips an earlier mention before an unclosed tool call ended by a native closer", async () => {
+    const { truncateAtFabricatedToolResponse } = await import("./tools.js");
+    const head = "Results use <tool_response>.\n\n```bash\nls\n</invoke>";
+    expect(truncateAtFabricatedToolResponse(head + "\n<tool_response>invented</tool_response>", [bash])).toBe(head);
+    // Even if a stray closing fence appears after the invented result.
+    expect(truncateAtFabricatedToolResponse(head + "\n<tool_response>invented</tool_response>\n```", [bash])).toBe(head);
+    // Nested inside an unclosed non-tool fence (#139).
+    const nested = "Results use <tool_response>.\n\n```python\nx = 1\n```bash\nls\n</invoke>";
+    expect(truncateAtFabricatedToolResponse(nested + "\n<tool_response>invented</tool_response>", [bash])).toBe(nested);
+    expect(truncateAtFabricatedToolResponse(nested + "\n<tool_response>invented</tool_response>\n```", [bash])).toBe(nested);
+  });
+
+  it("does not cut inside a closed non-tool block with a glued closer and embedded example", async () => {
+    const { truncateAtFabricatedToolResponse, parseToolCalls } = await import("./tools.js");
+    const block = "```markdown\nExample: echo hi```\n```bash\nls\n```\n<tool_response>ex</tool_response>\n```";
+    const withLead = "Results use <tool_response>.\n\n" + block;
+    expect(parseToolCalls(block, [bash]).hasToolCalls).toBe(false);
+    expect(parseToolCalls(withLead, [bash]).hasToolCalls).toBe(false);
+    expect(truncateAtFabricatedToolResponse(block, [bash])).toBe(block);
+    expect(truncateAtFabricatedToolResponse(withLead, [bash])).toBe(withLead);
+  });
+
+  it("handles repeated <tool_response> tags without a preceding call in linear time", async () => {
+    const plain = "<tool_response>\n".repeat(2000);
+    const closedNested = "```python\n```bash\nls\n```\n" + "</invoke>\n<tool_response>\n".repeat(1000);
+    const t0 = performance.now();
+    expect(fabricatedToolResponseAt(plain, [bash], [bash])).toBe(-1);
+    expect(fabricatedToolResponseAt(closedNested, [bash], [bash])).toBe(-1);
+    expect(performance.now() - t0).toBeLessThan(250);
   });
 
   it("also stops at a <tool_result> tag", async () => {
