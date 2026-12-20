@@ -261,15 +261,22 @@ describe("CopilotSession over StreamHub", () => {
   });
 });
 
-describe("CopilotSession over Chathub (#134 Cause 1)", () => {
+describe("CopilotSession over Chathub", () => {
   beforeAll(() => { process.env.M365_TRANSPORT = "chathub"; });
   afterAll(() => { delete process.env.M365_TRANSPORT; });
   afterEach(() => { fake.state.sockets.length = 0; });
 
   const chathubUpdate = (arg: object) => ({ type: 1, target: "update", arguments: [arg] });
+  const chathubMsg = (text: string, id = "m1") => ({
+    author: "bot",
+    text,
+    messageId: id,
+    contentOrigin: "DeepLeo",
+    adaptiveCards: [{ type: "AdaptiveCard", version: "1.0", body: [{ type: "TextBlock", text, wrap: true }] }],
+  });
   const chathubDone = (text: string, id = "m1") => ({ type: 2, item: { result: { value: "Success" }, messages: [{ author: "bot", text, messageId: id }] } });
 
-  it("bases cursor deltas on card text when Chathub puts a leading '(' or '<' in m.text", async () => {
+  it("bases cursor deltas on card text when Chathub puts a leading '(' or '<' in m.text (#134 Cause 1)", async () => {
     const first = await turn(new CopilotSession(), [
       chathubUpdate({ cursor: cursor("m1"), messages: [{ author: "bot", text: "(", messageId: "m1", adaptiveCards: [{ body: [{ text: "" }] }] }] }),
       chathubUpdate({ writeAtCursor: "(3" }),
@@ -287,6 +294,94 @@ describe("CopilotSession over Chathub (#134 Cause 1)", () => {
     ]);
     expect(second.stream.fullText).toBe("<document>notlar.docx</document>");
     expect(second.streamed.join("")).toBe("<document>notlar.docx</document>");
+  });
+
+  it("takes a reply once when a second cursor restates it empty and deltas re-send it (live 2026-12-19, #225)", async () => {
+    // Live gpt-5.5 shape: head snapshot, delta, empty second cursor, full-text delta, final snapshot.
+    const withDelta = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("PING")] }),
+      chathubUpdate({ writeAtCursor: "7" }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: "PING7" }),
+      chathubUpdate({ messages: [chathubMsg("PING7")], isLastUpdate: true }),
+      chathubDone("PING7"),
+    ]);
+    expect(withDelta.streamed.join("")).toBe("PING7");
+    expect(withDelta.stream.fullText).toBe("PING7");
+
+    // Live claude-opus-5.5 shape (#225): full head snapshot with 0 prior deltas, empty second cursor, full-text delta.
+    const zeroPriorDeltas = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("PING7")] }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: "PING7" }),
+      chathubUpdate({ messages: [chathubMsg("PING7")], isLastUpdate: true }),
+      chathubDone("PING7"),
+    ]);
+    expect(zeroPriorDeltas.streamed.join("")).toBe("PING7");
+    expect(zeroPriorDeltas.stream.fullText).toBe("PING7");
+  });
+
+  it("streams only the new suffix when the re-sent delta after an empty second cursor extends earlier text", async () => {
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("Every evening, ")] }),
+      chathubUpdate({ writeAtCursor: "Mara climbed" }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: "Every evening, Mara climbed the stairs." }),
+      chathubUpdate({ messages: [chathubMsg("Every evening, Mara climbed the stairs.")], isLastUpdate: true }),
+      chathubDone("Every evening, Mara climbed the stairs."),
+    ]);
+    expect(streamed).toEqual(["Every evening, ", "Mara climbed", " the stairs."]);
+    expect(stream.fullText).toBe("Every evening, Mara climbed the stairs.");
+  });
+
+  it("preserves [word]: tokens stripped from isLastUpdate after an empty second cursor (live 2026-12-20)", async () => {
+    // Live claude-opus-5.5 shape: deltas carry `[idx]:\n    `, empty second cursor,
+    // re-sent delta carries the unstripped text, and isLastUpdate strips `[idx]:\n    `.
+    const full = "(alpha)\n$u = [regex]::Replace($c, '3000', '8080')\nfor node in buckets[idx]:\n    print(node)";
+    const stripped = "(alpha)\n$u = [regex]::Replace($c, '3000', '8080')\nfor node in bucketsprint(node)";
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("(alpha)\n$u")] }),
+      chathubUpdate({ writeAtCursor: " = [regex]::Repl" }),
+      chathubUpdate({ writeAtCursor: "ace($c, '3000'," }),
+      chathubUpdate({ writeAtCursor: " '8080')\nfor node in" }),
+      chathubUpdate({ writeAtCursor: " buckets[idx]:" }),
+      chathubUpdate({ writeAtCursor: "\n    print(node)" }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: full }),
+      chathubUpdate({ messages: [chathubMsg(stripped)], isLastUpdate: true }),
+      chathubDone(stripped),
+    ]);
+    expect(streamed.join("")).toBe(full);
+    expect(stream.fullText).toBe(full);
+  });
+
+  it("does not restart on a shorter non-empty second cursor so deltas continue past stripped text", async () => {
+    // The continuation after the shorter non-empty cursor exceeds the 8 stripped
+    // characters (`[regex]:`), so restarting there would let the stripped run
+    // outgrow the earlier run and lose `[regex]:` in `finalText` as well as stop
+    // streaming the continuation.
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("$u = [regex]::Replace($c, ")] }),
+      chathubUpdate({ writeAtCursor: "'3000', " }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("$u = :Replace($c, '3000', ")] }),
+      chathubUpdate({ writeAtCursor: "'8080')\nSet-Content f $u" }),
+      chathubDone("$u = :Replace($c, '3000', '8080')\nSet-Content f $u"),
+    ]);
+    expect(streamed).toEqual(["$u = [regex]::Replace($c, ", "'3000', ", "'8080')\nSet-Content f $u"]);
+    expect(stream.fullText).toBe("$u = [regex]::Replace($c, '3000', '8080')\nSet-Content f $u");
+  });
+
+  it("restarts only the targeted message when an empty second cursor arrives on a multi-message turn", async () => {
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("Checking files.", "m1")] }),
+      chathubUpdate({ cursor: cursor("m2"), messages: [chathubMsg("```bash\nls", "m2")] }),
+      chathubUpdate({ cursor: cursor("m2"), messages: [chathubMsg("", "m2")] }),
+      chathubUpdate({ writeAtCursor: "```bash\nls\n```" }),
+      chathubUpdate({ messages: [chathubMsg("Checking files.", "m1"), chathubMsg("```bash\nls\n```", "m2")], isLastUpdate: true }),
+      chathubDone("```bash\nls\n```", "m2"),
+    ]);
+    expect(streamed).toEqual(["Checking files.", "\n\n```bash\nls", "\n```"]);
+    expect(stream.fullText).toBe("Checking files.\n\n```bash\nls\n```");
   });
 });
 
