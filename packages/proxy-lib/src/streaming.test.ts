@@ -822,6 +822,13 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         expect(prompt).not.toContain("(Note:");
       });
 
+      it("reports the invented result despite an earlier tag before the call", async () => {
+        const reply = "Results use <tool_response>.\n\n```reply\nListing files.\n```\n\n```bash\nls\n```\n<tool_response>invented";
+        const { first, prompt } = await twoRequests([reply]);
+        expect(command(first)).toBe("ls");
+        expect(prompt).toContain("including the <tool_response> you wrote yourself, did not happen");
+      });
+
       it("finds the call after a block with words on its opening line", async () => {
         // The scanner reads that line as prose and finds no call in the reply as written. The note measures the
         // text after the call that was read.
@@ -3368,6 +3375,61 @@ describe("stopping a turn that writes its own <tool_response> (early stop)", () 
     expect(scripted.stoppedAfter).toBe(n);
     expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
   });
+
+  async function readSseMessage(response: Response) {
+    const chunks = (await response.text()).split("\n")
+      .filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
+      .map((line) => JSON.parse(line.slice(6)));
+    expect(chunks.some((chunk) => chunk.error)).toBe(false);
+    const deltas = chunks.map((chunk) => chunk.choices?.[0]?.delta).filter(Boolean);
+    return {
+      content: deltas.map((delta) => delta.content ?? "").join("") || null,
+      tool_calls: deltas.flatMap((delta) => delta.tool_calls ?? []),
+    };
+  }
+
+  it.each([
+    ["prose mention", "Results use <tool_response>.\n\n", false],
+    ["prose mention", "Results use <tool_response>.\n\n", true],
+    ["fenced example", "```text\n<tool_response>example</tool_response>\n```\n\n", false],
+    ["fenced example", "```text\n<tool_response>example</tool_response>\n```\n\n", true],
+  ] as const)(
+    "stops early and sends the fabricated-result note on the next request after an earlier %s (stream=%s)",
+    async (_label, prefix, stream) => {
+      const pool = new SessionPool();
+      const messages: any[] = [{ role: "user", content: `stop-note ${Math.random()}` }];
+      const deltas = [prefix, ...runaway];
+      scripted.result = null;
+      scripted.deltas = [];
+      scripted.fullText = undefined;
+      scripted.liveFullText = true;
+      scripted.queue = [{ fullText: deltas.join(""), deltas }, { fullText: "Done." }];
+      try {
+        const res = await handleChatCompletion(
+          ChatCompletionRequest.parse({ model: "claude-sonnet", stream, tools, messages }),
+          pool,
+        );
+        const first = stream ? await readSseMessage(res) : (await res.json()).choices[0].message;
+        expect(scripted.signals.at(-1)?.aborted).toBe(true);
+        expect(scripted.stoppedAfter).toBe(1 + deltasUntil(runaway, 2000));
+        expect(first.tool_calls).toHaveLength(1);
+        expect(JSON.parse(first.tool_calls[0].function.arguments).command).toBe("ls");
+
+        messages.push({ role: "assistant", content: first.content ?? null, tool_calls: [{ id: first.tool_calls[0].id, type: "function", function: first.tool_calls[0].function }] });
+        messages.push({ role: "tool", tool_call_id: first.tool_calls[0].id, content: "a.txt" });
+        await handleChatCompletion(
+          ChatCompletionRequest.parse({ model: "claude-sonnet", stream: false, tools, messages }),
+          pool,
+        );
+        expect(scripted.texts.at(-1)?.startsWith(
+          "(Note: only the first tool call in your previous reply was actually run. Everything you wrote after it, including the <tool_response> you wrote yourself, did not happen. Here is the real output of that first call:)",
+        )).toBe(true);
+      } finally {
+        scripted.liveFullText = false;
+        scripted.queue = [];
+      }
+    },
+  );
 
   it("stops at the tag itself under M365_EARLY_STOP_AFTER=0, even split across deltas", async () => {
     const msg = await toolTurn(short, true, { M365_EARLY_STOP_AFTER: "0" });
