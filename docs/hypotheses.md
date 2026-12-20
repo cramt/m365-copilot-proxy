@@ -10130,3 +10130,33 @@ turns (0/42) and raised `relay_batch` to 10/10 against `honest`'s 5/10 (Fisher t
 Both tones are accepted by the validator today, and on Dec 15 served GPT-5 (included) and GPT-5.6 (paid) on
 all three tested accounts, so both remain unmapped (`scripts/tone-probe.mjs` tracks them). Re-probe with
 self-ID + post-2025 cutoff events once either appears in `RefreshNavPane`.
+
+---
+
+## 77. Dec 19–20 2026 — Chathub empty second cursor restatement (#224, #225)
+
+### F227 — Chathub now restates a message as `""` at a second cursor and re-sends its full text as deltas 🟢
+Starting around Dec 19–20 2026 (`serviceVersion: 1.0.03638.75110` / `.75124`), Chathub began sending a
+second `update` frame carrying the same `cursor` and `messageId` with `text: ""` (and empty card text),
+followed by a `writeAtCursor` delta containing the entire reply again, then `isLastUpdate: true` — the same
+restatement pattern StreamHub has sent since §40 F107.
+
+- **Upstream trigger, not a proxy regression:** 0 of 11,216 historical Chathub frame dumps from Sep 2026
+  through 2026-12-18 (through `serviceVersion: 1.0.03638.74882`, including 1,470 `Claude_Opus` turns and 207
+  `Gpt_5_5_Chat` turns) contained a second cursor frame on the same `messageId`. On 2026-12-20,
+  `Claude_Opus` emitted the empty second cursor even under minimal legacy options (`M365_NO_IMAGE_GEN=1
+  M365_NO_CODE_INTERPRETER=1 M365_SAVE_HISTORY=1 M365_NO_SESSION_ROUTING=1`).
+- **Observed doubling before the fix:** on 2026-12-19 on a premium account, `gpt-5.5` / `m365-copilot` (4/4)
+  and `claude-opus-5.5` (4/4) returned doubled replies (`"PING7PING7"`) while `claude-sonnet-5.5`,
+  `claude-auto` (StreamHub), and `claude-opus-4.8` were 0/4. On 2026-12-20 on another premium account,
+  `claude-opus-5.5` doubled 3/3 (unstreamed default, unstreamed minimal legacy, streamed), with 0 deltas
+  before the empty second cursor on short replies (`cursor("PING7")` → `cursor("")` → `writeAtCursor("PING7")`).
+  `TurnTextComposer.restart` had been gated on `streamHub`, so Chathub skipped the empty restatement and
+  appended the re-sent delta to the existing text.
+- **Fix and verification (#224):** `handleUpdateArg` now calls `composer.restart(cursorId, text)` on Chathub
+  cursor frames when `text === ""`, keeping shorter non-empty snapshots on `composer.snapshot` so deltas can
+  continue past `[word]:` stripping (F111). Replaying 11,281 historical Chathub frame dumps changed only the
+  6 turns from 2026-12-20 with an empty second cursor (each from doubled output to single output) and 0 of
+  the other 11,275 turns. Live verification on `claude-opus-5.5` confirmed unstreamed short replies, a
+  streamed 4-line reply where `isLastUpdate` stripped `[idx]:\n    ` while the re-sent delta kept it, and a
+  tool-agent (`3PDeclarativeAgent`) `bash` tool call.

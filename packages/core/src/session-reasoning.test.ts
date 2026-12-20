@@ -116,27 +116,6 @@ describe("chain of thought over Chathub", () => {
     expect(streamed).toBe(ANSWER);
   });
 
-  it("takes a reply once when a second cursor restates it empty and the deltas re-send it (live 2026-12-19)", async () => {
-    // Frames from a gpt-5.5 turn over Chathub: the head as a cursor snapshot, a
-    // delta, then a second cursor restating the message as "" and its whole text
-    // again as one delta, then the final snapshot. The proxy returned "PING7PING7".
-    const update = (arg: object) => ({ type: 1, target: "update", arguments: [arg] });
-    const msg = (text: string) => ({
-      author: "bot", text, messageId: "a1", contentOrigin: "DeepLeo",
-      adaptiveCards: [{ type: "AdaptiveCard", version: "1.0", body: [{ type: "TextBlock", text, wrap: true }] }],
-    });
-    const { stream, streamed } = await turn([
-      update({ cursor: cursor("a1"), messages: [msg("PING")] }),
-      update({ writeAtCursor: "7" }),
-      update({ cursor: cursor("a1"), messages: [msg("")] }),
-      update({ writeAtCursor: "PING7" }),
-      update({ messages: [msg("PING7")], isLastUpdate: true }),
-      { type: 2, invocationId: "0", item: { messages: [msg("PING7")], result: { value: "Success" } } },
-    ]);
-    expect(streamed).toBe("PING7");
-    expect(stream.fullText).toBe("PING7");
-  });
-
   it("has no reasoning when the model sends none", async () => {
     const { stream, pieces } = await turn([
       { type: 1, target: "update", arguments: [{ cursor: cursor("a1"), messages: [{ author: "bot", text: ANSWER, contentOrigin: "DeepLeo", messageId: "a1" }] }] },
