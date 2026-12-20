@@ -1180,8 +1180,8 @@ A long answer streams as deltas, then a second cursor frame restates the same me
 `w` delivers the **whole** text again. Folding that restatement in with keep-the-longest snapshot folding
 duplicates the answer, so StreamHub replaces the message at every cursor frame (`TurnTextComposer.restart`),
 and the composed text is authoritative when the turn ends. (Since Dec 2026 Chathub also sends an empty
-second cursor restatement followed by full-text `writeAtCursor` deltas, and restarts the message on empty
-cursor frames; §6, #225.)
+second cursor restatement followed by full-text `writeAtCursor` deltas, so the proxy restarts the message on
+empty Chathub cursor frames too; §6, #225.)
 
 Subscribing to an existing conversation **replays its earlier turns' items**, `request_end` included.
 Every item carries the `requestId` it belongs to; keep to this turn's (the server echoes the request's

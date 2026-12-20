@@ -356,15 +356,32 @@ describe("CopilotSession over Chathub", () => {
   });
 
   it("does not restart on a shorter non-empty second cursor so deltas continue past stripped text", async () => {
+    // The continuation after the shorter non-empty cursor exceeds the 8 stripped
+    // characters (`[regex]:`), so restarting there would let the stripped run
+    // outgrow the earlier run and lose `[regex]:` in `finalText` as well as stop
+    // streaming the continuation.
     const { stream, streamed } = await turn(new CopilotSession(), [
       chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("$u = [regex]::Replace($c, ")] }),
       chathubUpdate({ writeAtCursor: "'3000', " }),
       chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("$u = :Replace($c, '3000', ")] }),
-      chathubUpdate({ writeAtCursor: "'8080')" }),
-      chathubDone("$u = :Replace($c, '3000', '8080')"),
+      chathubUpdate({ writeAtCursor: "'8080')\nSet-Content f $u" }),
+      chathubDone("$u = :Replace($c, '3000', '8080')\nSet-Content f $u"),
     ]);
-    expect(streamed.join("")).toBe("$u = [regex]::Replace($c, '3000', '8080')");
-    expect(stream.fullText).toBe("$u = [regex]::Replace($c, '3000', '8080')");
+    expect(streamed).toEqual(["$u = [regex]::Replace($c, ", "'3000', ", "'8080')\nSet-Content f $u"]);
+    expect(stream.fullText).toBe("$u = [regex]::Replace($c, '3000', '8080')\nSet-Content f $u");
+  });
+
+  it("restarts only the targeted message when an empty second cursor arrives on a multi-message turn", async () => {
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("Checking files.", "m1")] }),
+      chathubUpdate({ cursor: cursor("m2"), messages: [chathubMsg("```bash\nls", "m2")] }),
+      chathubUpdate({ cursor: cursor("m2"), messages: [chathubMsg("", "m2")] }),
+      chathubUpdate({ writeAtCursor: "```bash\nls\n```" }),
+      chathubUpdate({ messages: [chathubMsg("Checking files.", "m1"), chathubMsg("```bash\nls\n```", "m2")], isLastUpdate: true }),
+      chathubDone("```bash\nls\n```", "m2"),
+    ]);
+    expect(streamed).toEqual(["Checking files.", "\n\n```bash\nls", "\n```"]);
+    expect(stream.fullText).toBe("Checking files.\n\n```bash\nls\n```");
   });
 });
 
