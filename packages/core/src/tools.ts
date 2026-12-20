@@ -719,7 +719,7 @@ export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[]
 }
 
 /** Earliest end offset in `text` of a fallback JSON or legacy ```tool_call
- *  tool call, or `limit` when none ends ahead of it. */
+ *  tool call ahead of `limit`, or Infinity when none exists. */
 function earliestJsonToolCallEnd(text: string, limit: number): number {
   let earliest = limit;
   if (text.includes('"tool"')) {
@@ -757,7 +757,55 @@ function earliestJsonToolCallEnd(text: string, limit: number): number {
       }
     }
   }
-  return earliest;
+  return earliest < limit ? earliest : Infinity;
+}
+
+/** Sorted end offsets in `text` of all valid fallback JSON and legacy ```tool_call calls. */
+function jsonToolCallEnds(text: string): number[] {
+  const ends: number[] = [];
+  if (text.includes('"tool"')) {
+    const jsonRegex = new RegExp(TOOL_CALL_REGEX.source, "g");
+    let match: RegExpExecArray | null;
+    while ((match = jsonRegex.exec(text)) !== null) {
+      try {
+        const parsed = JSON.parse(match[0]);
+        if (typeof parsed.tool === "string" && parsed.tool) ends.push(match.index + match[0].length);
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+  }
+  if (text.includes("```tool_call")) {
+    const fencedRegex = new RegExp(FENCED_TOOL_CALL_REGEX.source, "g");
+    let match: RegExpExecArray | null;
+    while ((match = fencedRegex.exec(text)) !== null) {
+      try {
+        const parsed = JSON.parse(match[1]);
+        const raw = parsed.tool || parsed.name;
+        if (typeof raw === "string" && raw) ends.push(match.index + match[0].length);
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+  }
+  if (ends.length > 1) ends.sort((a, b) => a - b);
+  return ends;
+}
+
+const BARE_FENCE_LINE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
+const FENCE_LINE_START = /^[ \t]*(?:`{3,}|~{3,})/;
+const SELF_WRITTEN_RESULT_CLOSE = /<\/tool_(?:response|result)>/i;
+
+/** Whether cutting at `cut` could flip `blankFollows` on a preceding bare fence line
+ *  or split a same-line prose-glued closer once more text on `cut`'s line arrives. */
+function cutSitsAtFenceBoundary(text: string, cut: number): boolean {
+  const lineStart = text.lastIndexOf("\n", cut - 1) + 1;
+  const beforeOnLine = text.slice(lineStart, cut);
+  if (FENCE_LINE_START.test(beforeOnLine)) return true;
+  if (beforeOnLine.trim() !== "" || lineStart === 0) return false;
+  const prevStart = text.lastIndexOf("\n", lineStart - 2) + 1;
+  const prevLine = text.slice(prevStart, lineStart - 1).replace(/\r$/, "");
+  return BARE_FENCE_LINE.test(prevLine);
 }
 
 /** Where the stop sequence starts in `text` (see truncateAtFabricatedToolResponse), or -1. */
@@ -781,19 +829,50 @@ export function fabricatedToolResponseAt(text: string, tools?: ToolDef[], shown?
   const acted = mayHaveReplyBlocks ? withoutReplyBlocks(text, tools, effectiveShown, undefined, lineOf) : text;
   if (acted !== text && acted.search(SELF_WRITTEN_RESULT) < 0) return -1;
 
-  const fenced = indexFencedToolCalls(acted, buildSpecMap(tools));
-  const firstCallEnd = earliestJsonToolCallEnd(acted, fenced.firstClosedEnd);
-  if (firstCallEnd === Infinity && !fenced.unclosedCallAt) return -1;
+  const specMap = buildSpecMap(tools);
+  const fenced = indexFencedToolCalls(acted, specMap);
+  const jsonEnd = earliestJsonToolCallEnd(acted, fenced.unconditionalClosedEnd);
+  if (fenced.unconditionalClosedEnd === Infinity && jsonEnd === Infinity && !fenced.unclosedCallAt) return -1;
+
+  // When a prefix re-check under synthetic reply blocks finds no call, later tags
+  // cannot gain a call until an intervening fence, a closing result tag after a
+  // fence, a JSON call, or a native closer for an open tool fence appears.
+  let skipCursor = -1;
+  let needsResultClose = false;
+  let openToolCloserAt: ((source: string, cut: number, minOffset: number) => boolean) | null = null;
+  let allJsonEnds: number[] | null = null;
+  let jsonIdx = 0;
 
   // A mention or example before the call must not hide the model's later result.
   for (const { index } of acted.matchAll(SELF_WRITTEN_RESULT)) {
-    if (index < firstCallEnd && !fenced.unclosedCallAt?.(index)) continue;
+    if (index < jsonEnd && !fenced.closedCallAt(index) && !fenced.unclosedCallAt?.(index)) continue;
     const cut = acted === text ? index : offsetInWritten(acted, index, text, lineOf);
     if (!mayHaveReplyBlocks) return cut;
+    if (skipCursor >= 0) {
+      const delta = text.slice(skipCursor, cut);
+      const hasFence = delta.includes("```") || delta.includes("~~~");
+      const hasResultClose = needsResultClose && SELF_WRITTEN_RESULT_CLOSE.test(delta);
+      while (allJsonEnds && jsonIdx < allJsonEnds.length && allJsonEnds[jsonIdx] <= skipCursor) jsonIdx++;
+      const hasJson = !!allJsonEnds && jsonIdx < allJsonEnds.length && allJsonEnds[jsonIdx] <= cut;
+      const hasCloser = !hasFence && !!openToolCloserAt?.(text, cut, skipCursor);
+      skipCursor = cut;
+      if (!hasFence && !hasResultClose && !hasJson && !hasCloser) continue;
+    }
     // Cutting a reply block can change which fences belong to it. Check the
     // original prefix as the handler will read it, too.
     const head = withoutReplyBlocks(text.slice(0, cut), tools, effectiveShown);
     if (parseToolCalls(head, tools).hasToolCalls) return cut;
+    if (cutSitsAtFenceBoundary(text, cut)) {
+      skipCursor = -1;
+      needsResultClose = false;
+      openToolCloserAt = null;
+    } else {
+      skipCursor = cut;
+      const lastFence = Math.max(text.lastIndexOf("```", cut - 1), text.lastIndexOf("~~~", cut - 1));
+      needsResultClose = lastFence >= 0 && !SELF_WRITTEN_RESULT_CLOSE.test(text.slice(lastFence, cut));
+      openToolCloserAt = indexFencedToolCalls(head, specMap).openToolCloserAt;
+      if (allJsonEnds === null) allJsonEnds = jsonToolCallEnds(text);
+    }
   }
   return -1;
 }

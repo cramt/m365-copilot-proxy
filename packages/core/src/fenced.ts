@@ -1309,11 +1309,25 @@ interface OpenFence extends FenceLine {
   bodyStart: number;
 }
 
+interface GluedCloser {
+  bodyStart: number;
+  bodyEnd: number;
+  end: number;
+  indent: number;
+  proseLineEnd?: number;
+}
+
 interface FenceBlock {
   info: string;
   inner: string;
   start: number;
   end: number;
+  /** True when closed by a fallback glued closer (EOF `open && glued`). */
+  closedByGlued?: boolean;
+  /** When closed by a prose-glued closer (FENCE_RUN_THEN_TEXT), where that line ends. */
+  proseCloserLineEnd?: number;
+  /** First fallback closer seen at depth 1 inside a normally closed block. */
+  internalGlued?: GluedCloser;
 }
 
 interface FenceScan {
@@ -1391,7 +1405,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   let nestedTools: Array<{ info: string; start: number; end: number }> = [];
   // Where a glued closer, or a closer with prose glued on, could end the open
   // top-level block if nothing else does: the first such line.
-  let glued: { bodyEnd: number; end: number; next: number } | null = null;
+  let glued: { bodyEnd: number; end: number; next: number; proseLineEnd?: number } | null = null;
   const body = (start: number, end: number, indent: number): string => {
     let inner = text.slice(start, Math.max(start, end));
     if (inner.endsWith("\r")) inner = inner.slice(0, -1);
@@ -1419,7 +1433,13 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       if (f && f.char === top.char && f.bare && f.len >= top.len) {
         const popped = stack.pop()!;
         if (stack.length === 0) {
-          blocks.push({ info: open.info, inner: body(open.bodyStart, offset - 1, open.indent), start: open.start, end: lineEnd });
+          blocks.push({
+            info: open.info,
+            inner: body(open.bodyStart, offset - 1, open.indent),
+            start: open.start,
+            end: lineEnd,
+            ...(glued ? { internalGlued: { bodyStart: open.bodyStart, bodyEnd: glued.bodyEnd, end: glued.end, indent: open.indent, proseLineEnd: glued.proseLineEnd } } : {}),
+          });
           open = null;
           glued = null;
           toolInside = null;
@@ -1437,7 +1457,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
           const g = top.char === "`" ? FENCE_CLOSE_GLUED.exec(line) : null;
           if (t && t[2][0] === top.char && t[2].length === top.len && looksLikeProse(t[3])) {
             const runEnd = offset + t[1].length + t[2].length;
-            glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd };
+            glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd, proseLineEnd: lineEnd };
           } else if (g && g[1].length >= top.len) {
             glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
           }
@@ -1471,7 +1491,14 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   }
   if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]), rescans + 1);
   if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
-    blocks.push({ info: open.info, inner: body(open.bodyStart, glued.bodyEnd, open.indent), start: open.start, end: glued.end });
+    blocks.push({
+      info: open.info,
+      inner: body(open.bodyStart, glued.bodyEnd, open.indent),
+      start: open.start,
+      end: glued.end,
+      closedByGlued: true,
+      ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
+    });
     const rest = scanFences(text, isTool, glued.next, asBody, rescans);
     return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
   }
@@ -2040,53 +2067,201 @@ export function fencedCallNames(text: string, specs: Map<string, FencedToolSpec>
   return open && parseFencedInner(open.spec, open.inner) ? [open.info] : [];
 }
 
-/** Index of fenced tool calls in `text`, built in one scan of `text` so callers
- *  testing multiple stop-tag positions do not re-scan from offset 0 per tag.
- *  - `firstClosedEnd`: end offset of the first valid closed fenced tool call
- *    (before restatement merging, since a prefix ending after the first copy
- *    already holds that call), or Infinity when none exists.
- *  - `unclosedCallAt`: tests whether `text.slice(0, index)` ends an unclosed
- *    fenced tool call via a native closer (</invoke>, </parameter>, </<tool>>),
- *    ignoring tags inside closed non-tool blocks; null when no such call is
- *    possible in `text`. */
-export function indexFencedToolCalls(
-  text: string,
-  specs: Map<string, FencedToolSpec>,
-): { firstClosedEnd: number; unclosedCallAt: ((index: number) => boolean) | null } {
-  const isTool = (info: string): boolean => resolveSpec(specs, info) !== undefined;
-  const scan = scanFences(text, isTool);
-  let firstClosedEnd = Infinity;
-  const toolBlocks: Array<{ start: number; end: number; info: string; spec: FencedToolSpec }> = [];
-  for (const block of scan.blocks) {
-    const spec = resolveSpec(specs, block.info);
-    if (!spec) continue;
-    toolBlocks.push({ start: block.start, end: block.end, info: block.info, spec });
-    const stripped = stripNativeCloser(block.inner, spec.name, block.info);
-    if (parseFencedInner(spec, stripped ?? block.inner)) {
-      firstClosedEnd = block.end;
-      break;
+/** Whether cutting `text` at `index` keeps a prose-glued closer (FENCE_RUN_THEN_TEXT)
+ *  at `runEnd` valid: either past the closer's line, bare after the backticks, or still
+ *  carrying enough words to satisfy `looksLikeProse`. */
+function proseCloserValidAt(text: string, runEnd: number, lineEnd: number | undefined, index: number): boolean {
+  if (lineEnd === undefined || index >= lineEnd) return true;
+  const after = text.slice(runEnd, index);
+  return after.trim() === "" || looksLikeProse(after);
+}
+
+/** Backward line check that `source.slice(minOffset, index)` (dedented by `indent`)
+ *  ends with a native closer tag for `spec`/`info` followed only by whitespace
+ *  and NATIVE_TRAILER_LINE lines. */
+function hasCloserEndingBefore(
+  source: string,
+  index: number,
+  minOffset: number,
+  indent: number,
+  spec: FencedToolSpec,
+  info: string,
+  closerEndRe: RegExp,
+  trailerLineRe: RegExp,
+  allowFirstLine = false,
+): boolean {
+  const specName = typeof spec.name === "string" ? spec.name.toLowerCase() : "";
+  const infoLower = info.toLowerCase();
+  const dent = indent ? new RegExp(`^[ \\t]{0,${indent}}`) : null;
+  let pos = index;
+  while (pos > minOffset && /\s/.test(source[pos - 1])) pos--;
+  while (pos > minOffset) {
+    const lineStart = Math.max(minOffset, source.lastIndexOf("\n", pos - 1) + 1);
+    let line = source.slice(lineStart, pos).replace(/\r$/, "");
+    if (dent) line = line.replace(dent, "");
+    const m = closerEndRe.exec(line);
+    if (m) {
+      const tag = m[1].toLowerCase();
+      const matchesFence = tag === "invoke" || tag === "function_calls" || tag === "parameter"
+        || tag === specName || tag === infoLower;
+      if (matchesFence) {
+        const before = line.slice(0, m.index);
+        if (m.index === 0) {
+          if (allowFirstLine || lineStart > minOffset) return true;
+        } else if (/\S/.test(before) && !new RegExp(String.raw`<${escapeRegExp(m[1])}\b`, "i").test(before)) {
+          return true;
+        }
+      }
     }
+    if (!trailerLineRe.test(line)) return false;
+    pos = lineStart - 1;
   }
+  return false;
+}
 
-  const u = scan.unclosed;
-  const unclosedTop = u ? resolveSpec(specs, u.info) : undefined;
-  const hasUnclosedCandidate = u !== null && u.start < firstClosedEnd && (unclosedTop !== undefined || u.toolInside !== null);
-  if ((!toolBlocks.length && !hasUnclosedCandidate) || !text.includes("</")) {
-    return { firstClosedEnd, unclosedCallAt: null };
-  }
-
+function buildCloserRegexes(specs: Map<string, FencedToolSpec>): { closerEndRe: RegExp; trailerLineRe: RegExp } {
   const closerNames = [
     ...new Set(["invoke", "function_calls", "parameter", ...specs.keys(), ...[...specs.values()].map((s) => s.name)]),
   ]
     .filter((s): s is string => typeof s === "string" && s.length > 0)
     .map(escapeRegExp)
     .join("|");
-  const closerEndRe = new RegExp(String.raw`<\/(${closerNames})>[ \t]*$`, "iu");
-  const trailerLineRe = new RegExp(String.raw`^(?:${NATIVE_TRAILER_LINE})?$`, "iu");
-  const hasSearchReplace = SEARCH_REPLACE_REGEX.test(text);
+  return {
+    closerEndRe: new RegExp(String.raw`<\/(${closerNames})>[ \t]*$`, "iu"),
+    trailerLineRe: new RegExp(String.raw`^(?:${NATIVE_TRAILER_LINE})?$`, "iu"),
+  };
+}
 
-  // Nested tool fence spans inside an unclosed non-tool block (closed ones plus any still open at EOF).
-  const nestedSpans: Array<{ start: number; end: number; info: string; spec: FencedToolSpec }> = [];
+function searchReplaceEndIn(source: string, from: number, to: number, indent: number): number {
+  const bodySlice = source.slice(from, to);
+  const re = indent
+    ? new RegExp(
+        String.raw`<{5,}\s*SEARCH\s*\r?\n[\s\S]*?\r?\n[ \t]{0,${indent}}={5,}\s*\r?\n[\s\S]*?\r?\n[ \t]{0,${indent}}>{5,}\s*REPLACE`,
+      )
+    : SEARCH_REPLACE_REGEX;
+  const m = re.exec(bodySlice);
+  return m ? from + m.index + m[0].length : Infinity;
+}
+
+/** Index of fenced tool calls in `text`, built in one scan of `text` so callers
+ *  testing multiple stop-tag positions do not re-scan from offset 0 per tag.
+ *  - `unconditionalClosedEnd`: end offset after which a closed fenced tool call
+ *    is always valid (including any prose-glued closer line), or Infinity.
+ *  - `closedCallAt`: tests whether a closed fenced tool call is valid in
+ *    `text.slice(0, index)` (rejecting cuts that break a prose-glued closer).
+ *  - `unclosedCallAt`: tests whether `text.slice(0, index)` ends an unclosed
+ *    fenced tool call via a native closer (</invoke>, </parameter>, </<tool>>),
+ *    ignoring tags inside closed non-tool blocks; null when no such call is
+ *    possible in `text`.
+ *  - `openToolCloserAt`: when `text` ends with an unclosed tool fence, checks
+ *    whether a native closer for that fence stands immediately before `cut` in
+ *    a longer `source` whose suffix since `minOffset` contains no fences. */
+export function indexFencedToolCalls(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+): {
+  unconditionalClosedEnd: number;
+  closedCallAt: (index: number) => boolean;
+  unclosedCallAt: ((index: number) => boolean) | null;
+  openToolCloserAt: ((source: string, cut: number, minOffset: number) => boolean) | null;
+} {
+  const isTool = (info: string): boolean => resolveSpec(specs, info) !== undefined;
+  const scan = scanFences(text, isTool);
+  let firstClosedEnd = Infinity;
+  let firstClosedProseLineEnd: number | undefined;
+  interface ToolSpan {
+    start: number;
+    end: number;
+    info: string;
+    spec: FencedToolSpec;
+    internalGlued?: GluedCloser;
+    gluedResult?: boolean | null;
+    minSearchReplaceEnd?: number;
+  }
+  const toolBlocks: ToolSpan[] = [];
+  let hadEarlierGlued = false;
+  for (const block of scan.blocks) {
+    const spec = resolveSpec(specs, block.info);
+    if (!spec) {
+      if (block.closedByGlued) hadEarlierGlued = true;
+      continue;
+    }
+    toolBlocks.push({
+      start: block.start,
+      end: block.end,
+      info: block.info,
+      spec,
+      internalGlued: block.internalGlued,
+    });
+    const stripped = stripNativeCloser(block.inner, spec.name, block.info);
+    if (parseFencedInner(spec, stripped ?? block.inner)) {
+      firstClosedEnd = block.end;
+      firstClosedProseLineEnd = block.proseCloserLineEnd;
+      break;
+    }
+    if (block.closedByGlued) hadEarlierGlued = true;
+  }
+  const unconditionalClosedEnd = firstClosedProseLineEnd ?? firstClosedEnd;
+  const closedCallAt = (index: number): boolean => {
+    if (index < firstClosedEnd || !proseCloserValidAt(text, firstClosedEnd, firstClosedProseLineEnd, index)) return false;
+    if (hadEarlierGlued) {
+      // Cutting `<tool_response>` off a line like "```<tool_response>..." leaves a bare
+      // fence that can close an earlier block instead of letting it fall back to its glued closer.
+      const cutLineStart = text.lastIndexOf("\n", index - 1) + 1;
+      const cf = fenceLine(text.slice(cutLineStart, index).replace(/\r$/, ""));
+      if (cf?.bare) return parseFencedToolCalls(text.slice(0, index), specs).calls.length > 0;
+    }
+    return true;
+  };
+
+  const u = scan.unclosed;
+  const unclosedTop = u ? resolveSpec(specs, u.info) : undefined;
+  const openFence = u && unclosedTop
+    ? { start: u.start, info: u.info, spec: unclosedTop }
+    : u?.nested && resolveSpec(specs, u.nested.info)
+      ? { start: u.nested.start, info: u.nested.info, spec: resolveSpec(specs, u.nested.info)! }
+      : null;
+
+  let cachedRegexes: { closerEndRe: RegExp; trailerLineRe: RegExp } | null = null;
+  const regexes = () => (cachedRegexes ??= buildCloserRegexes(specs));
+
+  let openToolCloserAt: ((source: string, cut: number, minOffset: number) => boolean) | null = null;
+  if (openFence) {
+    const nl = text.indexOf("\n", openFence.start);
+    const openLine = (nl < 0 ? text.slice(openFence.start) : text.slice(openFence.start, nl)).replace(/\r$/, "");
+    const openIndent = fenceLine(openLine)?.indent ?? 0;
+    const hasSearchReplaceInHead = openFence.spec.editPair
+      ? nl >= 0 && searchReplaceEndIn(text, nl + 1, text.length, openIndent) < Infinity
+      : false;
+    const openBodyHasSearchStart = openFence.spec.editPair && !hasSearchReplaceInHead && nl >= 0
+      && /<{5,}\s*SEARCH/.test(text.slice(nl + 1));
+    let cachedSource: string | null = null;
+    let cachedSourceSearchReplaceEnd = Infinity;
+    openToolCloserAt = (source: string, cut: number, minOffset: number): boolean => {
+      if (openFence.spec.editPair && !hasSearchReplaceInHead) {
+        if (cachedSource !== source) {
+          cachedSource = source;
+          if (openBodyHasSearchStart) {
+            const replaceRe = openIndent
+              ? new RegExp(String.raw`(?:^|\r?\n)[ \t]{0,${openIndent}}>{5,}\s*REPLACE`)
+              : /(?:^|\r?\n)>{5,}\s*REPLACE/;
+            const m = replaceRe.exec(source.slice(minOffset));
+            cachedSourceSearchReplaceEnd = m ? minOffset + m.index + m[0].length : Infinity;
+          } else {
+            cachedSourceSearchReplaceEnd = searchReplaceEndIn(source, minOffset, source.length, openIndent);
+          }
+        }
+        if (cut < cachedSourceSearchReplaceEnd) return false;
+      }
+      const { closerEndRe, trailerLineRe } = regexes();
+      return hasCloserEndingBefore(
+        source, cut, minOffset, openIndent, openFence.spec, openFence.info, closerEndRe, trailerLineRe, true,
+      );
+    };
+  }
+
+  const hasUnclosedCandidate = u !== null && u.start < unconditionalClosedEnd && (unclosedTop !== undefined || u.toolInside !== null);
+  const nestedSpans: ToolSpan[] = [];
   if (hasUnclosedCandidate && u && !unclosedTop) {
     for (const span of u.nestedTools) {
       const spec = resolveSpec(specs, span.info);
@@ -2097,41 +2272,58 @@ export function indexFencedToolCalls(
       if (spec) nestedSpans.push({ start: u.nested.start, end: text.length, info: u.nested.info, spec });
     }
   }
+  const unclosedTopSpan: ToolSpan | null = hasUnclosedCandidate && u && unclosedTop
+    ? { start: u.start, end: text.length, info: u.info, spec: unclosedTop }
+    : null;
 
-  /** Backward line check that `text.slice(minOffset, index)` ends with a native closer tag
-   *  for `spec`/`info` followed only by whitespace and NATIVE_TRAILER_LINE lines. */
-  const hasCloserBefore = (index: number, minOffset: number, spec: FencedToolSpec, info: string): boolean => {
-    const specName = typeof spec.name === "string" ? spec.name.toLowerCase() : "";
-    const infoLower = info.toLowerCase();
-    let pos = index;
-    while (pos > minOffset && /\s/.test(text[pos - 1])) pos--;
-    while (pos > minOffset) {
-      const lineStart = Math.max(minOffset, text.lastIndexOf("\n", pos - 1) + 1);
-      const line = text.slice(lineStart, pos).replace(/\r$/, "");
-      const m = closerEndRe.exec(line);
-      if (m) {
-        const tag = m[1].toLowerCase();
-        const matchesFence = tag === "invoke" || tag === "function_calls" || tag === "parameter"
-          || tag === specName || tag === infoLower;
-        if (matchesFence) {
-          const before = line.slice(0, m.index);
-          if (!/\S/.test(before) || !new RegExp(String.raw`<${escapeRegExp(m[1])}\b`, "i").test(before)) return true;
-        }
-      }
-      if (!trailerLineRe.test(line)) return false;
-      pos = lineStart - 1;
-    }
-    return false;
-  };
+  if ((!toolBlocks.length && !unclosedTopSpan && !nestedSpans.length) || !text.includes("</")) {
+    return { unconditionalClosedEnd, closedCallAt, unclosedCallAt: null, openToolCloserAt };
+  }
 
-  /** Validate one open tool fence starting at `start` against `text.slice(0, index)`. */
-  const checkOpenFence = (start: number, spec: FencedToolSpec, info: string, index: number): boolean => {
-    if (spec.editPair && !hasSearchReplace) return false;
+  const { closerEndRe, trailerLineRe } = regexes();
+
+  /** Validate one open tool fence span against `text.slice(0, index)`. */
+  const checkOpenFence = (span: ToolSpan, index: number, nested = false): boolean => {
+    const { start, spec, info, internalGlued } = span;
     const nl = text.indexOf("\n", start);
     if (nl < 0 || nl + 1 >= index) return false;
-    if (!hasCloserBefore(index, nl + 1, spec, info)) return false;
     const openLine = text.slice(start, nl).replace(/\r$/, "");
-    const indent = fenceLine(openLine)?.indent ?? 0;
+    const openFenceLine = fenceLine(openLine);
+    const indent = openFenceLine?.indent ?? 0;
+    if (nested && openFenceLine) {
+      // Cutting `<tool_response>` off a line like "```<tool_response>..." leaves a bare
+      // fence that closes this nested tool block inside the unclosed outer non-tool block.
+      const cutLineStart = text.lastIndexOf("\n", index - 1) + 1;
+      const cutLine = text.slice(cutLineStart, index).replace(/\r$/, "");
+      const cf = fenceLine(cutLine);
+      if (cf && cf.bare && cf.char === openFenceLine.char && cf.len >= openFenceLine.len) return false;
+    }
+    if (spec.editPair) {
+      span.minSearchReplaceEnd ??= searchReplaceEndIn(text, nl + 1, span.end, indent);
+      if (index < span.minSearchReplaceEnd) return false;
+    }
+    if (!hasCloserEndingBefore(text, index, nl + 1, indent, spec, info, closerEndRe, trailerLineRe)) return false;
+    if (
+      internalGlued
+      && index >= internalGlued.end
+      && proseCloserValidAt(text, internalGlued.end, internalGlued.proseLineEnd, index)
+    ) {
+      if (span.gluedResult === undefined) {
+        const raw = text.slice(internalGlued.bodyStart, Math.max(internalGlued.bodyStart, internalGlued.bodyEnd));
+        if (openHeredoc(raw)) {
+          span.gluedResult = null;
+        } else {
+          let gluedInner = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+          if (internalGlued.indent) {
+            const dent = new RegExp(`^[ \\t]{0,${internalGlued.indent}}`);
+            gluedInner = gluedInner.split("\n").map((l) => l.replace(dent, "")).join("\n");
+          }
+          const strippedGlued = stripNativeCloser(gluedInner, spec.name, info);
+          span.gluedResult = parseFencedInner(spec, strippedGlued ?? gluedInner) !== null;
+        }
+      }
+      if (span.gluedResult !== null) return span.gluedResult;
+    }
     let inner = text.slice(nl + 1, index);
     if (inner.endsWith("\r")) inner = inner.slice(0, -1);
     if (indent) {
@@ -2145,22 +2337,22 @@ export function indexFencedToolCalls(
   const unclosedCallAt = (index: number): boolean => {
     for (const b of toolBlocks) {
       if (index > b.start && index < b.end) {
-        return checkOpenFence(b.start, b.spec, b.info, index);
+        return checkOpenFence(b, index);
       }
     }
     if (!hasUnclosedCandidate || !u || index <= u.start) return false;
-    if (unclosedTop) {
-      return checkOpenFence(u.start, unclosedTop, u.info, index);
+    if (unclosedTopSpan) {
+      return checkOpenFence(unclosedTopSpan, index);
     }
     for (const span of nestedSpans) {
       if (index > span.start && index < span.end) {
-        return checkOpenFence(span.start, span.spec, span.info, index);
+        return checkOpenFence(span, index, true);
       }
     }
     return false;
   };
 
-  return { firstClosedEnd, unclosedCallAt };
+  return { unconditionalClosedEnd, closedCallAt, unclosedCallAt, openToolCloserAt };
 }
 
 /** Where the first fence that parses as a real tool call starts and ends —
