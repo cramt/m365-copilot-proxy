@@ -1867,3 +1867,67 @@ describe("unreadableToolFenceAt: where the block that unreadableToolFence names 
     expect(at("Nothing to run.")).toBe(-1);
   });
 });
+
+describe("a tool whose only param is an array or object", () => {
+  // OpenWebUI's tool search exposes `call_tool` with one param, the `calls`
+  // array. As the body it reached OpenWebUI as a JSON string, which answered
+  // "call_tool requires a non-empty calls array" (live, Opus 5.5, 2026-12-21).
+  const callTool: ToolDef = {
+    type: "function",
+    function: {
+      name: "call_tool",
+      description: "Call tools found by search_tools",
+      parameters: {
+        type: "object",
+        properties: {
+          calls: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { tool_name: { type: "string" }, params: { type: "string" } },
+              required: ["tool_name", "params"],
+            },
+          },
+        },
+        required: ["calls"],
+      },
+    },
+  };
+  const setFilter: ToolDef = {
+    type: "function",
+    function: {
+      name: "set_filter",
+      parameters: { type: "object", properties: { filter: { type: "object" } }, required: ["filter"] },
+    },
+  };
+  const m = buildSpecMap([callTool, setFilter]);
+  const argsOf = (text: string) => {
+    const { calls } = parseFencedToolCalls(text, m);
+    return calls[0] ? JSON.parse(calls[0].function.arguments) : null;
+  };
+  const expected = [{ tool_name: "search_code", params: '{"query": "abacus"}' }];
+
+  it("keeps it out of the body, as a header", () => {
+    const s = deriveFencedSpec(callTool);
+    expect(s.bodyParam).toBeUndefined();
+    expect(s.headerParams).toEqual(["calls"]);
+  });
+
+  it("still makes a lone text param the body", () => {
+    expect(deriveFencedSpec(readFile).bodyParam).toBe("path");
+  });
+
+  it("reads `calls: [...]` as an array", () => {
+    const args = argsOf('```call_tool\ncalls: [{"tool_name": "search_code", "params": "{\\"query\\": \\"abacus\\"}"}]\n```');
+    expect(args).toEqual({ calls: expected });
+  });
+
+  it("reads a YAML block list under `calls:` as an array", () => {
+    const args = argsOf("```call_tool\ncalls:\n  - tool_name: search_code\n    params: '{\"query\": \"abacus\"}'\n```");
+    expect(args).toEqual({ calls: expected });
+  });
+
+  it("reads an inline JSON object for a lone object param", () => {
+    expect(argsOf('```set_filter\nfilter: {"project": "P29"}\n```')).toEqual({ filter: { project: "P29" } });
+  });
+});
