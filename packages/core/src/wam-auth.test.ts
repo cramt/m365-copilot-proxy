@@ -97,7 +97,35 @@ describe("WAM authentication", () => {
     expect(mocks.acquireTokenSilent).toHaveBeenCalledWith({ scopes: ["chat"], account });
   });
 
-  it("uses a login hint before a saved account", async () => {
+  it("does not rewrite matching account metadata", async () => {
+    mocks.readFileSync.mockReturnValue(JSON.stringify({
+      clientId: options.clientId, accountId: account.nativeAccountId,
+    }));
+    mocks.writeFileSync.mockImplementation(() => {
+      throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    });
+
+    await expect(createWamAuth(options).getToken(["chat"], false))
+      .resolves.toBe(token.accessToken);
+    expect(mocks.mkdirSync).not.toHaveBeenCalled();
+    expect(mocks.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  it("rewrites account metadata saved for another client", async () => {
+    mocks.readFileSync.mockReturnValue(JSON.stringify({
+      clientId: "other-client", accountId: account.nativeAccountId,
+    }));
+
+    await expect(createWamAuth(options).getToken(["chat"], false))
+      .resolves.toBe(token.accessToken);
+    expect(mocks.mkdirSync).toHaveBeenCalledTimes(1);
+    expect(mocks.writeFileSync).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mocks.writeFileSync.mock.calls[0][1])).toEqual({
+      clientId: options.clientId, accountId: account.nativeAccountId,
+    });
+  });
+
+  it("uses a login hint before a saved account and saves the new selection", async () => {
     vi.stubEnv("M365_LOGIN_HINT", "WORK@EXAMPLE.COM");
     mocks.getAllAccounts.mockResolvedValue([other, account]);
     mocks.readFileSync.mockReturnValue(JSON.stringify({
@@ -105,6 +133,11 @@ describe("WAM authentication", () => {
     }));
     await createWamAuth(options).getToken(["chat"], false);
     expect(mocks.acquireTokenSilent).toHaveBeenCalledWith({ scopes: ["chat"], account });
+    expect(mocks.mkdirSync).toHaveBeenCalledTimes(1);
+    expect(mocks.writeFileSync).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mocks.writeFileSync.mock.calls[0][1])).toEqual({
+      clientId: options.clientId, accountId: account.nativeAccountId,
+    });
   });
 
   it("only opens the native account picker when interaction is permitted", async () => {
