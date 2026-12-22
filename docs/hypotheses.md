@@ -10160,3 +10160,39 @@ restatement pattern StreamHub has sent since §40 F107.
   the other 11,275 turns. Live verification on `claude-opus-5.5` confirmed unstreamed short replies, a
   streamed 4-line reply where `isLastUpdate` stripped `[idx]:\n    ` while the re-sent delta kept it, and a
   tool-agent (`3PDeclarativeAgent`) `bash` tool call.
+
+## 78. Dec 22 2026 — Opus 5.6 and Sonnet 5.6: on the agent runtime both, on Chat Sonnet only
+
+Read on a premium account billed in credits, on 2026-12-22 between 21:50 and 22:15 UTC (Chathub service
+`1.0.03643.75864`).
+
+### F228 — the agent runtime lists `opus-5.6` and `sonnet-5.6`, and no longer `sonnet-5.5` 🟢
+`GET /v1/models` (through `m365-copilot-api models --live`) listed `gpt-6.2-sol-substrate`, `gpt-6.2-sol-fast`,
+`gpt-6.3-astra`, `gpt-6.3-astra-fast`, `opus-5.5`, `opus-5.5-fast`, `opus-5.6` and `sonnet-5.6`, each taking
+`low` to `max` but `gpt-6.2-sol-substrate` (to `xhigh`). Neither 5.6 model has a Fast variant, and
+`sonnet-5.5`, listed since Nov 19 (§48 F137), is gone, so a request for it is refused as outside the catalog.
+**Shipped:** `RUNTIME_MODELS` names the two `claude-opus-5.6` and `claude-sonnet-5.6`, without a window: their
+one-turn reach hasn't been measured (H78a). Unnamed, `claude-opus-5.6(code)` went out as the runtime model
+`claude-opus-5.6` and was refused, and `sonnet-5.6` keyed its framing on the Auto tone's.
+
+### F229 — on Chat, Opus is still 5.5; the selector's Sonnet item is "Sonnet 5.6" 🟢
+`scripts/chathub-tones.mjs` read `Claude_Opus` "Opus 5.5" and `Claude_Sonnet` "Sonnet 5.6", so Opus 5.6 is on the
+runtime only. A `Magic` turn's metering map (`scripts/metering.mjs`) had no key naming 5.6: Opus 40/75 under
+`ClaudeOpusQueryDaily` / `ClaudeOpusQuery75`, Sonnet 80/150 under `ClaudeSonnet55Query*`. The selector also had
+items this proxy doesn't map: `Grok_Reasoning` "Grok 4.6", `DeepSeek_Flash` "Copilot-1", `Enhance` "Critique"
+and `Forum` "Compare".
+
+### F230 — the paid `Claude_Sonnet` is Sonnet 5.6 and draws Sonnet 5.5's budget 🟢 (n=2)
+Two `Claude_Sonnet` turns on `OfficeWebPaidCopilot` / `Premium`: the second answered "Claude Sonnet 5.6" to
+"Which model are you, exactly?" (the first reply was lost to the probe's field name), and each lowered
+`ClaudeSonnet55QueryDaily` and `ClaudeSonnet55QueryWeekly` by 1 (80/150 → 79/149 → 78/148). As on 2026-10-06
+(§26), Microsoft swapped the model behind the tone without telling; this time no key changed. So
+`claude-sonnet-5.5` reaches Sonnet 5.6 now. **Shipped:** `claude-sonnet-5.6` maps to `Claude_Sonnet` under the
+paid scenario (`PAID_SCENARIO_MODELS`; a dated `claude-sonnet-5-6-…` or a `[1m]` suffix through
+`PAID_SONNET_PATTERN`), draws the `sonnet-5.5` budget and defaults to `relay`. Before it, `claude-sonnet-5.6`
+went out on the included scenario and got Sonnet 4.6.
+
+- **H78a** — how much Opus 5.6 and Sonnet 5.6 read in one runtime turn: the window their IDs would carry.
+  Probe: `scripts/context-needle-probe.mjs` on each; it spends credits.
+- **H78b** — whether Sonnet 5.6 still does best under `relay`, as Sonnet 5 did (§21, §25 F63): bench `relay`
+  against `relay_batch` on it.

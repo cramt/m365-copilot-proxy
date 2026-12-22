@@ -442,7 +442,8 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `quick` | Gpt_5_5_Chat | Alias of `gpt-5.5` (its old `Gpt_Quick` tone was retired — see below) |
 | `think-deeper` | Gpt_5_5_Reasoning | Alias of `gpt-5.5-think-deeper` (its old `Gpt_Reasoning` tone was retired) |
 | `claude` / `claude-sonnet` / `claude-sonnet-4.6` | Claude_Sonnet | Real Anthropic Claude Sonnet 4.6 (agent-less path) — 78/90 on the bench with the `relay` framing (47/76 with `baseline`). Defaults to `relay_batch`: 40/40, and 21% fewer turns driving real pi (20/20). `claude-sonnet-4.5` is kept as an alias |
-| `claude-sonnet-5.5` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.5 (`2026-06` cutoff as of 2026-12-15; fastest 3/3 solver on the 8-house logic puzzle, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** — same tone as above, the scenario picks the model — and has a separate quota: 80 turns a day, 150 a week (see below). Defaults to `relay`, inherited from Sonnet 5 (not benchmarked yet) |
+| `claude-sonnet-5.6` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.6, the paid `Claude_Sonnet` since 2026-12-22 ([hypotheses §78](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and draws the same quota as Sonnet 5.5 below. Defaults to `relay` (not benchmarked yet) |
+| `claude-sonnet-5.5` | Claude_Sonnet (paid scenario) | Reaches Claude Sonnet 5.6 since 2026-12-22, as above. It was Claude Sonnet 5.5 (`2026-06` cutoff as of 2026-12-15; fastest 3/3 solver on the 8-house logic puzzle, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** — same tone as above, the scenario picks the model — and has a separate quota: 80 turns a day, 150 a week (see below). Defaults to `relay`, inherited from Sonnet 5 (not benchmarked yet) |
 | `claude-sonnet-5` | Claude_Sonnet_5 (paid scenario) | Claude Sonnet 5. **Needs a paid/premium Copilot seat**; no separate quota. 27/30 on the bench with the `relay` framing (6/40 with `baseline`; see below) |
 | `claude-sonnet-think-deeper` | Claude_Sonnet_Reasoning | Claude reasoning |
 | `claude-opus` / `claude-opus-5.5` | Claude_Opus (paid scenario) | Claude Opus 5.5 (`2026-06`; 6/6 on the 8-house logic puzzle across Chathub and StreamHub, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and has a small separate quota: 40 turns a day (see below). 10/10 on the bench with `relay`; defaults to `relay_batch`. `claude-opus-5` is kept as an alias |
@@ -809,11 +810,12 @@ whether turns cost credits:
 |---|---|---|
 | `gpt-6.2-sol(chat)_272k` | Chat | the same as `gpt-6.2-sol` |
 | `gpt-6.2-astra(chat)_272k_credit` | Chat | GPT-6.2 Astra, a credit-billed Chat model |
-| `claude-sonnet-5.5(cowork)_640k_credit` | Cowork | Sonnet 5.5 on the agent runtime |
+| `claude-sonnet-5.6(cowork)_credit` | Cowork | Sonnet 5.6 on the agent runtime (no window listed: not measured) |
+| `claude-opus-5.6(code)_credit` | Code | Opus 5.6 on the agent runtime, listed since 2026-12-22 |
 | `claude-opus-5.5(code)_640k_credit` | Code | Opus 5.5 on the agent runtime |
 | `gpt-6.2-sol-substrate(code)_885k_credit` | Code | GPT-6.2 Sol on the agent runtime |
 
-Only the parentheses route: a request may send `claude-sonnet-5.5(cowork)`, or an ID with stale
+Only the parentheses route: a request may send `claude-sonnet-5.6(cowork)`, or an ID with stale
 suffixes. To switch backend, a client switches model; nothing else changes. `GET /v1/models` lists one
 such ID per model and backend, with `context_window` set to the window it names, after the plain Chat
 IDs, which are unchanged and stay on Chat.
@@ -821,7 +823,8 @@ IDs, which are unchanged and stay on Chat.
 The runtime's models come from its live catalog (read every 10 minutes), which changes: on Nov 19 2026
 it listed GPT-5.5, GPT-6.1 Sol, GPT-6.2 Sol (and Fast), GPT-6.2 Astra, Opus 5.5 (and Fast) and Sonnet 5.5,
 by that afternoon only the three Claude models, and by evening GPT-6.2 Sol again as
-`gpt-6.2-sol-substrate`, with GPT-6.2 Sol Fast and GPT-6.2 Astra. A model it doesn't have gets a 400
+`gpt-6.2-sol-substrate`, with GPT-6.2 Sol Fast and GPT-6.2 Astra. On 2026-12-22 it listed Opus 5.6 and
+Sonnet 5.6 and no longer Sonnet 5.5 ([hypotheses §78](docs/hypotheses.md)). A model it doesn't have gets a 400
 `model_not_found`. GPT-6.2 Sol there takes up to about 885k tokens in one message, on Cowork and Code alike:
 885,233 o200k tokens answered, 891,591 refused, which GPT-6.2 Astra and Sol Fast refused too; every GPT
 model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
@@ -830,7 +833,7 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   (`chat,cowork,code`). `M365_BACKENDS=chat` keeps a proxy off the runtime: a request naming `cowork`
   or `code` then gets a 400. An ID without parentheses always stays on Chat, so a client spends
   credits only by picking a `(cowork)` or `(code)` model.
-- `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.5`) to that backend
+- `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.6`) to that backend
   when it serves the model; other IDs stay on Chat.
 - On the runtime the proxy sends a long history whole, passes `reasoning_effort` (as a level the model
   takes, by the live catalog's `supported_effort_levels`: one it doesn't take goes as the nearest it takes
@@ -865,7 +868,7 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   can't use: the Copilot app runs them through a bundled runtime on Office's LLM API, whose sign-in the
   proxy's app registration isn't consented for ([hypotheses §48 F136](docs/hypotheses.md)).
 
-In shells, quote IDs with parentheses: `claude --model "m365/claude-sonnet-5.5(cowork)_640k_credit"`.
+In shells, quote IDs with parentheses: `claude --model "m365/claude-opus-5.5(cowork)_640k_credit"`.
 Wire details: [API doc §14](docs/m365-copilot-api.md).
 
 #### Credit usage
