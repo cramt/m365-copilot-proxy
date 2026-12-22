@@ -3,6 +3,7 @@ import {
   activePriorityAccessExhaustion,
   couldBePriorityAccessPrefix,
   DAILY_TURN_LIMIT_KEY,
+  exhaustionOfAllowance,
   METERED_BUDGETS,
   notePriorityAccessExhausted,
   meteredAllowance,
@@ -212,6 +213,21 @@ describe("parseMetering / meteredAllowance", () => {
     expect(parseMetering({ X: { remainingAllowance: "3" } })).toBeNull();
     expect(meteredAllowance(null, "opus")).toBeNull();
     expect(meteredAllowance({ DeepResearch: 100 }, "opus")).toBeNull();
+  });
+});
+
+describe("exhaustionOfAllowance (a budget's two counts)", () => {
+  it("is used up for the day or for the week when that count alone is 0", () => {
+    expect(exhaustionOfAllowance("word-opus-5.5", { daily: 0, weekly: 12 }, WED)).toMatchObject({ window: "day", resetsAt: new Date("2026-09-17T00:00:00.000Z") });
+    expect(exhaustionOfAllowance("word-opus-5.5", { daily: 40, weekly: 0 }, WED)).toMatchObject({ window: "week", resetsAt: new Date("2026-09-21T00:00:00.000Z") });
+    expect(exhaustionOfAllowance("word-opus-5.5", { daily: 0, weekly: 12 }, WED)!.message).toContain("ClaudeOpus55QueryDailyWord is 0");
+  });
+
+  it("says nothing when turns are left, when a count is missing, or when both are 0", () => {
+    // Both at 0 is an account without an allowance of the model, or one that uses up both at once: the server says which.
+    for (const left of [{ daily: 3, weekly: 12 }, { daily: 3 }, { weekly: 12 }, { daily: 0 }, { weekly: 0 }, { daily: 0, weekly: 0 }, null]) {
+      expect(exhaustionOfAllowance("word-opus-5.5", left, WED), JSON.stringify(left)).toBeNull();
+    }
   });
 });
 

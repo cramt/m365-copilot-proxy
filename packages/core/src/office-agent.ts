@@ -7,8 +7,11 @@ import { getToken } from "./auth.js";
 import { decodeJwt, type CapturedImage, type CopilotStream } from "./copilot.js";
 import { envFlag } from "./env-flags.js";
 import { createLogger, trunc } from "./log.js";
+import { allowancesLeft, noteAllowanceCount, noteMeteredTurn, refreshAllowances } from "./metering.js";
 import type { TurnOptions, TurnSession } from "./model.js";
+import { activePriorityAccessExhaustion, exhaustionOfAllowance, forgetPriorityAccessExhaustion, meteredAllowance, notePriorityAccessExhausted, type MeteredBudget, type PriorityAccessExhaustion } from "./priority-access.js";
 import { RuntimeLedger, type LedgerEntry } from "./runtime-ledger.js";
+import { readMetering } from "./session.js";
 import { awaitTurnBudget, recordThrottle, recordTurn } from "./turn-budget.js";
 
 const log = createLogger("office-agent");
@@ -42,6 +45,7 @@ const ANSWER = `${AGENT}OfficeAgentAnnotation`;
 const INVOKE = `${AGENT}OfficeAgentInvokeFunctionAnnotation`;
 const SET_CLP = `${AGENT}OfficeAgentSetClpAnnotation`;
 const ADJUSTED = `${AGENT}OfficeAgentModelSelectionAdjustedAnnotation`;
+const CONTRACT_SIGNAL = `${AGENT}OfficeAgentGetModelContractSignal`;
 const CONTRACT = `${AGENT}OfficeAgentGetModelContractAnnotation`;
 const PERMISSIONS_SIGNAL = `${AGENT}OfficeAgentGetUserPermissionsSignal`;
 const PERMISSIONS = `${AGENT}OfficeAgentUserPermissionsAnnotation`;
@@ -67,6 +71,8 @@ export interface OfficeAgentModel {
   label: string;
   buttonLabel?: string;
   family: "Claude" | "GPT";
+  /** The allowance the entry's turns count on, for one that has keys in Chathub's metering map (METERED_BUDGETS). */
+  budget?: MeteredBudget;
   /** M365 bills the entry's turns by Copilot credits (the contract's `isUbb`). */
   credits?: true;
   /** The app's pane offers the entry; the others the proxy sends on its own. */
@@ -96,6 +102,10 @@ export interface OfficeAgentApp {
   client: AugLoopClient;
   /** The models its picker offers, and the ones the proxy sends on its own. */
   models: readonly OfficeAgentModel[];
+  /** The allowance that turns on an ID outside `models` count on, by the ID in lower case. */
+  otherBudgets?: Readonly<Record<string, MeteredBudget>>;
+  /** The app's name in the model contract (`appName`). */
+  contractApp: string;
   /** The chat signal's AppContext fields that are the app's own. */
   context: {
     clientSurface: string;
@@ -116,13 +126,97 @@ const AUTO = "Auto";
 /**
  * An app's entry for a model: by the proxy's name for it, or by the ID its
  * turns send. Any other name goes to the agent as `selectedModel` itself, so a
- * probe can send an ID the table doesn't have.
+ * probe can send an ID the table doesn't have. Its turns go in the mode of the
+ * table's first entry on the same allowance, or else of `Auto`, as which the
+ * agent answers an ID that it doesn't know.
  */
 export function officeAgentModelFor(app: OfficeAgentApp, model: string): OfficeAgentModel {
   const id = model.trim();
   const known = app.models.find((m) => m.base === id.toLowerCase() || m.selectedModel.toLowerCase() === id.toLowerCase());
   if (known) return known;
-  return { base: id, selectedModel: id, label: id, family: /claude|opus|sonnet|fable|anthropic/i.test(id) ? "Claude" : "GPT", listed: false };
+  const budget = app.otherBudgets?.[id.toLowerCase()];
+  const like = app.models.find((m) => budget && m.budget === budget) ?? app.models.find((m) => m.selectedModel === AUTO);
+  return { base: id, selectedModel: id, label: id, family: /claude|opus|sonnet|fable|anthropic/i.test(id) ? "Claude" : "GPT", listed: false, ...(budget ? { budget } : {}), ...(like?.chatMode === false ? { chatMode: false } : {}) };
+}
+
+// --- Its allowances ---------------------------------------------------------------------
+//
+// What is left of a model's allowance is kept in metering.ts, as the keys of
+// Chathub's metering map: from the map, from the app's model contract (below),
+// which the account's throttle doesn't count, and from the proxy's own turns.
+// That it is used up is also known from the server's own refusal of a turn. A
+// request acts on what is known when it comes, and waits for none of them.
+
+/** The key a used-up allowance is remembered under (priority-access.ts): its budget, which two
+ *  models can share, or the app's backend and the model's own ID (`word:Gpt5Slot15`). */
+function allowanceKey(app: OfficeAgentApp, model: OfficeAgentModel): string {
+  return model.budget ?? `${app.backend}:${model.selectedModel}`;
+}
+
+/**
+ * Have what is left of a model's allowance found out for later requests, where no
+ * turn of the agent's does it. Returns at once.
+ *
+ * - A Chathub turn reads a map when neither a map nor the app's model contract has
+ *   given the counts (metering.ts says when). It waits for the day's first ask of
+ *   the contract about the model to end, and doesn't go when the contract, as it
+ *   last answered, named no allowance: a non-premium account's names none, and its
+ *   counts are then not used (docs/hypotheses.md §78 F229).
+ * - A caller sends no turn on a model that is used up (officeAgentUsedUp), so the
+ *   model has none to ask the contract with. The contract is then asked on a
+ *   connection of its own, at most once in the pane's 5 minutes (a minute after an
+ *   ask that failed): the count can have been wrong, or have been taken just before
+ *   the allowance started again, or the account can pay with credits by now.
+ *
+ * Nothing is asked for a model without keys in the map. One that the server refused
+ * for a used-up allowance stays refused until its reset, or, for an entry of the
+ * picker, until an ask for another model shows that the account can pay with credits.
+ */
+export function refreshOfficeAgentAllowance(
+  app: OfficeAgentApp,
+  model: string,
+  /** What sends the turn, what says whether the turn budget has room for it, and what gets the token for the contract's connection; tests give their own. */
+  how: { read?: () => Promise<Record<string, number> | null>; spare?: () => boolean; getToken?: () => Promise<string> } = {},
+): void {
+  const m = officeAgentModelFor(app, model);
+  if (!m.budget) return;
+  const { budget } = m;
+  const read = () => {
+    if (contractHasNoAllowances(app)) return;
+    const counted = contractCount(todays(contracts.get(app.backend)?.get(m.selectedModel))?.entry) !== null;
+    refreshAllowances(budget, how.read ?? (async () => readMetering(await getToken())), counted, Date.now(), how.spare);
+  };
+  const key = askKey(app, m);
+  if (todays(contracts.get(app.backend)?.get(m.selectedModel))) read();
+  else readsWaiting.set(key, (readsWaiting.get(key) ?? new Map()).set(budget, read));
+  if (!officeAgentUsedUp(app, model)) return;
+  refreshContract(app, m, async () => {
+    const c = await AugLoopConnection.open({ client: app.client, getToken: how.getToken });
+    try {
+      await askContract(app, c, m);
+    } finally {
+      c.close();
+    }
+  });
+}
+
+/**
+ * Whether a model's allowance is known to be used up, and until when: the server
+ * refused a turn for it, or one of its two counts is 0 and the other isn't. The
+ * counts alone refuse only an account that the contract has said can't pay with
+ * Copilot credits and whose contract reports allowances for its picker entries:
+ * M365 served one that can with its keys at 0 (docs/hypotheses.md §73 F214).
+ */
+export function officeAgentUsedUp(app: OfficeAgentApp, model: string, now: Date = new Date()): PriorityAccessExhaustion | null {
+  const m = officeAgentModelFor(app, model);
+  const refused = activePriorityAccessExhaustion(allowanceKey(app, m), now);
+  if (refused || !m.budget || paysWithCredits(app) !== false || contractHasNoAllowances(app)) return refused;
+  return exhaustionOfAllowance(m.budget, meteredAllowance(allowancesLeft(app.backend, now.getTime()), m.budget), now);
+}
+
+/** Remember that the server refused a turn on a model for its used-up allowance. */
+export function noteOfficeAgentUsedUp(app: OfficeAgentApp, model: string, exhaustion: PriorityAccessExhaustion): void {
+  notePriorityAccessExhausted(allowanceKey(app, officeAgentModelFor(app, model)), exhaustion);
 }
 
 /** The levels the OfficeAgent workflow takes as `reasoningEffort`, lowest first. */
@@ -237,6 +331,32 @@ export function officeAgentChatSignal(app: OfficeAgentApp, o: {
   };
 }
 
+/** One entry of the model contract, as the pane sends it. */
+function contractEntry(m: OfficeAgentModel, effort: string | undefined): Json {
+  return {
+    modelId: m.selectedModel,
+    entryId: `${m.selectedModel}:${effort ?? "default"}`,
+    displayName: m.label,
+    buttonLabel: m.buttonLabel ?? m.label,
+    family: m.family,
+    availabilityState: "available",
+    isDefault: false,
+    ...(effort ? { defaultReasoningLevel: effort } : {}),
+  };
+}
+
+/**
+ * The body of the model contract an app's pane sends when it opens: its
+ * picker's entries, each `available`, and the turn's own entry when the picker
+ * hasn't got it. The server answers each with what the account may do with it.
+ */
+export function officeAgentContractSignal(app: OfficeAgentApp, requestId: string, extra?: OfficeAgentModel): Json {
+  const inContract = (m: OfficeAgentModel) => m.listed && m.selectedModel !== AUTO;
+  const entries = app.models.filter(inContract).map((m) => contractEntry(m, m.effort));
+  if (extra && extra.selectedModel !== AUTO && !app.models.some((m) => inContract(m) && m.selectedModel === extra.selectedModel)) entries.push(contractEntry(extra, extra.effort));
+  return { appName: app.contractApp, requestId, models: entries };
+}
+
 // --- The answer -----------------------------------------------------------------------
 
 type TurnResult = { value: string; errorCode?: string; message?: string };
@@ -335,6 +455,209 @@ export function adjustmentResult(app: OfficeAgentApp, b: Json): TurnResult | nul
   return { value: "InternalError", errorCode: reason, message: `${app.name}'s agent would have answered with ${effective} in place of ${requested} (${reason}).` };
 }
 
+/** What the contract's entry for a model means for a turn on it: a result that ends the turn unsent, or null to send it. */
+export function contractResult(app: OfficeAgentApp, entry: Json | undefined): TurnResult | null {
+  const r: Json = entry?.restriction && typeof entry.restriction === "object" ? entry.restriction : {};
+  const id = String(entry?.modelId ?? "the model");
+  if (entry?.availabilityState === "disabled_by_billing") {
+    const reason = typeof r.reason === "string" && r.reason ? r.reason : "disabled_by_billing";
+    const denied = typeof r.accessDenied?.reason === "string" ? `: ${r.accessDenied.reason}` : "";
+    return { value: "Forbidden", errorCode: reason, message: `M365 bills ${app.name}'s ${id} by Copilot credits, and the signed-in account can't pay with them (${reason}${denied}); ${app.name}'s model contract marks it disabled_by_billing.` };
+  }
+  if (entry?.availabilityState === "disabled_by_usage") {
+    const reason = typeof r.reason === "string" && r.reason ? r.reason : "disabled_by_usage";
+    if (r.allowanceType === "credits") return { value: "Forbidden", errorCode: reason, message: `M365 bills ${app.name}'s ${id} by Copilot credits, and the signed-in account's are used up: ${allowanceText(r)} (${reason}); ${app.name}'s model contract marks it disabled_by_usage.` };
+    return { value: "OutOfCredits", errorCode: reason, message: `${app.name}'s allowance for ${id} is used up: ${allowanceText(r)} (${reason}); ${app.name}'s model contract marks it disabled_by_usage.` };
+  }
+  return null;
+}
+
+// --- The model contract ----------------------------------------------------------------
+
+/** How old an answer of the contract is when a turn has it asked again: as long as the pane keeps one. */
+const CONTRACT_TTL_MS = 5 * 60_000;
+/** How long an ask waits for its answer, which takes about 3 s (docs/hypotheses.md §78 F229). */
+const CONTRACT_ANSWER_MS = 60_000;
+/** How long after an ask that failed the next one goes. */
+const ASK_AGAIN_MS = 60_000;
+const DAY_MS = 24 * 3_600_000;
+
+/**
+ * What each app's contract last said of each model, by the app's backend and
+ * then by model ID, with the time it was asked at: one process serves one
+ * account. An answer has the picker's entries and the asking turn's own, so an
+ * entry outside the picker is as old as the last ask for its model.
+ */
+const contracts = new Map<string, Map<string, { at: number; entry: Json }>>();
+/** Until when no other ask goes, by askKey: while one waits for its answer, and for ASK_AGAIN_MS after one that failed. */
+const contractHeld = new Map<string, number>();
+
+/** The reads of a budget's counts that wait for the end of an ask that names their model, by askKey and the budget (refreshOfficeAgentAllowance). */
+const readsWaiting = new Map<string, Map<MeteredBudget, () => void>>();
+
+/** What an ask that names a model is known by: the app's backend for an entry of the picker, which every ask names, and the model's ID too for any other, which only an ask for that model names. */
+function askKey(app: OfficeAgentApp, model: OfficeAgentModel): string {
+  return app.models.some((m) => m.listed && m.selectedModel === model.selectedModel) ? app.backend : `${app.backend}:${model.selectedModel}`;
+}
+
+/** Forget the contracts' answers (tests). */
+export function resetOfficeAgentContracts(): void {
+  contracts.clear();
+  contractHeld.clear();
+  readsWaiting.clear();
+}
+
+/** What the contract said of a model, when it said so this UTC day: the daily allowances start again at 00:00 UTC. */
+function todays<T extends { at: number }>(kept: T | undefined): T | undefined {
+  return kept && Math.floor(kept.at / DAY_MS) === Math.floor(Date.now() / DAY_MS) ? kept : undefined;
+}
+
+/**
+ * What a contract's entry has of its model's allowance: the turns left of the one
+ * of its two periods that has fewer. The entry carries what is used and the total
+ * in `usageDetails`, and one that is used up in its `restriction`. Null for an
+ * entry without a count of turns.
+ */
+function contractCount(entry: Json | undefined): { period: "daily" | "weekly"; left: number } | null {
+  const u: Json = entry?.usageDetails ?? entry?.restriction ?? {};
+  if (u.allowanceType !== "turn" || (u.limitingPeriod !== "daily" && u.limitingPeriod !== "weekly")) return null;
+  if (typeof u.usedAllowance !== "number" || typeof u.totalAllowance !== "number") return null;
+  return { period: u.limitingPeriod, left: Math.max(0, u.totalAllowance - u.usedAllowance) };
+}
+
+/** Take the counts that a contract's answer has, as they were when it was asked at `asked`. Entries that share an allowance carry the same count. */
+function noteContractCounts(app: OfficeAgentApp, entries: Iterable<Json>, asked: number): void {
+  const seen = new Set<MeteredBudget>();
+  for (const entry of entries) {
+    const budget = officeAgentModelFor(app, String(entry.modelId)).budget;
+    const count = contractCount(entry);
+    if (!budget || !count || seen.has(budget)) continue;
+    seen.add(budget);
+    noteAllowanceCount(budget, count.period, count.left, asked);
+  }
+}
+
+/** The contract's answer by model ID; of two entries of one model, a restricted one, since an allowance is the model's. */
+function contractEntries(answer: Json): Map<string, Json> {
+  const out = new Map<string, Json>();
+  for (const entry of Array.isArray(answer.models) ? answer.models : []) {
+    if (typeof entry?.modelId !== "string") continue;
+    const known = out.get(entry.modelId);
+    if (!known || (!known.restriction && entry.restriction)) out.set(entry.modelId, entry);
+  }
+  return out;
+}
+
+/** Ask an app's contract over `c` and keep its answer. Rejects when none comes in CONTRACT_ANSWER_MS. */
+function askContract(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAgentModel): Promise<void> {
+  const requestId = randomUUID();
+  const asked = Date.now();
+  return new Promise<void>((resolve, reject) => {
+    let unlisten = () => {};
+    const settle = (err?: Error) => {
+      clearTimeout(timer);
+      unlisten();
+      if (err) reject(err); else resolve();
+    };
+    const timer = setTimeout(() => settle(new Error(`no answer in ${CONTRACT_ANSWER_MS / 1000} s`)), CONTRACT_ANSWER_MS);
+    timer.unref?.();
+    let messageId = "";
+    unlisten = c.listen((m) => {
+      if (m.H_?.T_ === `${SESSION_PROTOCOL}ErrorResponse` && m.messageId === messageId) { settle(new Error(`AugLoop refused it (${m.code ?? ""} ${m.error ?? ""})`)); return; }
+      if (m.annotationType !== CONTRACT) return;
+      const body = itemBodies(m).find((b) => b.requestId === requestId);
+      if (!body) return;
+      if (body.success === false) { settle(new Error("the server answered success: false")); return; }
+      const entries = contractEntries(body);
+      // An entry an earlier answer had and this one doesn't (another turn's own) stays, with that answer's time.
+      const kept = contracts.get(app.backend) ?? new Map<string, { at: number; entry: Json }>();
+      for (const [id, entry] of entries) kept.set(id, { at: asked, entry });
+      contracts.set(app.backend, kept);
+      noteContractCounts(app, entries.values(), asked);
+      // An account that can pay with credits is served past a used-up allowance.
+      if (paysWithCredits(app)) for (const [id, entry] of entries) if (entry.availabilityState === "available") forgetPriorityAccessExhaustion(allowanceKey(app, officeAgentModelFor(app, id)));
+      const restricted = [...entries.values()].filter((e) => e.availabilityState !== "available");
+      log.info(`${app.name}'s model contract answered in ${Date.now() - asked} ms: ${restricted.length ? restricted.map((e) => `${e.modelId} ${e.availabilityState}`).join(", ") : "every model available"}`);
+      settle();
+    }, () => settle(new Error("the connection closed")));
+    try {
+      messageId = c.signal(CONTRACT_SIGNAL, SIGNAL_BASES, officeAgentContractSignal(app, requestId, model), requestId).messageId;
+    } catch (err: any) {
+      settle(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
+
+/**
+ * Have the contract say again what it says of a model, unless it did so in the last
+ * 5 minutes (the pane keeps an answer that long), or an ask still waits for its
+ * answer or failed in the last minute. `ask` asks it. The answer is kept for a later
+ * turn, and nothing waits for it. Asking runs no model, and the account's throttle
+ * doesn't count it (docs/hypotheses.md §78 F239).
+ */
+function refreshContract(app: OfficeAgentApp, model: OfficeAgentModel, ask: () => Promise<void>): void {
+  const known = todays(contracts.get(app.backend)?.get(model.selectedModel));
+  if (known && Date.now() - known.at < CONTRACT_TTL_MS) return;
+  const key = askKey(app, model);
+  if (Date.now() < (contractHeld.get(key) ?? 0)) return;
+  contractHeld.set(key, Infinity);
+  void ask().then(
+    () => contractHeld.delete(key),
+    (err: Error) => {
+      contractHeld.set(key, Date.now() + ASK_AGAIN_MS);
+      log.info(`${app.name}'s model contract: ${err.message}`);
+    },
+  ).then(() => {
+    // Answered or not: without an answer, the map is what is left to read the counts from.
+    for (const named of new Set([key, app.backend])) {
+      const waiting = readsWaiting.get(named);
+      readsWaiting.delete(named);
+      for (const read of waiting?.values() ?? []) read();
+    }
+  });
+}
+
+/**
+ * The contract's entry for a model before a turn on it: what the contract last
+ * said of the model this UTC day, or nothing when it hasn't yet. The turn doesn't
+ * wait: it has the contract asked again for a later one. What an earlier day's
+ * answer said is never used, since the daily allowances start again at 00:00 UTC.
+ */
+function contractEntryFor(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAgentModel): Json | undefined {
+  if (model.selectedModel === AUTO) return undefined;
+  const known = todays(contracts.get(app.backend)?.get(model.selectedModel));
+  refreshContract(app, model, () => askContract(app, c, model));
+  return known?.entry;
+}
+
+/**
+ * Whether a turn on a model would end unsent, by what the contract last said of the
+ * model this UTC day (contractResult). Such a turn takes nothing from the account's
+ * turn budget, so a caller has it wait for none.
+ */
+export function officeAgentRefuses(app: OfficeAgentApp, model: string): boolean {
+  const { selectedModel } = officeAgentModelFor(app, model);
+  return contractResult(app, todays(contracts.get(app.backend)?.get(selectedModel))?.entry) !== null;
+}
+
+/** Whether the account may use a model billed by Copilot credits, by what the contract last said of those. Null when it has said nothing of them. */
+function paysWithCredits(app: OfficeAgentApp): boolean | null {
+  const said = app.models.flatMap((m) => (m.credits && contracts.get(app.backend)?.get(m.selectedModel)?.entry) || []);
+  return said.length ? said.some((entry) => entry.availabilityState === "available") : null;
+}
+
+/**
+ * Whether the model contract, as it last answered, gave no picker entry an
+ * allowance: of the entries with keys in Chathub's map, those billed by credits
+ * aside, none came back with a day's or a week's count of turns, or as used up. An
+ * earlier day's answer counts too: a count starts again at 00:00 UTC, but an account
+ * without allowances stays without them until an answer has one.
+ */
+function contractHasNoAllowances(app: OfficeAgentApp): boolean {
+  const said = app.models.flatMap((m) => (m.listed && m.budget && !m.credits && contracts.get(app.backend)?.get(m.selectedModel)?.entry) || []);
+  return said.length > 0 && said.every((entry) => entry.availabilityState !== "disabled_by_usage" && contractCount(entry) === null);
+}
+
 /** The items a message's operations carry. */
 function itemsOf(m: Json): Json[] {
   return (Array.isArray(m.ops) ? m.ops : []).flatMap((o: Json) => (Array.isArray(o?.items) ? o.items : []));
@@ -379,6 +702,16 @@ const APOLOGY_SENT_AGAIN = "NetworkError";
  */
 const TURN_SILENCE_MS = 3 * 3_600_000;
 /**
+ * During a turn the client asks the model contract again this often. AugLoop
+ * closed a socket that had carried none of the client's messages but
+ * keepalives for 20 minutes (§78), and a turn that is silent for longer sends
+ * none: the ask is a message the pane sends too, runs no model and counts on
+ * no allowance, and its answer keeps the model's count current. A session
+ * that sent one every 5 minutes stayed open, and a turn of 27 minutes was
+ * answered on the socket it was sent on.
+ */
+const TURN_ACTIVITY_MS = 5 * 60_000;
+/**
  * After the proxy's cancel the agent sends `canceled`, and then a `Progress` of
  * `contentType: "ConversationReady"` (0.25 s and 0.4 s after it, §78); wait this
  * long for each. After a cancel at the turn's first annotation came neither, but
@@ -391,7 +724,8 @@ class OfficeAgentTurn implements CopilotStream {
   images: CapturedImage[] = [];
   throttle = null;
   scores = null;
-  metering = null;
+  /** What is left of the app's allowances after the turn, as far as is known then; null for a model that counts on none. */
+  metering: Record<string, number> | null = null;
   credits = null;
   apology = false;
   contentOrigin: string | null = null;
@@ -855,6 +1189,8 @@ export interface OfficeAgentSessionOptions {
   firstAnswerMs?: number;
   /** After how long without a frame a turn that was answered is given up (default 3 hours). */
   turnSilenceMs?: number;
+  /** How often the contract is asked again during a turn, so that the session isn't idle (default 5 min). */
+  turnActivityMs?: number;
   /** The session's client, for a probe that sends other flights. Default: the app's. */
   client?: AugLoopClient;
   /** Whether the agent may search the web, as the pane's switch sets it. Default: on. */
@@ -865,6 +1201,16 @@ export interface OfficeAgentSessionOptions {
   conversationId?: string;
   /** Every frame of the session's connections, without its tokens: for probes that keep them. */
   onFrame?: (dir: "send" | "recv", frame: string) => void;
+}
+
+/** A turn that ended before it was sent, or at once: no text, only its result. */
+function endedTurn(result: TurnResult, messageType: string | null = null): OfficeAgentTurn {
+  const t = new OfficeAgentTurn();
+  t.result = result;
+  t.messageType = messageType;
+  t.turnState = result.value === "Success" ? "Completed" : "Failed";
+  t.finish();
+  return t;
 }
 
 /**
@@ -1019,6 +1365,13 @@ export class OfficeAgentSession implements TurnSession {
       deleter?.turnEnded(""); // no turn went out: the deletion that this one put off is due again
       throw err;
     }
+    const unsent = contractResult(app, contractEntryFor(app, c, model));
+    if (unsent) {
+      log.info(`Not sending the turn: ${unsent.message}`);
+      deleter?.turnEnded("");
+      release();
+      return endedTurn(unsent);
+    }
 
     const n = this.turns++;
     log.info(`${app.name} turn ${n}: selectedModel=${model.selectedModel}${effort ? `, reasoningEffort=${effort}` : ""}, cid=${this.serverId || "new"}, text=${JSON.stringify(trunc(text, 200))} (${text.length} chars)`);
@@ -1030,6 +1383,7 @@ export class OfficeAgentSession implements TurnSession {
 
     const firstAnswerMs = this.opts.firstAnswerMs ?? FIRST_ANSWER_MS;
     const turnSilenceMs = this.opts.turnSilenceMs ?? TURN_SILENCE_MS;
+    const turnActivityMs = this.opts.turnActivityMs ?? TURN_ACTIVITY_MS;
     // What changes when the turn is sent again.
     let requestId = "";
     let signalItem = "";
@@ -1047,6 +1401,8 @@ export class OfficeAgentSession implements TurnSession {
     /** The agent has sent something for this turn's request. */
     let answered = false;
     let lastFrame = Date.now();
+    /** When the client last sent a message of the turn's (its signal, a function's result, a contract ask). */
+    let lastSent = Date.now();
     let stopped = false;
     /** The turn is stopped, and its cancel waits for its first annotation. */
     let cancelDue = false;
@@ -1060,8 +1416,10 @@ export class OfficeAgentSession implements TurnSession {
       unlisten();
       signal?.removeEventListener("abort", onAbort);
       if (!out.turnState) out.turnState = out.result?.value === "Success" ? "Completed" : "Failed";
+      if (model.budget && !contractHasNoAllowances(app)) out.metering = allowancesLeft(app.backend);
+      const left = model.budget ? meteredAllowance(out.metering, model.budget) : null;
       const status = out.result?.value ?? (err ? `error: ${err.message}` : stopped ? "stopped" : "no result");
-      log.info(`${app.name} turn ${n} ended: ${status}${out.result?.errorCode ? ` (${out.result.errorCode})` : ""}, ${out.fullText.length} chars${out.reasoning ? `, reasoning ${out.reasoning.length} chars` : ""}`);
+      log.info(`${app.name} turn ${n} ended: ${status}${out.result?.errorCode ? ` (${out.result.errorCode})` : ""}, ${out.fullText.length} chars${out.reasoning ? `, reasoning ${out.reasoning.length} chars` : ""}${left ? `; ${left.daily ?? "?"} of its model's turns left today, ${left.weekly ?? "?"} this week` : ""}`);
       deleter?.turnEnded(this.wasGiven(this.serverId) ? "" : this.serverId);
       out.finish(err);
       // A stopped turn's conversation takes the next turn once the agent says it is ready.
@@ -1178,7 +1536,10 @@ export class OfficeAgentSession implements TurnSession {
       if (type === "Chat" && (status === "working" || status === "completed") && typeof content.text === "string" && content.text) {
         out.chat(content.text, status, typeof content.messageId === "string" ? content.messageId : null);
       }
-      if (type === "Chat" && status === "completed") end({ value: "Success" });
+      if (type === "Chat" && status === "completed") {
+        if (model.budget && !contractHasNoAllowances(app)) noteMeteredTurn(model.budget);
+        end({ value: "Success" });
+      }
       else if (status === "failed" || status === "error") end(resultOfStatus(app, typeof content.responseStatus === "string" ? content.responseStatus : status, typeof content.text === "string" ? content.text : undefined));
     };
 
@@ -1231,6 +1592,7 @@ export class OfficeAgentSession implements TurnSession {
           if (known === undefined) log.info(`${app.name}'s agent asked the client to run ${fn} (${trunc(String(b.argumentsJson ?? ""), 200)}) — answered that no document is open`);
           const content = known ?? `There is no document open here, so ${fn} has nothing to return.`;
           c.respond(correlation, { items: [{ contentType: "text/plain", content }], H_: typeHeader(`${AGENT}OfficeAgentInvokeFunctionResultResponse`, []) });
+          lastSent = Date.now();
         } else if (at === SET_CLP && correlation) {
           lastFrame = Date.now();
           c.respond(correlation, { success: true, H_: typeHeader(`${AGENT}OfficeAgentSetClpResponseObject`, []) });
@@ -1257,7 +1619,7 @@ export class OfficeAgentSession implements TurnSession {
       letGo = c.hold();
       requestId = randomUUID();
       out.messageId = requestId;
-      sentAt = lastFrame = Date.now();
+      sentAt = lastFrame = lastSent = Date.now();
       unlisten = c.listen(onMessage, () => {
         // Closed with nothing of the turn answered (a socket that couldn't be
         // replaced, a session its slice no longer had): the turn goes to a new
@@ -1349,8 +1711,14 @@ export class OfficeAgentSession implements TurnSession {
       }
       if (Date.now() - lastFrame > turnSilenceMs) {
         giveUp(`${app.name}'s agent sent nothing for ${Math.round(turnSilenceMs / 60_000)} min`);
+        return;
       }
-    }, Math.min(5_000, Math.max(10, Math.floor(Math.min(firstAnswerMs, turnSilenceMs) / 4))));
+      // A long silent turn: keep the session from being idle (TURN_ACTIVITY_MS).
+      if (answered && !stopped && Date.now() - lastSent >= turnActivityMs) {
+        lastSent = Date.now();
+        askContract(app, c, model).catch((err: Error) => log.info(`${app.name}'s model contract, asked during turn ${n}: ${err.message}`));
+      }
+    }, Math.min(5_000, Math.max(10, Math.floor(Math.min(firstAnswerMs, turnSilenceMs, turnActivityMs) / 4))));
     watch.unref?.();
 
     signal?.addEventListener("abort", onAbort, { once: true });

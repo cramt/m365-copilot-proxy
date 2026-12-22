@@ -724,7 +724,7 @@ It looks like the gate failing open now and then. The proxy doesn't use it: hamm
 
 **Web UI at 0.** The same refusal text, plus a card "**Upgrade to keep going** — You've reached your daily chat limit. Upgrade your plan to get more Copilot features and usage." with an Upgrade button. The client builds it from the final frame's `result.errorCode` (`TotalTurnDailyLimitUpsell`, behind the flag `enableTotalTurnDailyLimitUpsell`, AAD accounts only). No `MeteringInfo` frame, no `throttling.meteringLimitAlerts`. Adding the web client's opt-in variants `feature.EnableMeteringThrottleChatRequest` and `feature.EnableFreeMSA_AADUser100TurnLimit` to the WS query doesn't change the refusal.
 
-**Not this limit.** `PerUserThrottled` ("We're temporarily unable to respond to this volume of requests") is the thread-rate bucket of hypotheses §24 F58 (~100 turns, refilling ~1.6 a minute, then a ~1 h hold). A turn that M365 refuses itself takes one from it as an answered turn does, and so does a turn on Word's Copilot agent (§15), which the throttle refuses too (hypotheses §78 F237, F238). All 25 occurrences in the study's proxy log came in one burst on 2026-10-14 (11:28–12:01Z). None have come since.
+**Not this limit.** `PerUserThrottled` ("We're temporarily unable to respond to this volume of requests") is the thread-rate bucket of hypotheses §24 F58 (~100 turns, refilling ~1.6 a minute, then a ~1 h hold). A turn that M365 refuses itself takes one from it as an answered turn does, and so does a turn on Word's Copilot agent (§15), which the throttle refuses too (hypotheses §78 F237, F238). An ask of that agent's model contract takes none, and is answered during a throttle (F239). All 25 occurrences in the study's proxy log came in one burst on 2026-10-14 (11:28–12:01Z). None have come since.
 
 **Other limits the client knows about** (bundles from 2026-11-22). Upsell reasons: `MaxTotalTurn TotalTurnDailyLimit ReasoningTurnLimit ConversationTurnLimit MaxDailyUsage MaxPromptPerSession MaxCharactersPerQuery MaxOneFileUploadPerPrompt FileSizeLimit MaxGPTImageAnalysis MaxGPTImageAnalysisUpgrade`. Result codes: `TotalTurnDailyQuotaExhausted`, `ReasoningTurnExhausted`, `ConversationTurnLimitReached` (also `turns >= maxTurns` on the conversation), and `creditScenario` values `TotalTurn` and `ImageKnowledge` ("Max GPT Image analysis per account"). The flag `enableFreeAadUser100TurnLimit` adds the variant `feature.EnableFreeMSA_AADUser100TurnLimit`, which suggests a 100-turn per-conversation cap for free AAD users. The study's tenant has the consumptive-billing flags on in its loki config (`PLGSDKConsumptiveBilling`, `EnableConsumptiveBillingCostCommand`, `EnableConsumptiveBillingCreditRequestScenarios`). Whether they are what sets its allowance to 50 is open (hypotheses §61 H61b).
 
@@ -1052,7 +1052,8 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
 | `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals (§15) |
-| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: a turn's annotations, the chats in Copilot history (§15) |
+| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: the model contract, a turn's annotations, the chats in Copilot history (§15) |
+| `packages/core/src/metering.ts` | What is left of the allowances of an Office app's agent, as the keys of Chathub's metering map: the counts of the maps and of the app's model contract less the turns answered since, and when a turn is sent for a map (§15) |
 | `packages/core/src/agent.ts` | Copilot Studio agent create/publish, BAP env discovery |
 | `packages/core/src/schemas.ts` | Zod schemas for SignalR frames & JWT claims |
 | `packages/proxy-lib/src/handler.ts` | OpenAI ↔ M365 translation, `SessionPool`, delta mode, tool-call parsing, one-call-per-turn, empty-response fail-fast |
@@ -1455,6 +1456,38 @@ apologies), `OfficeAgentInvokeFunctionAnnotation`, `OfficeAgentSetClpAnnotation`
 `isCopilotFrontierEnabled`, `isEUDataBoundary`, `allowedModelProvidersGuids` and more. The pane asks when
 it opens, and so does each session of the proxy.
 
+**The model contract.** `OfficeAgentGetModelContractSignal {appName: "word", requestId, models}` carries the
+picker's entries but `Auto`, each `{modelId, entryId: "<modelId>:<level or default>", displayName,
+buttonLabel, family, availabilityState: "available", isDefault: false, defaultReasoningLevel?}`. The answer
+(`OfficeAgentGetModelContractAnnotation`, about 3 s later) returns each entry with what the account may
+do with it. It runs no model, counts on no allowance, and the account's throttle neither counts it nor
+refuses it (hypotheses §78 F239).
+
+| field of an answered entry | meaning |
+|---|---|
+| `availabilityState` | `available`, `disabled_by_usage` (its allowance is used up) or `disabled_by_billing` |
+| `usageDetails` | `{limitingPeriod: "daily" \| "weekly" \| "monthly", allowanceType: "turn", usedAllowance, totalAllowance}`: the allowance of the period that limits the model now, which is the one of the day and the week with fewer turns left; absent for a model nothing meters, and for every entry on an account without allowances (below) |
+| `restriction` | why a disabled entry is disabled: `{reason, allowanceType, limitingPeriod?, usedAllowance?, totalAllowance?, accessDenied: {reason}}`, e.g. `{reason: "billing_access_denied", allowanceType: "credits", accessDenied: {reason: "not_entitled"}}` |
+| `isUbb` | the model's turns are billed by Copilot credits: `true` for three of the picker's entries in a premium account's contract. `showCreditsBadge` beside it was `false` for every entry, these three too |
+
+The proxy asks with a process's first turn on a model other than `Auto`, and again once what it knows of the
+model is 5 minutes old, as the pane keeps it, or a minute after an ask that failed. The turn doesn't wait for
+the answer, which is used for the turns after it. What an answer of an earlier UTC day said of a model is
+never used: the daily allowances start again at 00:00 UTC. Whether the account has allowances at all, and
+whether it can pay with Copilot credits, is taken from the last answer of any day. A turn on an entry that
+the contract has marked `disabled_by_usage` or `disabled_by_billing` isn't sent. For a turn sent before that
+is known, the server names the model that would answer in its place, with the last annotation of the table
+below, and the proxy stops the turn. Each answer also brings the proxy its counts of the allowances
+(`metering.ts`).
+
+A contract can name no allowance: a non-premium account's answered `available` without `usageDetails` for
+every entry but the ones billed by credits. Chathub's map had counts for three of them all the same (80 a
+day and 150 a week for Sonnet 5.5, 40 and 75 for Opus 5.5 and for GPT-6.2 Sol), and the agent's turns
+lowered none (hypotheses §78 F229, F241). When the contract, as it last answered (on that UTC day or an
+earlier one), has no count of a day's or a week's turns for any entry that the picker offers and an
+allowance is known for, other than one billed by credits, the proxy counts no turn, reports no allowance,
+sends no turn for the map and refuses nothing by the map's counts.
+
 **A turn** is one `OfficeAgentSignal`:
 
 ```jsonc
@@ -1489,9 +1522,9 @@ it opens, and so does each session of the proxy.
 The pane also sends the open document (a `FileUrl` annotation), its sensitivity label and timings
 (`xMetadata`), the tenant's plugins and its own skills (`capabilities`), and `enterpriseSearch: true`.
 The proxy sends none of them. `reasoningEffort` takes `none`, `low`, `medium`, `high`, `xhigh` and `max`;
-a turn at a level its model doesn't take ends in the agent's generic failure (below). A signal with a field
-the workflow doesn't have (`excludeFromChatHistory`, tried 2026-12-21) is answered with an apology 0.8 s
-later, and no turn runs.
+the contract doesn't say which of them a model takes, and a turn at a level its model doesn't take ends in
+the agent's generic failure (below). A signal with a field the workflow doesn't have
+(`excludeFromChatHistory`, tried 2026-12-21) is answered with an apology 0.8 s later, and no turn runs.
 
 The answer arrives as annotations that carry the turn's `requestId`, in this order on an ordinary turn:
 
@@ -1551,26 +1584,30 @@ before any of its reply had come, and saved no chat for it (2026-12-26, n=2 and 
 **A signal that gets no answer, or an apology.** One session took a chat signal (a `SyncResponse` came) and
 sent no annotation for it in 5 minutes, nor for its permissions signal; three more sent none in the 60 s
 waited (of 707 chat signals of 2026-12-21 and 22), and on another the first annotation came after 36 s. Of
-1,122 signals of 2026-12-23 nine got none in 60 s: each was the first of its session, and six of them were
-sent within eight minutes (hypotheses §78 F233). Word's pane waits 5 minutes for a turn's first annotation,
-then cancels the signal and shows an error. The proxy waits 60 s, from the signal or from the last time it
-connected to the session again, then cancels the signal, closes the session and sends the turn again on a new
-one, once. When a turn's signal gets a `NetworkError` apology before any annotation of the turn, the pane
-sends the turn again once, under a new signal ID in the same conversation, and so does the proxy; any other
-apology fails the turn. A session that closes before anything of a turn has come is treated as one that stays
-silent: the turn goes again on a new session, once.
+1,122 signals of 2026-12-23 nine got none in 60 s: each was the first of its session, six of them were sent
+within eight minutes, and the model contract, when asked on the same session, got no answer either
+(hypotheses §78 F233). Word's pane waits 5 minutes for a turn's first annotation, then cancels the signal and
+shows an error. The proxy waits 60 s, from the signal or from the last time it connected to the session
+again, then cancels the signal, closes the session and sends the turn again on a new one, once. When a turn's
+signal gets a `NetworkError` apology before any annotation of the turn, the pane sends the turn again once,
+under a new signal ID in the same conversation, and so does the proxy; any other apology fails the turn. A
+session that closes before anything of a turn has come is treated as one that stays silent: the turn goes
+again on a new session, once.
 
 **A turn that has begun** can then be silent for a long time: an entry whose reply comes in one piece sends
 nothing between the agent's request for the document and the reply. Two turns on the ID `Opus48` with a logic
 puzzle got that request after 4 and 5 s and nothing more in 15 minutes, and each went on, on the server, to a
 complete reply 15 to 25 and 18 to 24 minutes after its signal, when it also took its unit of the allowance.
 The proxy waits 3 hours for a turn's next frame, then cancels its signal and gives it up; a client that stops
-waiting ends the turn before that. A turn whose socket was terminated 3 minutes into it got its reply, 19
-minutes later, on the socket that the proxy had then opened to the session (n=1). Two turns whose session
-couldn't be reached for 61 and 122 s got their whole replies after that, the second one's written meanwhile
-(2026-12-23). Two whose socket was terminated between two pieces of the reply got the pieces that were still
-to come on the new one, none left out and none twice (2026-12-26). No turn of more than 75 minutes has been
-tried: at that age the server closed a socket.
+waiting ends the turn before that. The server closed a socket that had carried none of the client's messages
+but keepalives for 20 minutes, so during a turn the proxy asks the model contract again every 5 minutes.
+Through the proxy, turns on that ID were answered after 923 s, 1,193 s and 27 min 33 s, each on the socket it
+was sent on, with the contract answered every 5 minutes meanwhile. A turn whose socket was terminated 3
+minutes into it got its reply, 19 minutes later, on the socket that the proxy had then opened to the session
+(n=1). Two turns whose session couldn't be reached for 61 and 122 s got their whole replies after that, the
+second one's written meanwhile (2026-12-23). Two whose socket was terminated between two pieces of the reply
+got the pieces that were still to come on the new one, none left out and none twice (2026-12-26). No turn of
+more than 75 minutes has been tried: at that age the server closed a socket.
 
 **Conversations.** The server keeps the conversation: a later turn names its `conversationId` and sends only
 its own message. A turn sent from a new session, in another process, into a conversation whose chat had been
