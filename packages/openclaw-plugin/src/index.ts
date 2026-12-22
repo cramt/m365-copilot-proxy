@@ -79,7 +79,7 @@ const MODEL_DISPLAY_NAMES: Record<string, string> = {
 
 function isReasoningModel(id: string): boolean {
   const tone = getToneForModel(id);
-  // `Mai_Auto` sends a chain of thought too, though its name doesn't say so (hypotheses §76).
+  // No `_Reasoning` suffix, but MAI Flash sends a chain of thought where it has rolled out (hypotheses §76).
   return tone.endsWith("_Reasoning") || tone === "Mai_Auto";
 }
 
