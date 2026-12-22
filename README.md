@@ -842,7 +842,9 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   ones it leaves five minutes later, drops a conversation 30 minutes after its last request
   (`M365_RUNTIME_CONVERSATION_TTL_MINUTES`; the next request replays the history into a fresh one), and
   on startup deletes the ones a proxy that's no longer running left (it lists its own in
-  `~/.config/opencode-m365/runtime-conversations/`). It deletes nothing else. `M365_SAVE_HISTORY=1`
+  `~/.config/opencode-m365/runtime-conversations/`). For a proxy in a container this takes five minutes,
+  because its process ID doesn't show whether it still runs: a running proxy writes its list again every
+  minute, and one not written in that time counts as left. It deletes nothing else. `M365_SAVE_HISTORY=1`
   keeps them all ([hypotheses §48 F140](docs/hypotheses.md)). An open Copilot app keeps listing a
   deleted task until it reloads or restarts; only Chat models stay out of the list entirely.
 - A failed request's conversation isn't continued: the runtime keeps a message once it's posted, so the

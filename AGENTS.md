@@ -443,7 +443,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   output ceiling. The runtime keeps the history; a turn ends at `rl ok`/`fail`. Its conversations show in
   the user's Copilot app until deleted (no temporary mode), so the proxy deletes the ones it leaves (five
   minutes on), drops idle ones after 30 minutes (`M365_RUNTIME_CONVERSATION_TTL_MINUTES`, a timer), and at
-  startup deletes those a stopped proxy left (`runtime-ledger.ts`); never anything it didn't open. A failed
+  startup deletes those a stopped proxy left (`runtime-ledger.ts`: only inside its PID namespace does a pid
+  show whether a proxy runs, so a running one also writes its list every minute, and one in a container
+  counts as stopped when it hasn't for five minutes); never anything it didn't open. A failed
   request's retry goes into a fresh conversation: the runtime keeps a message once posted (§48 F140).
   Windows in the IDs are one needle turn each (§48). The Code
   tab's local sessions ("Long context") run on Office's LLM API, which the proxy's app isn't consented

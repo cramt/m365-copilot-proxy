@@ -1,5 +1,6 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "./log.js";
 
@@ -7,6 +8,14 @@ const log = createLogger("aether");
 
 /** Where each proxy process lists the agent runtime's conversations it has open, one file per process. */
 export const DEFAULT_LEDGER_DIR = join(homedir(), ".config", "opencode-m365", "runtime-conversations");
+/** How often a process writes its file again while it has conversations open. */
+const REWRITE_MS = 60_000;
+/** A process counts as ended when its file misses this many of those writes in a row. */
+const MISSED_REWRITES = 5;
+/** Sentinel for a `<pid>-<uuid>.json` file lacking a finite `written` timestamp (real timestamps are >= 1). */
+const INVALID_WRITTEN = -1;
+/** Where this process's pid is valid. */
+const HERE = pidSpace();
 
 /** A conversation a proxy opened on the agent runtime (Cowork or Code). */
 export interface LedgerEntry {
@@ -17,22 +26,49 @@ export interface LedgerEntry {
   at: number;
 }
 
+/** What a process's file holds. */
+interface LedgerFile {
+  /** Where the process's pid is valid. */
+  where?: string;
+  /** When the process last wrote the file (ms). */
+  written?: number;
+  conversations: LedgerEntry[];
+}
+
+interface Candidate {
+  /** Omitted when the file's process is already confirmed dead by pid. */
+  written?: number;
+  /** True for `<pid>-<uuid>.json`, false for legacy `<pid>.json`. */
+  hasUuid: boolean;
+  conversations: LedgerEntry[];
+}
+
 /**
  * The agent runtime's conversations this process has open, kept in a file of its
- * own (`<dir>/<pid>.json`). The runtime lists every conversation in the user's
- * Copilot sidebar until it's deleted, and a proxy deletes the ones it leaves
- * (AetherSession.discard); a proxy that's stopped or restarted can't, so the
- * next one deletes them from its files (aether.ts `trackRuntimeConversations`).
+ * own (`<dir>/<pid>-<uuid>.json`). The runtime lists every conversation in the
+ * user's Copilot sidebar until it's deleted, and a proxy deletes the ones it
+ * leaves (AetherSession.discard); a proxy that's stopped or restarted can't, so
+ * the next one deletes them from its files (aether.ts `trackRuntimeConversations`).
+ *
+ * The pid shows whether a file's process still runs only where that pid is valid.
+ * It shows nothing for a proxy in another container, nor for one that had this
+ * process's own pid, as the proxies of a container have one after the other. So a
+ * process writes its file again every minute while it has conversations open, and
+ * such a file is a leftover once nobody has written it for five minutes.
  */
 export class RuntimeLedger {
   private readonly file: string;
   private readonly open = new Map<string, LedgerEntry>();
+  private rewrite: ReturnType<typeof setTimeout> | undefined;
+  private written = 0;
+  private stopped = false;
+  private readonly cancelWaits = new Set<() => void>();
 
   constructor(
     readonly dir: string = DEFAULT_LEDGER_DIR,
     private readonly pid: number = process.pid,
   ) {
-    this.file = join(dir, `${pid}.json`);
+    this.file = join(dir, `${pid}-${randomUUID()}.json`);
   }
 
   add(entry: LedgerEntry): void {
@@ -45,31 +81,128 @@ export class RuntimeLedger {
     if (this.open.delete(session)) this.save();
   }
 
-  /** The conversations of processes no longer running; their files are removed. */
-  takeLeftovers(): LedgerEntry[] {
-    let names: string[];
-    try {
-      names = readdirSync(this.dir);
-    } catch {
-      return [];
-    }
+  /** Stop the periodic rewrite timer and any pending leftover wait, leaving the file on disk. */
+  stop(): void {
+    this.stopped = true;
+    clearTimeout(this.rewrite);
+    this.rewrite = undefined;
+    for (const cancel of [...this.cancelWaits]) cancel();
+  }
+
+  /**
+   * The conversations of processes confirmed dead by pid right now; their files are removed.
+   * Does not wait for files from other PID namespaces or with this process's own pid.
+   */
+  takeImmediateLeftovers(): LedgerEntry[] {
+    if (this.stopped) return [];
     const out: LedgerEntry[] = [];
-    for (const name of names) {
-      const pid = /^(\d+)\.json$/.exec(name)?.[1];
-      if (!pid || Number(pid) === this.pid || processAlive(Number(pid))) continue;
-      const file = join(this.dir, name);
-      try {
-        const parsed = JSON.parse(readFileSync(file, "utf8")) as { conversations?: unknown };
-        if (Array.isArray(parsed.conversations)) out.push(...parsed.conversations.filter(isEntry));
-      } catch (err: any) {
-        log.info(`Unreadable list of agent runtime conversations ${file}: ${err?.message ?? err}`);
-      }
-      rmSync(file, { force: true });
+    for (const [file, { written, conversations }] of this.others()) {
+      if (written !== undefined) continue;
+      if (claim(file)) out.push(...conversations);
     }
     return out;
   }
 
+  /**
+   * The conversations of processes no longer running; their files are removed.
+   * Takes five minutes when there's a file whose pid shows nothing.
+   */
+  async takeLeftovers(): Promise<LedgerEntry[]> {
+    if (this.stopped) return [];
+    const before = this.others();
+    if ([...before.values()].some(({ written }) => written !== undefined)) {
+      // One pause per write: a suspend of the machine can end one early, and a running process writes in the others.
+      for (let i = 0; i < MISSED_REWRITES; i++) {
+        if (this.stopped) return [];
+        await this.pause(REWRITE_MS);
+      }
+      if (this.stopped) return [];
+    }
+    const after = this.others();
+    const out: LedgerEntry[] = [];
+    const seen = new Set<string>();
+    for (const [file, { written, conversations }] of after) {
+      if (before.get(file)?.written !== written) continue;
+      seen.add(file);
+      if (claim(file)) out.push(...conversations);
+    }
+    // A `<pid>-<uuid>.json` file already confirmed dead by pid in `before` stays dead even if its pid was reused during the wait.
+    for (const [file, { written, hasUuid, conversations }] of before) {
+      if (written !== undefined || !hasUuid || seen.has(file)) continue;
+      if (claim(file)) out.push(...conversations);
+    }
+    return out;
+  }
+
+  /**
+   * The files of other processes, except those whose pid shows that the process
+   * runs. `written` is left out where the pid shows that it has ended.
+   */
+  private others(): Map<string, Candidate> {
+    const out = new Map<string, Candidate>();
+    let names: string[];
+    try {
+      names = readdirSync(this.dir);
+    } catch {
+      return out;
+    }
+    for (const name of names) {
+      const file = join(this.dir, name);
+      const [, pidStr, uuid] = /^(\d+)(-.+)?\.json$/.exec(name) ?? [];
+      if (!pidStr || file === this.file) continue;
+      const pid = Number(pidStr);
+      const hasUuid = Boolean(uuid);
+      const list = this.read(file, hasUuid);
+      if (!list) continue;
+      // `<pid>.json` is an earlier version's: it doesn't say where its pid is valid, and it's written only when a
+      // conversation is opened or deleted. Only its pid can be used, and one with this process's own pid is left: a
+      // proxy in another container may be using it.
+      const byPid = pid !== this.pid && (!hasUuid || list.where === HERE);
+      if (byPid ? processAlive(pid) : !hasUuid) continue;
+      out.set(file, byPid
+        ? { hasUuid, conversations: list.conversations }
+        : { written: list.written, hasUuid, conversations: list.conversations });
+    }
+    return out;
+  }
+
+  /**
+   * Read a ledger file. Returns null on I/O errors (including ENOENT when a concurrent process removed it) so transient
+   * read failures never delete a live file; corrupt JSON in `<pid>-<uuid>.json` uses INVALID_WRITTEN so it waits five
+   * minutes before removal.
+   */
+  private read(file: string, hasUuid: boolean): LedgerFile | null {
+    let raw: string;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") {
+        log.info(`Unreadable list of agent runtime conversations ${file}: ${err?.message ?? err}`);
+      }
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("not a JSON object");
+      }
+      const where = typeof parsed.where === "string" ? parsed.where : undefined;
+      const written = typeof parsed.written === "number" && Number.isFinite(parsed.written) ? parsed.written : undefined;
+      const conversations = Array.isArray(parsed.conversations) ? parsed.conversations.filter(isEntry) : [];
+      return { where, written: written ?? (hasUuid ? INVALID_WRITTEN : undefined), conversations };
+    } catch (err: any) {
+      log.info(`Unreadable list of agent runtime conversations ${file}: ${err?.message ?? err}`);
+      return hasUuid ? { written: INVALID_WRITTEN, conversations: [] } : { where: HERE, conversations: [] };
+    }
+  }
+
   private save(): void {
+    clearTimeout(this.rewrite);
+    this.rewrite = undefined;
+    if (!this.stopped && this.open.size > 0) {
+      this.rewrite = setTimeout(() => this.save(), REWRITE_MS);
+      this.rewrite.unref?.();
+    }
     try {
       if (this.open.size === 0) {
         rmSync(this.file, { force: true });
@@ -77,11 +210,31 @@ export class RuntimeLedger {
       }
       mkdirSync(this.dir, { recursive: true });
       const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ pid: this.pid, conversations: [...this.open.values()] }));
-      renameSync(tmp, this.file);
+      this.written = Math.max(Date.now(), this.written + 1);
+      try {
+        writeFileSync(tmp, JSON.stringify({ pid: this.pid, where: HERE, written: this.written, conversations: [...this.open.values()] }));
+        renameSync(tmp, this.file);
+      } catch (err) {
+        try { rmSync(tmp, { force: true }); } catch {}
+        throw err;
+      }
     } catch (err: any) {
       log.info(`Couldn't record the agent runtime's conversations in ${this.file}: ${err?.message ?? err}`);
     }
+  }
+
+  /** Resolves after `ms`, or early on `stop()`, and doesn't keep the process running until then. */
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.cancelWaits.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      timer.unref?.();
+      this.cancelWaits.add(done);
+    });
   }
 }
 
@@ -90,12 +243,42 @@ function isEntry(value: unknown): value is LedgerEntry {
   return !!e && typeof e.session === "string" && (e.mode === "cowork" || e.mode === "code") && typeof e.at === "number";
 }
 
+/** Remove a leftover file to claim it; false if another process already removed it or removal fails. */
+function claim(file: string): boolean {
+  try {
+    unlinkSync(file);
+    return true;
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") {
+      log.info(`Couldn't remove leftover list of agent runtime conversations ${file}: ${err?.message ?? err}`);
+    }
+    return false;
+  }
+}
+
 /** Signal 0 only checks that the process exists; EPERM means it does, under another user. */
 function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 2147483647) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err: any) {
     return err?.code === "EPERM";
+  }
+}
+
+/** Where this process's pid is valid: on Linux this kernel boot and PID namespace; elsewhere the host name. */
+function pidSpace(): string {
+  try {
+    const ns = readlinkSync("/proc/self/ns/pid");
+    try {
+      const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      if (boot) return `${boot} ${ns}`;
+    } catch {
+      // Fall back to the host name when /proc/sys is unavailable.
+    }
+    return `${hostname()} ${ns}`;
+  } catch {
+    return hostname();
   }
 }
