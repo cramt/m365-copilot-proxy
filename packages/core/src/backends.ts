@@ -84,8 +84,8 @@ export interface ModelEntry {
 // ~291k (its standard 272k window); GPT-6 Think Deeper 81k and not 97k; the
 // Claude models 2M characters (~645k tokens, Sonnet 5 refused 2.6M; Sonnet 5.5
 // and Fable refused ~806k tokens); GPT-6.3 Astra read ~1M tokens in one turn
-// but kept ~272k across turns (§73 F213). Opus 5.5, Sonnet 4.6 and GPT-6.2
-// weren't measured and take their family's number; GPT-5.x has none.
+// but kept ~272k across turns (§73 F213). Opus 5.5, Sonnet 4.6, Sonnet 5.6 and
+// GPT-6.2 weren't measured and take their family's number; GPT-5.x has none.
 // "Uses credits" is the web picker's mark, and StreamHub bills those turns (§45
 // F122). The picker listed GPT-6.3 Astra with it on 2026-12-15 (§73), and its
 // GPT-6.2 item carries none in the selector's reply (§71 F201).
@@ -104,6 +104,7 @@ const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: bool
   { base: "gpt-5.5" },
   { base: "claude-opus-5.5", window: 640_000 },
   { base: "claude-opus-4.8", window: 640_000 },
+  { base: "claude-sonnet-5.6", window: 640_000 },
   { base: "claude-sonnet-5.5", window: 640_000 },
   { base: "claude-sonnet-5", window: 640_000 },
   { base: "claude-sonnet-4.6", window: 640_000 },
@@ -121,7 +122,9 @@ const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: bool
 // Fast refused 891,591 too, so every GPT model takes 885k. Opus 5.5 and Sonnet
 // 5.5 answered 1.6M characters (~645k), and Sonnet 5.5 refused 2.0M. The Fast
 // variants serve the same models faster and take their numbers. Code is the
-// same runtime.
+// same runtime. On 2026-12-22 the catalog listed Opus 5.6 and Sonnet 5.6, with
+// no Fast variant, and no longer Sonnet 5.5 (§78); their windows aren't
+// measured, so they're listed without one.
 const RUNTIME_MODELS: ReadonlyArray<{ base: string; runtimeModel: string; window?: number }> = [
   { base: "gpt-6.2-sol", runtimeModel: "gpt-6.2-sol", window: 885_000 },
   { base: "gpt-6.2-sol-substrate", runtimeModel: "gpt-6.2-sol-substrate", window: 885_000 },
@@ -129,8 +132,10 @@ const RUNTIME_MODELS: ReadonlyArray<{ base: string; runtimeModel: string; window
   { base: "gpt-6.2-astra", runtimeModel: "gpt-6.2-astra", window: 885_000 },
   { base: "gpt-6.1-sol", runtimeModel: "gpt-6.1-sol-substrate", window: 885_000 },
   { base: "gpt-5.5", runtimeModel: "gpt-5.5", window: 885_000 },
+  { base: "claude-opus-5.6", runtimeModel: "opus-5.6" },
   { base: "claude-opus-5.5", runtimeModel: "opus-5.5", window: 640_000 },
   { base: "claude-opus-5.5-fast", runtimeModel: "opus-5.5-fast", window: 640_000 },
+  { base: "claude-sonnet-5.6", runtimeModel: "sonnet-5.6" },
   { base: "claude-sonnet-5.5", runtimeModel: "sonnet-5.5", window: 640_000 },
 ];
 

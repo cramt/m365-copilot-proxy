@@ -76,6 +76,15 @@ describe("model IDs with a backend", () => {
     expect(listModelEntries(["cowork"], null).length).toBeGreaterThan(3); // no catalog: the whole table
   });
 
+  it("names the runtime's Opus 5.6 and Sonnet 5.6 by their Chat names, without a measured window (§78)", () => {
+    process.env.M365_BACKENDS = "chat,cowork,code";
+    const ids = listModelEntries(["cowork"], ["opus-5.5", "opus-5.6", "sonnet-5.6"]).map(formatModelId);
+    expect(ids).toEqual(["claude-opus-5.6(cowork)_credit", "claude-opus-5.5(cowork)_640k_credit", "claude-sonnet-5.6(cowork)_credit"]);
+    expect(resolveModelRoute("claude-opus-5.6(code)")).toMatchObject({ backend: "code", model: "claude-opus-5.6", runtimeModel: "opus-5.6" });
+    expect(resolveModelRoute("sonnet-5.6(cowork)")).toMatchObject({ backend: "cowork", model: "claude-sonnet-5.6", runtimeModel: "sonnet-5.6" });
+    expect(listModelEntries(["chat"]).map(formatModelId)).toContain("claude-sonnet-5.6(chat)_640k");
+  });
+
   it("lists gpt-6.3-astra on Chat with the GPT-6.x window and _credit: the web picker marks it as using credits (§73)", () => {
     const ids = listModelEntries(["chat"]).map(formatModelId);
     expect(ids).toContain("gpt-6.3-astra(chat)_272k_credit");

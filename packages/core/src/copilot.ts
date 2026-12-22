@@ -50,10 +50,13 @@ const MODEL_TONES: Record<string, string> = {
   "claude-sonnet": "Claude_Sonnet",
   "claude-sonnet-4.5": "Claude_Sonnet",
   "claude-sonnet-4.6": "Claude_Sonnet",
-  // Same tone, paid scenario: Claude Sonnet 5.5 (self-IDs "Claude Sonnet 5.5",
-  // knowledge cutoff 2026-06 as of 2026-12-15, docs §72; was 2026-01 when
-  // introduced on 2026-10-06, §26). The scenario comes from
-  // PAID_SCENARIO_MODELS. Metered, like Opus 5.5 (METERED_BUDGETS).
+  // Same tone, paid scenario: Claude Sonnet 5.6 since 2026-12-22 (self-IDs
+  // "Claude Sonnet 5.6", the web client's selector titles it "Sonnet 5.6", and
+  // each turn still lowers the `ClaudeSonnet55Query*` keys: docs §78). It was
+  // Sonnet 5.5 from 2026-10-06 (§26) until then, so `claude-sonnet-5.5` now
+  // reaches Sonnet 5.6 too, as `claude-opus-4.5` reaches Opus 4.8. The scenario
+  // comes from PAID_SCENARIO_MODELS. Metered, like Opus 5.5 (METERED_BUDGETS).
+  "claude-sonnet-5.6": "Claude_Sonnet",
   "claude-sonnet-5.5": "Claude_Sonnet",
   // Sonnet 5 moved to a tone of its own when Sonnet 5.5 took over the paid
   // scenario of `Claude_Sonnet`: `Claude_Sonnet_5` is Sonnet 5 on the paid
@@ -278,14 +281,14 @@ export function getToneForModel(model: string): string {
   // string names Opus 4.8 (`claude-opus-4-8-…`, or a legacy `claude-opus-4-5-…`),
   // which goes to the included one.
   // Likewise an unmapped Sonnet 5 string (`claude-sonnet-5[1m]`, a dated
-  // `claude-sonnet-5-…`) goes to Sonnet 5's own tone; Sonnet 5.5 strings stay on
-  // `Claude_Sonnet` and get the paid scenario from isSonnet55Model.
+  // `claude-sonnet-5-…`) goes to Sonnet 5's own tone; Sonnet 5.6 and 5.5 strings
+  // stay on `Claude_Sonnet` and get the paid scenario from isSonnet55Model.
   // And an unmapped Fable string (a dated `claude-fable-5-1-…`) goes to
   // `Claude_Fable` rather than to Sonnet.
   if (/fable/i.test(model)) return "Claude_Fable";
   if (/opus/i.test(model)) return "Claude_Opus";
   if (/^claude/i.test(model)) {
-    return SONNET_5_PATTERN.test(model) && !SONNET_5_5_PATTERN.test(model) ? "Claude_Sonnet_5" : "Claude_Sonnet";
+    return SONNET_5_PATTERN.test(model) && !PAID_SONNET_PATTERN.test(model) ? "Claude_Sonnet_5" : "Claude_Sonnet";
   }
   return MODEL_TONES["m365-copilot"];
 }
@@ -415,28 +418,34 @@ export const PAID_SCENARIO_TONES: ReadonlySet<string> = new Set([
  * Model IDs that need the paid scenario even though their TONE does not.
  *
  * `Claude_Sonnet` is one tone and two models: Sonnet 4.6 on the included
- * scenario, Sonnet 5.5 on the paid one. PAID_SCENARIO_TONES can't express that
- * (it would drag `claude-sonnet` onto Sonnet 5.5 too), so the choice lives on
- * the model ID. Unmapped strings a client may send for the same model
- * (`claude-sonnet-5.5[1m]`, a dated `claude-sonnet-5-5-…`) are caught by
- * SONNET_5_5_PATTERN rather than silently served by Sonnet 4.6.
+ * scenario, Sonnet 5.6 on the paid one (Sonnet 5.5 until 2026-12-22).
+ * PAID_SCENARIO_TONES can't express that (it would drag `claude-sonnet` onto the
+ * paid model too), so the choice lives on the model ID. Unmapped strings a client
+ * may send for the same model (`claude-sonnet-5.6[1m]`, a dated
+ * `claude-sonnet-5-6-…`, the older `-5-5-` ones) are caught by
+ * PAID_SONNET_PATTERN rather than silently served by Sonnet 4.6.
  */
 export const PAID_SCENARIO_MODELS: ReadonlySet<string> = new Set([
+  "claude-sonnet-5.6",
   "claude-sonnet-5.5",
 ]);
-// `sonnet-5.5`, `sonnet-5-5`, `sonnet5_5`, `sonnet 5.5`, and anything after it —
-// but not a dated `sonnet-5-2026…` and not a hypothetical `sonnet-5.50`.
-const SONNET_5_5_PATTERN = /sonnet[-_ ]?5[-_. ]5(?!\d)/i;
+// `sonnet-5.6` or `sonnet-5.5`, `sonnet-5-6`, `sonnet5_5`, `sonnet 5.6`, and
+// anything after it — but not a dated `sonnet-5-2026…` and not a hypothetical
+// `sonnet-5.50`.
+const PAID_SONNET_PATTERN = /sonnet[-_ ]?5[-_. ][56](?!\d)/i;
 // `sonnet-5`, `sonnet5`, `sonnet_5`, `sonnet 5`, and anything after it — but
 // not `sonnet-4.5` / `sonnet-4-5` (the digit after the separator is 4), not a
 // hypothetical `sonnet-50`, and not a dotted minor version (`sonnet-5.1`), which
-// is some other model. Matches `sonnet-5-5` too: test SONNET_5_5_PATTERN first.
+// is some other model. Matches `sonnet-5-6` too: test PAID_SONNET_PATTERN first.
 const SONNET_5_PATTERN = /sonnet[-_ ]?5(?!\d|\.\d)/i;
 
-/** True when this model ID is Claude Sonnet 5.5, i.e. `Claude_Sonnet` + paid scenario. */
+/**
+ * True when this model ID is the paid scenario's `Claude_Sonnet`: Claude Sonnet
+ * 5.6 since 2026-12-22, Sonnet 5.5 before (the name stays, for its callers).
+ */
 export function isSonnet55Model(model: string): boolean {
   return PAID_SCENARIO_MODELS.has(model) ||
-    (getToneForModel(model) === "Claude_Sonnet" && SONNET_5_5_PATTERN.test(model));
+    (getToneForModel(model) === "Claude_Sonnet" && PAID_SONNET_PATTERN.test(model));
 }
 
 /** True when this model ID is Claude Sonnet 5, i.e. the `Claude_Sonnet_5` tone. */
