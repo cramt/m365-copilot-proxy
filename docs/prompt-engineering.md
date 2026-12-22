@@ -167,6 +167,24 @@ one script can finish; fix-bug and config edits barely move. **And batching need
 read-only toolset, "a script can look at the files…" made Sonnet 4.6 announce it had only its own
 sandbox tools (3/7 vs relay 6/6, H25b), so `relay_batch` is plain relay when there is no shell tool.
 
+**Where the reasoning arrives apart from the reply, ask for the block as the answer** (hyp §78 F240).
+Word's Copilot agent passes a model's reasoning on as text of its own. Under `relay_batch` ("Each time you
+want something run, reply with just a single ```` ```bash ```` block") `gpt-5.6(word)`,
+`gpt-6.2-sol(word)` and, on a non-premium account, `auto(word)` wrote the whole block into the reasoning
+in 8 of 99 turns and ended them with an empty reply. `relay_answer` says "Your answer to each of my
+messages is just a single ```` ```bash ```` block …: what I should run next": none of 222 turns on these
+and on `gpt-6.1-sol(word)` and `gpt-5.5(word)` ended so. Without a shell tool it is plain relay, as
+`relay_batch` is.
+
+**Say when the answer is words** (hyp §78 F240). With that sentence alone, a request for a short text, such
+as a commit message or a regular expression, got a `printf` of it (6 of 6). "When I only ask you for words
+(an explanation, an opinion, a text), your answer is just those words, with no block" ended that (0 of 10),
+and the model still ran a command that the user had only asked to read (7 of 8). So it did under
+`relay_batch`: `auto(word)`, `gpt-5.6(word)`, `claude-sonnet-5.5(word)` and `claude-opus-5.5(word)` ran one
+in 8 of 11 turns, `docker container prune` after "Don't run it, I only want to read it" among them. With "a
+command that I only want to read" added to that list, all of them wrote the command as text (13 of 13).
+**Lesson:** test a framing on messages that need no tool too. The bench has none.
+
 ## What does NOT work (confirmed dead-ends — don't re-litigate)
 
 - **Wording-only per-request variants.** 8 behavioural-prompt rewrites (alone /
@@ -220,7 +238,8 @@ Current strategies: `baseline` (shipped default, unchanged), `minimal`, `recency
 `fewshot`, `proof_demand`, `persona`, `react`, `negative`, `terse`, `softened`, `demo_only`,
 `session_facts`, `reply_tool` (synthetic `reply` tool; also `M365_INJECT_REPLY_TOOL=1`; hyp §69), and the
 Claude Sonnet set: `retag`, `honest`, `terse_user`, `relay`, and the turn-saving `relay_batch`
-(hyp §24 F60, §25). A variant can also change
+(hyp §24 F60, §25), and `relay_answer`, which asks for the block as the answer to each message (hyp §78
+F240). A variant can also change
 the transcript's **tags** (`transcriptStyleForVariant`): the Claude Sonnet set never emits `<system>`;
 the harness's own system prompt becomes `<harness_system_prompt>`.
 
@@ -232,7 +251,8 @@ Sonnet 5.5 (`claude-sonnet-5.5`, `Claude_Sonnet` on the paid scenario, keyed on 
 inherits Sonnet 5's relay, hyp §26) → `relay` — though on the bench relay_batch cut its turns by a
 third (3.35 → 2.20, 40/40, both paths, hyp §30); real pi decides, ~90 budget units. **Every other model keeps `baseline` byte-for-byte** (including
 `claude-sonnet-think-deeper`, unmeasured under relay), so no other GPT-5.x bench number moves, and
-`M365_FRAMING_*` still wins. Opus used to default to `minimal`, to spend less of its priority-access
+`M365_FRAMING_*` still wins. On Word's Copilot agent every model (`(word)`) takes `relay_answer`
+(`defaultFramingOf` in `handler.ts`). Opus used to default to `minimal`, to spend less of its priority-access
 budget by sending a shorter prompt; that budget counts turns, not tokens (docs/hypotheses.md §24
 F55), so it saved nothing — see the Opus section below for why relay_batch replaced it.
 

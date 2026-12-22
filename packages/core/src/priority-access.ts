@@ -131,7 +131,7 @@ export function secondsUntilReset(
 // metered); in November a premium account's carry GPT-6.2 Sol's keys (below).
 
 /** A separately metered model's priority-access budget. The `word-` ones are the
- *  allowances of Word's Copilot agent. */
+ *  allowances of Word's Copilot agent (word-agent.ts). */
 export type MeteredBudget =
   | "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra"
   | "word-opus-5.5" | "word-opus" | "word-sonnet-5.5" | "word-gpt-6.1-sol" | "word-gpt-6.2-sol"
@@ -144,7 +144,7 @@ export interface MeteredBudgetKeys {
   usageKey: string;
   daily: string;
   weekly: string;
-  /** The Office app whose agent counts turns on it (`word`); absent for a budget of the `chat` backend's. */
+  /** The Office app whose agent counts turns on it, by its backend; absent for a budget of the `chat` backend's. */
   app?: string;
 }
 
@@ -179,7 +179,8 @@ export interface MeteredBudgetKeys {
  *   (2026-12-22, whose `ClaudeOpusQuery…Word` were 0 too) and in that of an account
  *   billed in Copilot credits (§73 F214). A premium account's had GPT-6.2 Astra's
  *   on 2026-11-18 (§45 F121, without their counts). The agent's own turns
- *   don't report these, but for some once 90% is used (metering.ts reads them).
+ *   don't report these, but for some once 90% is used (metering.ts reads them);
+ *   WORD_MODELS says which model counts on which.
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
  * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
  * nothing where they were served: these three are here for `usage` and
@@ -266,7 +267,7 @@ export function priorityAccessExhaustionOf(
 
 // --- The account's daily turn limit (docs/m365-copilot-api.md §7) ----------
 //
-// A non-premium account has a daily turn allowance across every model
+// A non-premium account has a daily allowance of turns on the `chat` backend
 // (`TotalTurnUsageDaily` in `throttling.metering`), reset at 00:00 UTC. Its size
 // differs between accounts: 50 on the Basic account the usage-limit study ran
 // on, 999 on a non-premium account in another tenant (docs/hypotheses.md §61

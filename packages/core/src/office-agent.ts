@@ -23,7 +23,8 @@ const log = createLogger("office-agent");
 // session that augloop.ts keeps. Each app has a model picker and allowances of
 // its own: a turn on its Opus 5.5 or Sonnet 5.5 entry isn't counted by the
 // priority access of Chathub's models. This file is the workflow as any of the
-// apps uses it; what belongs to one app is an OfficeAgentApp.
+// apps uses it; what belongs to one app is an OfficeAgentApp (Word's:
+// word-agent.ts).
 //
 // A turn is one `OfficeAgentSignal`: the message, and an AppContext annotation
 // that names the app, the model (`selectedModel`), its reasoning level and the

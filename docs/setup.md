@@ -94,9 +94,13 @@ What the settings do:
 - **`M365_AVOID_THROTTLING=1`** paces turns before the account's throttle trips.
 - **The last two lines** are for GPT models, the best ones for Codex: StreamHub (where this account's
   Chathub refused GPT-6.x), the user-voice `relay_batch` framing, no code interpreter or image
-  generation, no tool agent. They apply to every model. With them Codex solved 7/7 on `gpt-6.1-sol`
+  generation, no tool agent. They apply to every model of the `chat` backend, and only the framing to
+  the models of the other backends as well. With them Codex solved 7/7 on `gpt-6.1-sol`
   (hypotheses §40 F109), and Claude Code on `claude-sonnet-5` passed step 6's check; its 6/6 in §39
-  was on Chathub with only `lean`.
+  was on Chathub with only `lean`. If you also use the `(word)` models, leave `M365_FRAMING_VARIANT` out:
+  it would replace their own framing (hypotheses §78 F240). The `chat` backend's models from GPT-6 on and
+  `gpt-5.6-think-deeper` take `relay_batch` without it. `gpt-5.6`, `gpt-5.5` and `gpt-5.5-think-deeper`
+  don't: for those run a second proxy that sets it.
 
 Check: `curl -s http://127.0.0.1:4143/v1/models` lists the models. Debug log:
 `~/.config/opencode-m365/debug.log`.
@@ -171,8 +175,8 @@ routes, listed here or not: `curl -s http://127.0.0.1:4141/v1/models` should sho
 file has `auth.apiKeys`, use one of those keys wherever the steps below say `not-needed`.
 
 To run a model on Cowork or Code (Copilot's agent runtime: longer turns, charged to your Copilot
-credits; [Backends](../README.md#backends-chat-cowork-and-code)), pick its ID: the proxy offers all three
-backends by default (`M365_BACKENDS=chat` turns the runtime off). copilot-api lists the runtime's IDs as
+credits; [Backends](../README.md#backends-chat-cowork-and-code)), pick its ID: the proxy offers every
+backend by default (`M365_BACKENDS=chat` offers the `chat` backend only). copilot-api lists the runtime's IDs as
 `m365/<id>`, such as `m365/claude-sonnet-5.5(cowork)_640k_credit`; the parentheses route as they are
 (Codex's Responses API and Claude Code's Messages API both answered through them). The runtime's models
 follow its live catalog, which dropped every GPT model on Nov 19 2026. Add an ID to `models` to give it
@@ -206,8 +210,8 @@ each with the context window the gateway advertises for it (the proxy's `M365_CO
 1,000,000 by default); `--window=N` gives them all one, and `MODEL=WINDOW` gives one model its own.
 For a smaller picker, replace `--all` with explicit model IDs, for example
 `m365/gpt-6.1-sol m365/claude-sonnet-5 m365/claude-opus`. Re-run after the proxy adds models.
-This discovers the proxy's **Chat** routes, not the separate **Cowork** or **Code** backend: a model
-shown only in those web-app pickers is not automatically supported here.
+`--all` takes the models of all the proxy's backends, the `(cowork)`, `(code)` and `(word)` ones included. A
+model shown only in the web apps' pickers is not automatically supported here.
 
 Then `~/.codex/config.toml` (the top-level keys go above the first `[table]`):
 
@@ -241,7 +245,10 @@ app's account menu; the CLI ran with this file and no ChatGPT login. Things to k
   Claude models read 2M characters or more in a turn, while GPT-6.x read about 270k tokens and
   summarized older turns (hypotheses §47). Codex compacts at 90% of a window, counted in the proxy's
   estimate (4 UTF-8 bytes a token): 225,000 for GPT-6.x and 450,000 for Claude compact before M365
-  summarizes or drops turns.
+  summarizes or drops turns. For the `(word)` models that is 375,000 on `auto(word)` and the Claude ones,
+  388,000 on `gpt-6.2-sol(word)` and 650,000 on the other GPT ones. The window that `/v1/models` gives for
+  them, and that `--all` takes, is what one turn can hold, so name these after it:
+  `--all 'm365/auto(word)=375000' 'm365/gpt-6.1-sol(word)=650000'`.
 - **Metered models.** On Chathub `claude-opus` (Opus 5.5) is limited to 40 turns a day and
   `claude-sonnet-5.5` to 80, every tool call a turn, while `gpt-6.1-sol` and `claude-sonnet-5` spend no
   allowance. StreamHub reports no meters at all (hypotheses §41), so prefer the unmetered models.
@@ -342,6 +349,6 @@ Each should create `hello.txt`. After a reboot, start the proxy, then copilot-ap
 | copilot-api 400 "This model does not support the responses endpoint" | A model name without `m365/`, often one the app saved from another provider | Pick an `m365/…` model; keep only gateway models in the catalog |
 | copilot-api 400 "does not support tool 'web_search'" | Codex's hosted search | `web_search = "disabled"` |
 | The Codex app shows the provider's name instead of your ChatGPT account | `requires_openai_auth = false` | Step 4 |
-| 429 `priority_access_exhausted` | Opus 5.5's or Sonnet 5.5's daily allowance | Another model, or wait for midnight UTC |
+| 429 `priority_access_exhausted` | An allowance of turns is used up, the day's or the week's: Opus 5.5's or Sonnet 5.5's, or one of Word's for a `(word)` model | Another model, or wait for midnight UTC (Monday's for the week) |
 | 429 `m365_throttled` | The account's turn budget | Wait; keep `M365_AVOID_THROTTLING=1` |
 | The model says it's Microsoft Copilot and won't act | Harness identity text | `M365_HARNESS_PROMPT=lean` |
