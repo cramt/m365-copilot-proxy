@@ -1,4 +1,4 @@
-import { getToken, getAvailableModels, createLogger } from "@m365-copilot/core";
+import { getToken, getAvailableModels, getToneForModel, createLogger } from "@m365-copilot/core";
 import { createApp } from "@m365-copilot/proxy-lib";
 import { serve } from "srvx";
 
@@ -42,12 +42,16 @@ export interface OpenClawConfig {
 const MODEL_DISPLAY_NAMES: Record<string, string> = {
   "gpt-6-think-deeper": "GPT-6 Think Deeper",
   "gpt-6-sol": "GPT-6.0 Sol",
+  "gpt-6-astra": "GPT-6 Astra (premium)",
   "gpt-6.1-sol": "GPT-6.1 Sol",
+  "gpt-6.2-sol": "GPT-6.2 Sol (premium)",
+  "gpt-6.2-astra": "GPT-6.2 Astra (premium)",
   "gpt-6.3-astra": "GPT-6.3 Astra (premium)",
   "gpt-6.2": "GPT-6.2 (premium)",
   "gpt-5.6-think-deeper": "GPT-5.6 Think Deeper",
   "gpt-5.6": "GPT-5.6 Quick",
   "gpt-5.6-quick": "GPT-5.6 Quick",
+  "gpt-5.5-think-deeper": "GPT-5.5 Think Deeper",
   "m365-copilot": "M365 Copilot (Auto)",
   "auto": "M365 Auto",
   "mai-flash": "MAI Flash",
@@ -73,19 +77,11 @@ const MODEL_DISPLAY_NAMES: Record<string, string> = {
   "claude-auto": "Claude Opus 5.5 via Claude_Auto (premium, unmetered)",
 };
 
-const REASONING_MODELS = new Set([
-  "gpt-6-think-deeper",
-  "gpt-6-sol",
-  "gpt-6.1-sol",
-  "gpt-6.3-astra",
-  "gpt-5.6-think-deeper",
-  "think-deeper",
-  "gpt-5.4", "gpt-5.4-think-deeper",
-  "gpt-5.3-think-deeper",
-  "gpt-5.2-think-deeper",
-  "mai-flash",
-  "mai-auto",
-]);
+function isReasoningModel(id: string): boolean {
+  const tone = getToneForModel(id);
+  // `Mai_Auto` sends a chain of thought too, though its name doesn't say so (hypotheses §76).
+  return tone.endsWith("_Reasoning") || tone === "Mai_Auto";
+}
 
 export function generateOpenClawConfig(proxyPort: number = 4141): OpenClawConfig {
   const models = getAvailableModels();
@@ -93,7 +89,7 @@ export function generateOpenClawConfig(proxyPort: number = 4141): OpenClawConfig
   const modelConfigs: OpenClawModelConfig[] = models.map((id) => ({
     id,
     name: MODEL_DISPLAY_NAMES[id] || id,
-    reasoning: REASONING_MODELS.has(id),
+    reasoning: isReasoningModel(id),
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 128000,
