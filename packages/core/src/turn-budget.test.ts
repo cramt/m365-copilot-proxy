@@ -90,6 +90,25 @@ describe("readLogEvents", () => {
   });
 });
 
+describe("the turns of an Office app's agent (§78 F238)", () => {
+  const line = (ms: number, text: string) => `[${iso(ms)}] [INFO] [office-agent] ${text}\n`;
+
+  it("count as the `chat` backend's do: one per turn sent, and the account's own throttle", () => {
+    const { file } = logDir([
+      turnLine(T0),
+      line(T0 + 1000, "Word turn 0: selectedModel=Auto, cid=new, text=\"hi\" (2 chars)"),
+      line(T0 + 2000, "Word turn 0 ended: Success, 4 chars"),
+      line(T0 + 3000, "Word turn 1: selectedModel=Auto, cid=c1, text=\"hi\" (2 chars)"),
+      line(T0 + 4000, "Word turn 1 ended: Throttled (error_user_throttled), 0 chars"),
+      line(T0 + 5000, "Word turn 2: selectedModel=Auto, cid=c1, text=\"hi\" (2 chars)"),
+      line(T0 + 6000, "Word turn 2 ended: Throttled (error_llm_scenario_throttled), 0 chars"), // not the account's
+      line(T0 + 7000, "Turn 3 of Word's agent: nothing came for it in 60 s — sending it again"),
+      line(T0 + 8000, "Word turn 3: sent again on a new session"),
+    ]);
+    expect(readLogEvents(file).map((e) => [(e.t - T0) / 1000, e.kind])).toEqual([[0, "turn"], [1, "turn"], [3, "turn"], [4, "throttled"], [5, "turn"], [8, "turn"]]);
+  });
+});
+
 describe("awaitTurnBudget", () => {
   it("reads its limit from M365_BUDGET_MAX_WAIT_MIN", () => {
     expect(budgetConfig({}).maxWaitMin).toBe(15);

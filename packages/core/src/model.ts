@@ -39,17 +39,25 @@ export interface ModelSessionOptions {
 
 /** Per-turn settings; a backend uses the ones it has. */
 export interface TurnOptions {
-  /** The request's `reasoning_effort`: the agent runtime's `reasoningEffort`, and on Chat the
-   *  `thinkingLevel` of a tone that takes one (copilot.ts `thinkingLevelFor`). */
+  /** The request's `reasoning_effort`: the `reasoningEffort` of the agent runtime and of an Office
+   *  app's agent, and on the `chat` backend the `thinkingLevel` of a tone that takes one
+   *  (copilot.ts `thinkingLevelFor`). */
   reasoningEffort?: string;
-  /** Called with each piece of the model's chain of thought as it arrives (Chat), and on the agent
-   *  runtime (Cowork, Code) with a line for each tool call its agent starts. */
+  /** Called with each piece of the model's chain of thought as it arrives (the `chat` backend, an
+   *  Office app's agent), and on the agent runtime (Cowork, Code) with a line for each tool call its
+   *  agent starts. */
   onReasoning?: (delta: string) => void;
+  /** Called once when the service turns out to have lost the conversation the turn was sent into,
+   *  as soon as that is known: an Office app's agent that answers in another conversation names it
+   *  in the turn's first annotation, before its model has answered, so a caller that aborts the
+   *  turn here keeps it from being answered without the history. */
+  onConversationLost?: () => void;
 }
 
 /**
  * One conversation, driven a turn at a time: ModelSession on Chat, AetherSession
- * on the agent runtime (Cowork, Code). The proxy's handler works through this.
+ * on the agent runtime (Cowork, Code), OfficeAgentSession on an Office app's
+ * agent. The proxy's handler works through this.
  */
 export interface TurnSession {
   readonly sessionId: string;
