@@ -163,6 +163,18 @@ export {
 export { DEFAULT_LEDGER_DIR, RuntimeLedger, type LedgerEntry } from "./runtime-ledger.js";
 
 export {
+  AugLoopConnection,
+  AUGLOOP_SCOPE,
+  apologyReason,
+  frameForLog,
+  redactFrame,
+  tokenRefreshDelay,
+  typeHeader,
+  type AugLoopClient,
+  type AugLoopOpenOptions,
+} from "./augloop.js";
+
+export {
   BACKENDS,
   defaultBackend,
   enabledBackends,

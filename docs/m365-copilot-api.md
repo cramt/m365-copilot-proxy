@@ -1036,7 +1036,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | 23 | **Code interpreter is real:** `cwc_code_interpreter*` optionsSets + `GeneratedCode` msg type → genuine server-side Python execution. Proxy enables it on the agent-less path. **GPT-6 Sol runs `bash -lc …` in a sandbox (`/mnt/data`, `/home/oai`) agent-less even without those optionsSets** (hypotheses §23 F50) | §5 |
 | 24 | **`optionsSets` was sent empty** — leaves code-interpreter/memory/custom-instructions/image off the table. Reference impls (PyRIT, kuchris) populate it | §5/hypotheses §8 |
 | 25 | **`scenario` gates the model list.** `Gpt_6_Astra_Reasoning` (and previously `Gpt_6_Reasoning`, which on 2026-12-15 served `GPT 5.5` `2024-06` on both scenarios, §72) is a dead route on `OfficeWebIncludedCopilot` and a real model on `OfficeWebPaidCopilot`, and so was `Claude_Opus` agent-less until October 2026 (on a premium account it is now Opus 4.8 on the included one, Opus 5.5 on the paid one, §36). `licenseType: Premium` rides along but unlocks nothing by itself. Proxy derives it per-turn from the model ID. The scenario can also change which model a tone is: `Claude_Sonnet` is Sonnet 4.6 included and Sonnet 5.5 paid (Sonnet 5, now `Claude_Sonnet_5`, until 2026-10-06), and `Gpt_62_Chat`, `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning` downgrade on included and reach their 2026 models on paid (§71–§72). The gate says nothing about metering — GPT-6 and Sonnet 5 are gated but not separately budgeted | §5 |
-| 26 | **Priority-access caps — Opus 5.5 (40 turns/day, 75/week) and Sonnet 5.5 (80/day, 150/week), one per turn** — end the turn with `result.value: "OutOfCredits"` and a refusal that is NOT streamed — it exists only in the final item — so a stream reader sees an empty turn and every generic guard misreads it. Read the result; the proxy 429s, remembers it per budget until the reset (midnight UTC; weekly: Monday — though Sonnet 5.5's weekly key has reset daily, hyp §30), and can fall back (`M365_OPUS_FALLBACK_MODEL`, `M365_SONNET_FALLBACK_MODEL`). Turns over StreamHub spend them without reporting a `metering` map, except `Claude_Auto` turns, which spend none (`claude-auto`) | §5/§15, hyp §24 F59, §26, §62 |
+| 26 | **Priority-access caps — Opus 5.5 (40 turns/day, 75/week) and Sonnet 5.5 (80/day, 150/week), one per turn** — end the turn with `result.value: "OutOfCredits"` and a refusal that is NOT streamed — it exists only in the final item — so a stream reader sees an empty turn and every generic guard misreads it. Read the result; the proxy 429s, remembers it per budget until the reset (midnight UTC; weekly: Monday — though Sonnet 5.5's weekly key has reset daily, hyp §30), and can fall back (`M365_OPUS_FALLBACK_MODEL`, `M365_SONNET_FALLBACK_MODEL`). Turns over StreamHub spend them without reporting a `metering` map, except `Claude_Auto` turns, which spend none (`claude-auto`) | §5, hyp §15, §24 F59, §26, §62 |
 | 27 | **The final text loses `[word]:`.** M365's post-processing deletes a bracketed word, the colon after it and the whitespace after that from a message's final snapshot — in code blocks too, and not every occurrence: `[regex]::Replace(` → `:Replace(`, `if row[col]:` + newline + indent → `if row` glued to the next line, `{[key]: 1}` → `{1}`. Dotted names (`[IO.File]::`), `[x] :` and brackets without a colon survive. Both transports, every model tried. The token deltas carry the model's own text; a short reply may have none. The proxy restores from the deltas (`restoreStrippedBrackets`), asks PowerShell for full dotted type names, and doesn't run a PowerShell call left with `:Member(` | hyp §40 F111 |
 
 ---
@@ -1051,6 +1051,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/model.ts` | `ModelSession` — auth + agent + conversation continuity, string-in/stream-out; `TurnSession`, what the handler drives |
 | `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
+| `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals (§15) |
 | `packages/core/src/agent.ts` | Copilot Studio agent create/publish, BAP env discovery |
 | `packages/core/src/schemas.ts` | Zod schemas for SignalR frames & JWT claims |
 | `packages/proxy-lib/src/handler.ts` | OpenAI ↔ M365 translation, `SessionPool`, delta mode, tool-call parsing, one-call-per-turn, empty-response fail-fast |
@@ -1082,7 +1083,8 @@ both raw chat invocation and bot updates) to
 another directory, relative to `~/.config/opencode-m365/`). Use this in production
 to catch a regression mid-flight: ship the suspect NDJSON to a dev box and
 diff against a known-good capture. Negligible overhead since the data is
-already in memory.
+already in memory. An AugLoop session (§15) writes its frames, without its tokens,
+to `augloop-<sessionId>.ndjson` in the same directory.
 
 ---
 
@@ -1352,3 +1354,84 @@ the runtime records `contextTier: "long_context"` in the session. The proxy's ap
 (`M365ChatClient`) gets `AADSTS65001` (not consented) for that audience, so the proxy doesn't use them.
 The Code app's own script sends `context_tier` in its session commands; the agent runtime's models list no
 tiers (hypotheses §48 F136).
+
+## 15. AugLoop — the Office apps' Copilot agents (Dec 2026)
+
+The Copilot pane of an Office app for the web doesn't use Chathub. The app's editor holds a session with
+AugLoop, Office's service for in-document features, over one WebSocket, and the pane's agent runs there as
+the OfficeAgent workflow (`AugLoop_OfficeAgent_*`). `packages/core/src/augloop.ts` is the session. Word's web
+client was observed on 2026-12-21 at 06:11Z, in a session with one turn, and the agent was probed on a
+premium account from that day to 2026-12-26 (hypotheses §78).
+
+**Token.** Scope `https://augloop.office.com/v2/.default`, which the proxy's MSAL client gets silently
+(`getTokenForScope`). The token is encrypted (five parts, `alg: dir`), so the client reads nothing from it.
+
+### The session
+
+One WebSocket to `wss://augloop.svc.cloud.microsoft/` (`M365_AUGLOOP_URL` replaces it), with the app's
+`Origin` (`https://word-edit.officeapps.live.com`) and a browser `User-Agent`. Every message is a JSON
+object with a type header `H_: {T_: <type>, B_: [<base types>]}`, a `messageId` (`c1`, `c2`, … from the
+client, `s1`, … from the server) and a correlation vector `cv` (`<22 base64 characters>.<n>`). `~` is the
+keepalive: the client sends one before its first message and every 30 s, and the server answers each.
+
+| client sends | server answers |
+|---|---|
+| `AugLoop_Session_Protocol_SessionInitMessage` `{protocolVersion: 2, clientMetadata, extensionConfigs: [], returnWorkflowInputTypes: false, enableRemoteExecutionNotification: false, createBlobStorageContainer: false}` | `…SessionInitResponse` `{sessionKey, origin, sliceUrl, sessionUrlBase, routingSessionKey, anonymousToken, tokenExpirationSeconds: 86399, forceReconnect: false, maxRPS: 250, maxBPS: 1000000000, blobFileId, …}` |
+| `…TokenProvisionMessage` `{authToken, version: 1}` | `…TokenProvisionResponse` `{tokenExpirationTime, tokenExpirationSeconds, tokenType: 1}` |
+| `…AnnotationActivationMessage` `{annotationType, token: "<type>-<n>", ignoreExistingAnnotations: false, sendStateUpdates: false, returnAnnotationDoesNotExist: true, sendApologies}`, one per annotation type the client reads | `…Response` for each (0.24 s later) |
+| `…SyncMessage` with one operation (below) | `…SyncResponse` |
+
+`clientMetadata` names the client: `appName` (`Word`), `appPlatform: "Web"`, `appVersion`,
+`runtimeVersion`, `uiLanguage`, `releaseAudienceGroup: "Production"`, `sessionId` and `docSessionId` (one
+UUID), `userSystemTimezone`, and `flights`, the session's feature flags as one string of `name:value;`
+items. Word's session sent 176 flights.
+
+- **The server's own messages** (`s<n>`) each get `AugLoop_Session_Protocol_Response {messageId}` back,
+  as the app's client sends.
+- **Binary frames** carry the same JSON after a type byte (3) and a 4-byte length.
+- **The server closes the socket 20 minutes after the client's last message**; keepalives don't count. A
+  session that sent nothing else was closed 20 min 00 s after its activations, twice in a row (2026-12-21).
+  One that sent a signal every 5 minutes for 25 minutes was open throughout and was closed 20 min 00 s after
+  its last message, its acknowledgement of the last answer. A socket was also closed 75 min 00 s after it was
+  opened, on a session that had sent a signal every 5 minutes (n=1). The client then opens a socket to the
+  session's `sliceUrl` and sends a session init with the session's `sessionKey`, `origin` and
+  `authToken: <anonymousToken>`: the answer named the same session, `forceReconnect: false`, and
+  `existingTokenProvisionResponse {tokenType: 1}`, which says the session still has its Entra ID token. When
+  the answer lacks that field, the client sends the token again, and `forceReconnect: true` means that the
+  session no longer exists. The annotations are activated again, and the server then sends those that came
+  while there was no socket (hypotheses §78 F233). The proxy tries this three times for a session that
+  nothing depends on, with waits of 3 s in all, and ten times while a turn goes on or a message waits, with
+  waits of 2.5 minutes in all. A connect that gets no answer takes 30 s more. The server answers each cancel,
+  and each answer to a workflow's request, with the message's `messageId` (after a median of 0.05 and 0.23
+  s); one that has no answer yet when the socket closes goes again on the new one.
+- **The Entra ID token is replaced** 4 minutes before it expires (`tokenExpirationSeconds`), with another
+  `TokenProvisionMessage`; a token that comes with less than 4 minutes left is asked for again in 30 s, at
+  most 3 times. The proxy replaced one 6 minutes into a turn that had begun 10 minutes before its session's
+  token ended, and the turn's reply came 13 minutes after that end (2026-12-21, n=1).
+- **A refused message** comes back as `…ErrorResponse {messageId, code, error}`.
+- The main endpoint answered three connects with HTTP 504 after 16 s (2026-12-21 and 22); the next connect
+  opened each time.
+
+**A signal** is how a client asks a workflow for something: a `SyncMessage` with one
+`AugLoop_Signals_SignalOperation`, `parentPath: ["Signal", <signal type>]`, and one item `{id: <uuid>,
+body: {…, H_}, contextId: "C<n>"}`. **Annotations** are what the workflow sends back: an
+`…AnnotationResultsMessage {annotationType, seq, batchSize, batchComplete, ops: [{parentPath, items:
+[{id, source: "OfficeAgent", contextId, body}]}]}`, to a client that activated the type. When a workflow
+fails a signal, a client that activated the type with `sendApologies: true` gets an item whose body is an
+`AugLoop_Core_Apology {annotationTypeName, errorCode, consecutiveFailuresCount, scopeItemReference:
+{referencedPath: ["Signal", <type>, <the signal's item ID>]}}` in place of an annotation. To stop a
+signal's workflow, as the pane's Stop button does, the client sends a `SyncMessage` with an
+`AugLoop_Core_CancelSignalTriggeredWorkflowExecutionOperation`, the same `parentPath`, and `items: [{id:
+<the signal's item ID>}]`. The server takes one cancel for a signal. One that came before the workflow's
+first annotation stopped nothing: the workflow went on to its end, and a second cancel didn't stop it either
+(2026-12-22, hypotheses §78 F232).
+
+An apology's `errorCode` is a number: 0 `LambdaExecutionUnhandledError`, 1 `LambdaExecutionError`, 2
+`WorkflowExecutionTimeout`, 3 `NetworkError`, 4 `SignalNotGotToExecution`, 5 `RequestTruncated`, 6
+`WorkflowWrongAnnotationType`, 7 `SequenceOutOfOrder`, 8 `WorkflowExecutionThrottled`, 9
+`WorkflowExecutionCancelled`, 10 `NetworkTimeoutOrWorkflowIsBusy`, 11 `RequiredTokenNotAvailable`, 12
+`InvalidInputQuantityForSingleItemWorkflow`, 13 `ExceededRequestSizeLimit`, 14 `UnknownAnnotationParent`, 15
+`AnnotationsNotArray`, 16 `UnexpectedOutput`, 17 `MixedOutput`, 18 `OutputIsNotAnnotation`, 19
+`UnexpectedError`, 20 `WorkflowNotActivated`. Seen on 2026-12-21 and 22: 0, 0.8 s after a chat signal with a
+field the workflow doesn't have; 3 twice on one session, 12.4 s after its permissions signal and 10.5 s after
+a chat signal; and 9, 0.05 to 9.3 s after a cancel.
