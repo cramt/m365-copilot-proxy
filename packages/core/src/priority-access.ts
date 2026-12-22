@@ -130,8 +130,23 @@ export function secondsUntilReset(
 // turns carried no `metering` in October (Opus 4.8 and Sonnet 4.6 aren't
 // metered); in November a premium account's carry GPT-6.2 Sol's keys (below).
 
-/** A separately metered model's priority-access budget. */
-export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra";
+/** A separately metered model's priority-access budget. The `word-` ones are the
+ *  allowances of Word's Copilot agent. */
+export type MeteredBudget =
+  | "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra"
+  | "word-opus-5.5" | "word-opus" | "word-sonnet-5.5" | "word-gpt-6.1-sol" | "word-gpt-6.2-sol"
+  | "word-gpt-6.2-astra" | "word-gpt-6.3-astra" | "word-gpt-6.3-supernova";
+
+/** Where a budget sits in `throttling.metering`, and what to call it. */
+export interface MeteredBudgetKeys {
+  label: string;
+  /** The middle of its fields in a response's `usage`, where it has any: `x_m365_<usageKey>_daily_remaining`. */
+  usageKey: string;
+  daily: string;
+  weekly: string;
+  /** The Office app whose agent counts turns on it (`word`); absent for a budget of the `chat` backend's. */
+  app?: string;
+}
 
 /**
  * Where each budget sits in `throttling.metering`, and what to call it.
@@ -154,17 +169,36 @@ export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol
  *   in a non-premium account's map on 2026-12-14, where the model is refused
  *   (`PremiumModelUnavailableForLicense`). A premium account's maps had neither
  *   key that day, and its turns on each route lowered no key (§70 F196).
+ * - Word's agent (`…Word`, §78 F229): counters apart from those of Chathub's models.
+ *   Daily and weekly on a premium account: Opus 5.5 40 and 75, Sonnet 5.5 80 and
+ *   150, GPT-6.2 Sol 40 and 75, and 40 and 75 that the agent's IDs `Opus5` and
+ *   `Opus45` to `Opus48` share, whose keys name no version. GPT-6.1 Sol's are 40
+ *   and 75 too, and the picker's GPT-6.1 Sol entry doesn't lower them: only the
+ *   agent's ID `gpt61sol` did. GPT-6.2 Astra's, GPT-6.3 Astra's and GPT-6.3
+ *   Supernova's come only in some accounts' maps: at 0 in a non-premium account's
+ *   (2026-12-22, whose `ClaudeOpusQuery…Word` were 0 too) and in that of an account
+ *   billed in Copilot credits (§73 F214). A premium account's had GPT-6.2 Astra's
+ *   on 2026-11-18 (§45 F121, without their counts). The agent's own turns
+ *   don't report these, but for some once 90% is used.
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
  * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
  * nothing where they were served: these three are here for `usage` and
  * `scripts/metering.mjs`.
  */
-export const METERED_BUDGETS: Readonly<Record<MeteredBudget, { label: string; usageKey: string; daily: string; weekly: string }>> = {
+export const METERED_BUDGETS: Readonly<Record<MeteredBudget, MeteredBudgetKeys>> = {
   opus: { label: "Opus", usageKey: "opus", daily: "ClaudeOpusQueryDaily", weekly: "ClaudeOpusQuery75" },
   "sonnet-5.5": { label: "Sonnet 5.5", usageKey: "sonnet55", daily: "ClaudeSonnet55QueryDaily", weekly: "ClaudeSonnet55QueryWeekly" },
   "gpt-6.1-sol": { label: "GPT-6.1 Sol", usageKey: "gpt61sol", daily: "GPT61SolQueryDaily", weekly: "GPT61SolQueryWeekly" },
   "gpt-6.2-sol":{ label: "GPT-6.2 Sol", usageKey: "gpt62sol", daily: "GPT62SolQueryDaily", weekly: "GPT62SolQueryWeekly" },
   "gpt-6.3-astra": { label: "GPT-6.3 Astra", usageKey: "gpt63astra", daily: "GPT63AstraQueryDaily", weekly: "GPT63AstraQueryWeekly" },
+  "word-opus-5.5": { label: "Word Opus 5.5", usageKey: "word_opus55", daily: "ClaudeOpus55QueryDailyWord", weekly: "ClaudeOpus55QueryWeeklyWord", app: "word" },
+  "word-opus": { label: "Word Opus 5, 4.8", usageKey: "word_opus", daily: "ClaudeOpusQueryDailyWord", weekly: "ClaudeOpusQueryWeeklyWord", app: "word" },
+  "word-sonnet-5.5": { label: "Word Sonnet 5.5", usageKey: "word_sonnet55", daily: "ClaudeSonnet55DailyWord", weekly: "ClaudeSonnet55WeeklyWord", app: "word" },
+  "word-gpt-6.1-sol": { label: "Word GPT-6.1 Sol", usageKey: "word_gpt61sol", daily: "GPT61SolQueryDailyWord", weekly: "GPT61SolQueryWeeklyWord", app: "word" },
+  "word-gpt-6.2-sol": { label: "Word GPT-6.2 Sol", usageKey: "word_gpt62sol", daily: "GPT62SolQueryDailyWord", weekly: "GPT62SolQueryWeeklyWord", app: "word" },
+  "word-gpt-6.2-astra": { label: "Word GPT-6.2 Astra", usageKey: "word_gpt62astra", daily: "GPT62AstraQueryDailyWord", weekly: "GPT62AstraQueryWeeklyWord", app: "word" },
+  "word-gpt-6.3-astra": { label: "Word GPT-6.3 Astra", usageKey: "word_gpt63astra", daily: "GPT63AstraQueryDailyWord", weekly: "GPT63AstraQueryWeeklyWord", app: "word" },
+  "word-gpt-6.3-supernova": { label: "Word GPT-6.3 Supernova", usageKey: "word_gpt63supernova", daily: "GPT63SupernovaQueryDailyWord", weekly: "GPT63SupernovaQueryWeeklyWord", app: "word" },
 };
 
 /** `throttling.metering` as `{budget: remainingAllowance}`; null when absent or empty. */

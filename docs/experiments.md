@@ -228,8 +228,8 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   curl -s localhost:4141/v1/chat/completions -H content-type:application/json \
     -d '{"model":"claude-auto","messages":[{"role":"user","content":"Reply with exactly the single word: pong"}]}'
   ```
-  `metering.mjs` reads the allowances with a Chathub paid-scenario `Magic` turn, which lowers no budget
-  (hypotheses §65 F184); StreamHub reports none.
+  `metering.mjs` reads the allowances with a Chathub paid-scenario turn that no model answers and that
+  lowers no budget (`Grok_Auto`, hypotheses §78 F237); StreamHub reports none.
 - **Read:** `ClaudeOpusQueryDaily` and `ClaudeOpusQuery75`, each reading against the one before. After the
   `claude-opus` request both must be 1 lower (the control: it shows that the readings include StreamHub
   turns). After a `claude-auto` request both should be unchanged. If either is lower after a
