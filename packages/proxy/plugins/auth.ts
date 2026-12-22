@@ -21,6 +21,8 @@ export default defineNitroPlugin(async () => {
   if (enabledBackends().some((b) => b !== "chat")) {
     void trackRuntimeConversations().then((n) => {
       if (n > 0) console.log(`Deleted ${n} Cowork/Code conversation(s) an earlier proxy left`);
+    }).catch((err: any) => {
+      console.error(`Failed to clean up Cowork/Code conversations: ${err?.message ?? err}`);
     });
   }
 });

@@ -5,7 +5,7 @@ import { envFlag } from "./env-flags.js";
 import type { CopilotStream, CapturedImage } from "./copilot.js";
 import { createLogger, trunc } from "./log.js";
 import type { TurnOptions, TurnSession } from "./model.js";
-import { DEFAULT_LEDGER_DIR, RuntimeLedger } from "./runtime-ledger.js";
+import { DEFAULT_LEDGER_DIR, RuntimeLedger, type LedgerEntry } from "./runtime-ledger.js";
 
 const log = createLogger("aether");
 
@@ -139,7 +139,8 @@ const LEFTOVER_MAX_AGE_MS = 7 * 24 * 3_600_000;
  * deleted, and a stopped or restarted proxy used to leave its open ones there
  * for good. A delete that fails is tried again by the next process. Once per
  * process; the standalone proxy calls it at startup. Resolves to how many it
- * deleted. Not under M365_SAVE_HISTORY=1, which keeps them all.
+ * deleted, in a container after five minutes (RuntimeLedger.takeLeftovers). Not
+ * under M365_SAVE_HISTORY=1, which keeps them all.
  */
 export function trackRuntimeConversations(options: { dir?: string; getToken?: () => Promise<string> } = {}): Promise<number> {
   if (envFlag("M365_SAVE_HISTORY")) return Promise.resolve(0);
@@ -148,34 +149,45 @@ export function trackRuntimeConversations(options: { dir?: string; getToken?: ()
   ledger = own;
   const getToken = options.getToken ?? defaultToken;
   leftoversSwept = (async () => {
-    const leftovers = own.takeLeftovers().filter((e) => Date.now() - e.at < LEFTOVER_MAX_AGE_MS);
-    if (leftovers.length === 0) return 0;
-    let token: string;
-    try {
-      token = await getToken();
-    } catch (err: any) {
-      log.info(`Agent runtime conversations that proxies no longer running left weren't deleted: ${err?.message ?? err}`);
-      for (const entry of leftovers) own.add(entry);
-      return 0;
-    }
-    let deleted = 0;
-    for (const entry of leftovers) {
-      const gone = await deleteConversation(entry.session, entry.mode, token).catch((err) => {
-        log.info(`Deleting agent runtime conversation ${entry.session} failed: ${err?.message ?? err}`);
-        return false;
+    const seen = new Set<string>();
+    const sweep = async (entries: LedgerEntry[]): Promise<number> => {
+      const leftovers = entries.filter((e) => {
+        if (Date.now() - e.at >= LEFTOVER_MAX_AGE_MS || seen.has(e.session)) return false;
+        seen.add(e.session);
+        return true;
       });
-      if (gone) deleted++;
-      else own.add(entry);
-    }
-    const kept = leftovers.length - deleted;
-    log.info(`Deleted ${deleted} agent runtime conversation(s) that proxies no longer running left${kept ? `; ${kept} kept for the next start` : ""}`);
-    return deleted;
+      if (leftovers.length === 0) return 0;
+      let token: string;
+      try {
+        token = await getToken();
+      } catch (err: any) {
+        log.info(`Agent runtime conversations that proxies no longer running left weren't deleted: ${err?.message ?? err}`);
+        for (const entry of leftovers) own.add(entry);
+        return 0;
+      }
+      let deleted = 0;
+      for (const entry of leftovers) {
+        const gone = await deleteConversation(entry.session, entry.mode, token).catch((err) => {
+          log.info(`Deleting agent runtime conversation ${entry.session} failed: ${err?.message ?? err}`);
+          return false;
+        });
+        if (gone) deleted++;
+        else own.add(entry);
+      }
+      const kept = leftovers.length - deleted;
+      log.info(`Deleted ${deleted} agent runtime conversation(s) that proxies no longer running left${kept ? `; ${kept} kept for the next start` : ""}`);
+      return deleted;
+    };
+    const immediate = await sweep(own.takeImmediateLeftovers());
+    const delayed = await sweep(await own.takeLeftovers());
+    return immediate + delayed;
   })();
   return leftoversSwept;
 }
 
 /** Stop listing conversations (tests). */
 export function resetRuntimeTracking(): void {
+  ledger?.stop();
   ledger = null;
   leftoversSwept = null;
 }

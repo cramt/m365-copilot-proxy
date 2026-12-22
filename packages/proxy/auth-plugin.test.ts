@@ -55,4 +55,17 @@ describe("proxy startup auth plugin", () => {
     expect(logSpy).not.toHaveBeenCalledWith("Authentication succeeded");
     expect(errSpy).toHaveBeenCalledWith("Auth failed: boom");
   });
+
+  it("logs cleanup failures from trackRuntimeConversations without an unhandled rejection", async () => {
+    enabledBackends.mockReturnValue(["chat", "cowork"]);
+    getToken.mockResolvedValue("tok");
+    trackRuntimeConversations.mockRejectedValue(new Error("ledger failed"));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { default: plugin } = await import("./plugins/auth");
+    await plugin();
+    await vi.waitFor(() => expect(errSpy).toHaveBeenCalledWith("Failed to clean up Cowork/Code conversations: ledger failed"));
+    expect(logSpy).toHaveBeenCalledWith("Authentication succeeded");
+  });
 });
