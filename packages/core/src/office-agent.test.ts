@@ -1,23 +1,30 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeAugLoop, fakeOfficeAgent, type FakeAugLoop, type FakeTurn } from "./augloop-server.fixture.js";
 import {
+  ChatDeleter,
   OFFICE_AGENT_ANNOTATIONS,
   OFFICE_AGENT_APOLOGIES,
   OfficeAgentSession,
   adjustmentResult,
+  deleteOfficeAgentChats,
+  listOfficeAgentChats,
+  officeAgentChatDeletionsSettled,
   officeAgentChatSignal,
   officeAgentEffort,
   officeAgentModelFor,
   parseThought,
+  resetOfficeAgentChatTracking,
   resetOfficeAgentEfforts,
   restOfMessage,
   resultOfStatus,
+  trackOfficeAgentChats,
   type OfficeAgentApp,
   type OfficeAgentSessionOptions,
 } from "./office-agent.js";
+import { RuntimeLedger } from "./runtime-ledger.js";
 import { TurnBudgetHold, budgetConfig, proxyBudgetStatus, readLogEvents, resetTurnBudget } from "./turn-budget.js";
 
 const AGENT = "AugLoop_OfficeAgent_";
@@ -39,6 +46,7 @@ const APP: OfficeAgentApp = {
   ],
   context: { clientSurface: "testapp-user", interactionMode: "chat_only", clientFeatures: ["FeatureOne", "FeatureTwo"] },
   functions: { "testapp.read_document": "<empty-document/>" },
+  history: { source: "testapp-source", productThreadType: "TestAppThread", scenario: "TestAppScenario" },
 };
 
 describe("an app's models", () => {
@@ -178,11 +186,237 @@ describe("reading the answer", () => {
   });
 });
 
+describe("ChatDeleter", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  /** A history that has every chat asked for. */
+  const history = () => {
+    const calls: string[][] = [];
+    return { calls, deleteChats: async (ids: string[]) => { calls.push(ids); return ids; } };
+  };
+
+  it("deletes a conversation's chat once the delay passes without another turn", async () => {
+    const h = history();
+    const gone: string[] = [];
+    const d = new ChatDeleter(h.deleteChats, 5_000, (id) => gone.push(id));
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.calls).toEqual([["conversation-1"]]);
+    await officeAgentChatDeletionsSettled();
+    expect(gone).toEqual(["conversation-1"]);
+    // Nothing is left to ask for.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("puts the deletion off while turns follow each other, and deletes once after the last", async () => {
+    const h = history();
+    const d = new ChatDeleter(h.deleteChats, 5_000);
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await d.turnStarting();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.calls).toEqual([]);
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.calls).toEqual([["conversation-1"]]);
+  });
+
+  it("a turn that starts during a deletion waits for it", async () => {
+    let finish!: (ids: string[]) => void;
+    const d = new ChatDeleter(() => new Promise<string[]>((r) => { finish = r; }), 1_000);
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    let started = false;
+    void d.turnStarting().then(() => { started = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toBe(false);
+    finish(["conversation-1"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toBe(true);
+  });
+
+  it("a turn waits for a deletion no longer than its request may take, token included, nor once the turn is aborted", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    try {
+      const calls: string[][] = [];
+      const d = new ChatDeleter((ids) => { calls.push(ids); return new Promise<string[]>(() => {}); }, 1_000); // the token never comes
+      d.turnEnded("conversation-1");
+      await vi.advanceTimersByTimeAsync(1_000);
+      const stop = new AbortController();
+      const aborted = d.turnStarting(stop.signal);
+      stop.abort();
+      await expect(aborted).rejects.toThrow(/abort/i);
+      let started = false;
+      void d.turnStarting().then(() => { started = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(false);
+      limit.abort(new Error("no answer in time"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(true);
+      // It counts as a request that failed: after the turn the chat is asked for again, three times in all.
+      d.turnEnded("");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(calls).toHaveLength(3);
+      await officeAgentChatDeletionsSettled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("a turn that waited for a deletion puts off the next request for a chat it didn't delete", async () => {
+    const calls: string[][] = [];
+    let finish!: (ids: string[]) => void;
+    const d = new ChatDeleter((ids) => { calls.push(ids); return new Promise<string[]>((r) => { finish = r; }); }, 1_000);
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const started = d.turnStarting();
+    finish([]); // the history doesn't have the chat yet
+    await started;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(1);
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toHaveLength(2);
+    // A turn that is aborted while it waits doesn't go, and puts nothing off.
+    const stop = new AbortController();
+    const aborted = d.turnStarting(stop.signal);
+    stop.abort();
+    await expect(aborted).rejects.toThrow(/abort/i);
+    finish([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toHaveLength(3);
+    finish(["conversation-1"]);
+    await officeAgentChatDeletionsSettled();
+  });
+
+  it("asks for nothing while a turn goes on, also when an earlier request ends then", async () => {
+    const calls: string[][] = [];
+    const answers: Array<(ids: string[]) => void> = [];
+    const d = new ChatDeleter((ids) => { calls.push(ids); return new Promise<string[]>((r) => { answers.push(r); }); }, 1_000);
+    d.turnEnded("conversation-1");
+    d.flush(); // the conversation is over; the answer to its request comes late
+    await vi.advanceTimersByTimeAsync(0);
+    d.turnEnded("conversation-2"); // the next one's first turn, which waits for no request
+    await vi.advanceTimersByTimeAsync(1_000);
+    const started = d.turnStarting();
+    answers[1]!([]); // the history has neither chat yet
+    await started;
+    answers[0]!([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toEqual([["conversation-1"], ["conversation-1", "conversation-2"]]);
+    d.turnEnded("conversation-2");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toHaveLength(3);
+    answers[2]!(["conversation-1", "conversation-2"]);
+    await officeAgentChatDeletionsSettled();
+    expect(calls).toHaveLength(3);
+  });
+
+  it("a later turn makes its chat due for as many requests as the first one did", async () => {
+    const calls: string[][] = [];
+    const d = new ChatDeleter(async (ids) => { calls.push(ids); return []; }, 5_000);
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toHaveLength(1);
+    await d.turnStarting();
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("asks once more, a delay later, for a chat the history didn't have, and then no more", async () => {
+    const calls: string[][] = [];
+    const gone: string[] = [];
+    const d = new ChatDeleter(async (ids) => { calls.push(ids); return []; }, 5_000, (id) => gone.push(id));
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toHaveLength(1);
+    expect(gone).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toHaveLength(2);
+    expect(gone).toEqual(["conversation-1"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(2);
+    await officeAgentChatDeletionsSettled();
+  });
+
+  it("asks twice more after the request that flush makes, when the history doesn't have the chat yet", async () => {
+    const calls: string[][] = [];
+    const d = new ChatDeleter(async (ids) => { calls.push(ids); return []; }, 5_000);
+    d.turnEnded("conversation-1");
+    d.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("flush deletes what is due at once, and a failed deletion is tried again with the next", async () => {
+    const calls: string[][] = [];
+    let fail = true;
+    const d = new ChatDeleter(async (ids) => { calls.push(ids); if (fail) throw new Error("HTTP 500"); return ids; }, 5_000);
+    d.turnEnded("conversation-1");
+    d.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual([["conversation-1"]]);
+    fail = false;
+    d.turnEnded("conversation-2");
+    d.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls[1]).toEqual(["conversation-1", "conversation-2"]);
+    d.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("asks three times in all for a chat whose deletion fails, and doesn't report it as gone", async () => {
+    const calls: string[][] = [];
+    const gone: string[] = [];
+    const d = new ChatDeleter(async (ids) => { calls.push(ids); throw new Error("DeleteConversation answered HTTP 429"); }, 5_000, (id) => gone.push(id));
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(calls).toHaveLength(3);
+    // A list of the chats still to delete keeps it (trackOfficeAgentChats).
+    expect(gone).toEqual([]);
+    await officeAgentChatDeletionsSettled();
+    // A later turn in the conversation makes its chat due again, for three requests more.
+    d.turnEnded("conversation-1");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(calls).toHaveLength(6);
+    await officeAgentChatDeletionsSettled();
+  });
+
+  it("officeAgentChatDeletionsSettled waits for a scheduled deletion, and for the next when the history didn't have the chat yet", async () => {
+    const calls: string[][] = [];
+    const d = new ChatDeleter(async (ids) => { calls.push(ids); return calls.length === 1 ? [] : ids; }, 2_000);
+    d.turnEnded("conversation-1");
+    let settled = false;
+    void officeAgentChatDeletionsSettled().then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(calls).toHaveLength(1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+});
+
 describe("OfficeAgentSession", () => {
   let fake: FakeAugLoop;
   let sessions: OfficeAgentSession[] = [];
   const session = (options: OfficeAgentSessionOptions = {}) => {
-    const s = new OfficeAgentSession(APP, { getToken: async () => "entra-token", ...options });
+    const s = new OfficeAgentSession(APP, { getToken: async () => "entra-token", saveHistory: true, ...options });
     sessions.push(s);
     return s;
   };
@@ -830,7 +1064,7 @@ describe("OfficeAgentSession", () => {
     try {
       const { OfficeAgentSession: Logged } = await import("./office-agent.js");
       agent([{ apology: { errorCode: 3 } }, { pieces: ["one"] }, { disengaged: { responseStatus: "error_user_throttled", beside: true } }]);
-      const s = new Logged(APP, { getToken: async () => "entra-token" });
+      const s = new Logged(APP, { getToken: async () => "entra-token", saveHistory: true });
       for (const text of ["first", "second"]) for await (const _ of await s.run(text, "auto")) { /* drain */ }
       s.close();
       expect(readLogEvents(file).map((e) => e.kind)).toEqual(["turn", "turn", "turn", "throttled"]);
@@ -1098,5 +1332,303 @@ describe("OfficeAgentSession", () => {
     expect(fake.received.filter((m) => m.socketNumber === 2).map((m) => m.H_.T_)).toEqual(["AugLoop_Session_Protocol_SessionInitMessage"]);
     expect(state.chats).toHaveLength(1);
     expect(stream.result).toBeNull();
+  });
+
+  describe("the chat in the user's Copilot history", () => {
+    const chatToken = `h.${Buffer.from(JSON.stringify({ oid: "oid-1", tid: "tid-1", aud: "test", iss: "test", exp: 9_999_999_999 })).toString("base64url")}.s`;
+    let calls: Array<{ url: string; method: string; headers: Record<string, string>; body: any }>;
+    /** What the history answers in place of having deleted every chat asked for, one for each request. */
+    let answers: Array<() => Response | Promise<Response>>;
+    beforeEach(() => {
+      calls = [];
+      answers = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+        init.signal?.throwIfAborted(); // as fetch does, before it sends anything
+        const body = init.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url: String(url), method: init.method ?? "GET", headers: init.headers as Record<string, string>, body });
+        return (await answers.shift()?.()) ?? Response.json({ conversationIdsDeleted: body?.conversationIdsToDelete ?? [] });
+      }));
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it("is deleted after the turn, as the app's history pane deletes one", async () => {
+      agent([{ pieces: ["ok"] }]);
+      const s = session({ saveHistory: false, deleteDelayMs: 10, getChatToken: async () => chatToken });
+      await turn(s, "hi", "auto");
+      await officeAgentChatDeletionsSettled();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ url: "https://substrate.office.com/m365Copilot/DeleteConversation", method: "POST" });
+      expect(calls[0].body).toMatchObject({ conversationIdsToDelete: ["server-conversation-1"], source: "testapp-source" });
+      expect(calls[0].headers).toMatchObject({ Authorization: `Bearer ${chatToken}`, "X-Scenario": "TestAppScenario", "X-AnchorMailbox": "Oid:oid-1@tid-1", "X-RoutingParameter-SessionKey": "oid-1" });
+    });
+
+    it("is listed in the process's file from the server's first answer until it is deleted, and a later process deletes what is left there", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "office-agent-chats-"));
+      try {
+        const gone = new RuntimeLedger<string>(dir, 2147483647); // no such process
+        gone.add({ session: "left-1", mode: "testapp", at: Date.now() });
+        gone.add({ session: "too-old", mode: "testapp", at: Date.now() - 8 * 24 * 3_600_000 });
+        gone.add({ session: "another-apps", mode: "otherapp", at: Date.now() });
+        gone.stop();
+        expect(await trackOfficeAgentChats([APP], { dir, getChatToken: async () => chatToken })).toBe(1);
+        expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["left-1"]]);
+        expect(readdirSync(dir)).toEqual([]);
+        // This process's own conversation: listed while its chat can be in the history, from the turn's first annotation on.
+        agent([{ pieces: ["ok"] }]);
+        const s = session({ saveHistory: false, deleteDelayMs: 60_000, getChatToken: async () => chatToken });
+        let listedInTurn = 0;
+        fake.onMessage = (m) => { if (m.H_?.T_?.endsWith("ExecutionCorrelatedClientResponse")) listedInTurn = readdirSync(dir).length; };
+        await turn(s, "hi", "auto");
+        expect(listedInTurn).toBe(1);
+        const files = readdirSync(dir);
+        expect(files).toEqual([expect.stringMatching(`^${process.pid}-`)]);
+        const listed = JSON.parse(readFileSync(join(dir, files[0]), "utf8"));
+        expect(listed.conversations).toEqual([expect.objectContaining({ session: "server-conversation-1", mode: "testapp" })]);
+        s.close();
+        await officeAgentChatDeletionsSettled();
+        expect(calls.at(-1)!.body.conversationIdsToDelete).toEqual(["server-conversation-1"]);
+        expect(readdirSync(dir)).toEqual([]);
+      } finally {
+        resetOfficeAgentChatTracking();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("stays in the file of the later process until the history has answered, and when the request fails", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "office-agent-chats-"));
+      const listed = () => readdirSync(dir).flatMap((f) => JSON.parse(readFileSync(join(dir, f), "utf8")).conversations.map((c: { session: string }) => c.session));
+      try {
+        const gone = new RuntimeLedger<string>(dir, 2147483647); // no such process
+        gone.add({ session: "left-1", mode: "testapp", at: Date.now() });
+        gone.stop();
+        let answer!: (r: Response) => void;
+        answers = [() => new Promise<Response>((resolve) => { answer = resolve; })];
+        const swept = trackOfficeAgentChats([APP], { dir, getChatToken: async () => chatToken });
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        expect(listed()).toEqual(["left-1"]);
+        answer(new Response("", { status: 500 }));
+        expect(await swept).toBe(0);
+        expect(listed()).toEqual(["left-1"]);
+      } finally {
+        resetOfficeAgentChatTracking();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("is deleted at once when the process that left it is known to have ended, and after five minutes when its pid doesn't show that, as in a container", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const dir = mkdtempSync(join(tmpdir(), "office-agent-chats-"));
+      const left = (pid: number, ...sessions: string[]) => {
+        const ledger = new RuntimeLedger<string>(dir, pid);
+        for (const session of sessions) ledger.add({ session, mode: "testapp", at: Date.now() });
+        ledger.stop();
+      };
+      const asked = () => calls.map((c) => c.body.conversationIdsToDelete);
+      try {
+        left(2147483647, "left-1"); // no such process
+        left(process.pid, "left-1", "left-2"); // the proxy before this one in a container
+        const swept = trackOfficeAgentChats([APP], { dir, getChatToken: async () => chatToken });
+        await vi.waitFor(() => expect(asked()).toEqual([["left-1"]]));
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(await swept).toBe(2);
+        expect(asked()).toEqual([["left-1"], ["left-2"]]);
+        expect(readdirSync(dir)).toEqual([]);
+      } finally {
+        resetOfficeAgentChatTracking();
+        vi.useRealTimers();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("is left alone, and out of the file, when the session was given its conversation; one the server opens in its place is deleted", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "office-agent-chats-"));
+      try {
+        await trackOfficeAgentChats([APP], { dir, getChatToken: async () => chatToken });
+        const state = agent([{ pieces: ["ok"] }, { pieces: ["no history"], conversationId: "server-conversation-2" }]);
+        const s = session({ saveHistory: false, deleteDelayMs: 10, getChatToken: async () => chatToken, conversationId: "the-users-own-chat" });
+        await turn(s, "hi", "auto");
+        expect(state.chats[0]).toMatchObject({ conversationId: "the-users-own-chat", isNewConversation: false });
+        expect(readdirSync(dir)).toEqual([]);
+        await officeAgentChatDeletionsSettled();
+        expect(calls).toEqual([]);
+        // The server no longer has that conversation, and opens another for the turn.
+        await turn(s, "again", "auto");
+        s.newConversation();
+        await officeAgentChatDeletionsSettled();
+        expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-2"]]);
+        // The user's own is left alone too when a probe has named it in the signal itself.
+        agent([{ pieces: ["ok"] }]);
+        const probe = session({ saveHistory: false, deleteDelayMs: 10, getChatToken: async () => chatToken, signalFields: { conversationId: "the-users-own-chat" } });
+        await turn(probe, "hi", "auto");
+        expect(probe.serverConversationId).toBe("the-users-own-chat");
+        await officeAgentChatDeletionsSettled();
+        expect(calls).toHaveLength(1);
+      } finally {
+        resetOfficeAgentChatTracking();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("isn't asked for while the conversation's next turn goes on", async () => {
+      const state = agent([{ pieces: ["one"] }, { pieces: ["two"] }]);
+      const s = session({ saveHistory: false, deleteDelayMs: 60, getChatToken: async () => chatToken });
+      await turn(s, "one", "auto");
+      // The agent asks for the document, and writes its reply only when told to.
+      let answer!: () => void;
+      const original = fake.onSignal;
+      fake.onSignal = (type, body, itemId) => {
+        original(type, body, itemId);
+        if (type !== CHAT_SIGNAL) return;
+        const sendReply = fake.onClientResponse;
+        fake.onClientResponse = (m) => { answer = () => sendReply(m); };
+      };
+      const stream = await s.run("two", "auto");
+      await fake.until(() => state.chats.length === 2 && answer !== undefined, "the document read");
+      await new Promise((r) => setTimeout(r, 150));
+      expect(calls).toEqual([]);
+      answer();
+      for await (const _ of stream) { /* drain */ }
+      await officeAgentChatDeletionsSettled();
+      expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-1"]]);
+    });
+
+    it("is deleted although the conversation's next turn could not be sent", async () => {
+      agent([{ pieces: ["ok"] }]);
+      fake.tokenSeconds = 0.01; // the next turn needs a new session, and gets no token for it
+      let token = "entra-token";
+      const s = session({ saveHistory: false, deleteDelayMs: 40, getChatToken: async () => chatToken, getToken: async () => { if (!token) throw new Error("no token"); return token; } });
+      await turn(s, "hi", "auto");
+      token = "";
+      await new Promise((r) => setTimeout(r, 15));
+      await expect(s.run("again", "auto")).rejects.toThrow(/no token/);
+      await officeAgentChatDeletionsSettled();
+      expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-1"]]);
+    });
+
+    it("is asked for with a time limit: the conversation's next turn waits for a request that is running", async () => {
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      try {
+        await listOfficeAgentChats(APP, chatToken);
+        await deleteOfficeAgentChats(APP, chatToken, ["server-conversation-1"]);
+        expect(timeout.mock.calls).toEqual([[15_000], [15_000]]);
+      } finally {
+        timeout.mockRestore();
+      }
+      expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [String(url).split("?")[0], init?.signal instanceof AbortSignal])).toEqual([
+        ["https://substrate.office.com/m365Copilot/GetChats", true],
+        ["https://substrate.office.com/m365Copilot/DeleteConversation", true],
+      ]);
+    });
+
+    it("isn't asked for when the token comes after the time limit, by when the conversation's next turn goes on", async () => {
+      const state = agent([{ pieces: ["ok"] }, { pieces: ["partial"], completed: null }]);
+      const limits = [new AbortController()];
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 15_000 ? limits.shift()?.signal : undefined) ?? timeout(ms));
+      const [limit] = limits;
+      try {
+        let arrive!: (token: string) => void;
+        const tokens = [new Promise<string>((resolve) => { arrive = resolve; })];
+        const s = session({ saveHistory: false, deleteDelayMs: 1, getChatToken: () => tokens.shift() ?? Promise.resolve(chatToken) });
+        await turn(s, "hi", "auto");
+        await fake.until(() => tokens.length === 0, "the wait for the token");
+        const stop = new AbortController();
+        const next = s.run("again", "auto", stop.signal);
+        limit!.abort(new Error("no answer in time"));
+        const stream = await next;
+        await fake.until(() => state.chats.length === 2, "the next turn");
+        arrive(chatToken);
+        await new Promise((r) => setTimeout(r, 30));
+        expect(stream.turnState).toBeNull(); // it still goes on
+        expect(calls).toEqual([]);
+        stop.abort();
+        for await (const _ of stream) { /* drain */ }
+        await officeAgentChatDeletionsSettled();
+        expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-1"]]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("doesn't delay a turn whose client disconnects while it waits for the request", async () => {
+      agent([{ pieces: ["ok"] }]);
+      let answer!: (r: Response) => void;
+      answers = [() => new Promise<Response>((resolve) => { answer = resolve; })];
+      const s = session({ saveHistory: false, deleteDelayMs: 1, getChatToken: async () => chatToken });
+      await turn(s, "hi", "auto");
+      await fake.until(() => calls.length === 1, "the request");
+      const stop = new AbortController();
+      const next = s.run("again", "auto", stop.signal);
+      setTimeout(() => stop.abort(), 20); // by then the turn waits for the request
+      await expect(next).rejects.toThrow(/abort/i);
+      answer(Response.json({ conversationIdsDeleted: ["server-conversation-1"] }));
+      await officeAgentChatDeletionsSettled();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("delays no turn of the next conversation, and is asked for apart from that one's chat", async () => {
+      agent([{ pieces: ["ok"] }, { pieces: ["ok"], conversationId: "server-conversation-2" }, { pieces: ["ok"] }]);
+      let answer!: (r: Response) => void;
+      answers = [() => new Promise<Response>((resolve) => { answer = resolve; })];
+      const s = session({ saveHistory: false, deleteDelayMs: 1, getChatToken: async () => chatToken });
+      await turn(s, "hi", "auto");
+      await fake.until(() => calls.length === 1, "the request");
+      s.newConversation(); // while the history hasn't answered
+      expect((await turn(s, "one", "auto")).stream.result).toEqual({ value: "Success" });
+      expect((await turn(s, "two", "auto")).stream.result).toEqual({ value: "Success" });
+      answer(Response.json({ conversationIdsDeleted: [] })); // it doesn't have the chat yet
+      await officeAgentChatDeletionsSettled();
+      const asked = calls.map((c) => c.body.conversationIdsToDelete);
+      expect(asked.every((ids) => ids.length === 1), JSON.stringify(asked)).toBe(true);
+      expect(asked.flat()).toContain("server-conversation-2");
+      expect(asked.filter(([id]) => id === "server-conversation-1").length).toBeGreaterThan(1);
+    });
+
+    it("counts as deleted when the history's answer names it: not after an error, nor when the answer leaves it out", async () => {
+      answers = [() => new Response("", { status: 500 }), () => Response.json({ conversationIdsDeleted: ["b"] })];
+      await expect(deleteOfficeAgentChats(APP, chatToken, ["a"])).rejects.toThrow("HTTP 500");
+      expect(await deleteOfficeAgentChats(APP, chatToken, ["a", "b"])).toEqual(["b"]);
+      answers = [() => new Response("<html>"), () => Response.json({ conversationIdsDeleted: [], result: { value: "InternalError" } }), () => Response.json({ conversationIdsDeleted: [], result: { value: "Success" } })];
+      await expect(deleteOfficeAgentChats(APP, chatToken, ["a"])).rejects.toThrow();
+      await expect(deleteOfficeAgentChats(APP, chatToken, ["a"])).rejects.toThrow("InternalError");
+      expect(await deleteOfficeAgentChats(APP, chatToken, ["a"])).toEqual([]);
+    });
+
+    it("stays under M365_SAVE_HISTORY=1, and so do the ones that an earlier process left", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "office-agent-chats-"));
+      vi.stubEnv("M365_SAVE_HISTORY", "1");
+      try {
+        const gone = new RuntimeLedger<string>(dir, 2147483647); // no such process
+        gone.add({ session: "left-1", mode: "testapp", at: Date.now() });
+        gone.stop();
+        expect(await trackOfficeAgentChats([APP], { dir, getChatToken: async () => chatToken })).toBe(0);
+        agent([{ pieces: ["ok"] }]);
+        const s = new OfficeAgentSession(APP, { getToken: async () => "entra-token", getChatToken: async () => chatToken, deleteDelayMs: 1 });
+        sessions.push(s);
+        await turn(s, "hi", "auto");
+        s.close();
+        await officeAgentChatDeletionsSettled();
+        expect(calls).toEqual([]);
+        expect(readdirSync(dir)).toHaveLength(1);
+      } finally {
+        vi.unstubAllEnvs();
+        resetOfficeAgentChatTracking();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("is deleted at once when the conversation ends, and stays under saveHistory", async () => {
+      agent([{ pieces: ["ok"] }, { pieces: ["ok"] }]);
+      const s = session({ saveHistory: false, deleteDelayMs: 60_000, getChatToken: async () => chatToken });
+      await turn(s, "hi", "auto");
+      s.newConversation();
+      await officeAgentChatDeletionsSettled();
+      expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-1"]]);
+      const kept = session({ saveHistory: true });
+      await turn(kept, "hi", "auto");
+      kept.close();
+      await officeAgentChatDeletionsSettled();
+      expect(calls).toHaveLength(1);
+    });
   });
 });
