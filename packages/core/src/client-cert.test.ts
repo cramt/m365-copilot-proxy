@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { CLIENT_CERT_ORIGINS, clientCertificatesFrom } from "./client-cert.js";
 
 const SECRETS_DIR = "/config/opencode-m365";
@@ -21,7 +21,7 @@ describe("clientCertificatesFrom", () => {
     );
     expect(certs?.map((c) => c.origin)).toEqual([...CLIENT_CERT_ORIGINS]);
     for (const cert of certs ?? []) {
-      expect(cert).toEqual({ origin: cert.origin, pfxPath: "/certs/device.p12", passphrase: "pw" });
+      expect(cert).toEqual({ origin: cert.origin, pfxPath: resolve("/certs/device.p12"), passphrase: "pw" });
     }
   });
 
@@ -42,14 +42,14 @@ describe("clientCertificatesFrom", () => {
 
   it("reads a relative path from the secrets directory and expands ~/", () => {
     const [relative] = clientCertificatesFrom({ clientCertPath: "certs/c.p12" }, SECRETS_DIR, exists) ?? [];
-    expect(relative?.pfxPath).toBe(join(SECRETS_DIR, "certs/c.p12"));
+    expect(relative?.pfxPath).toBe(resolve(SECRETS_DIR, "certs/c.p12"));
     const [home] = clientCertificatesFrom({ clientCertPath: "~/certs/c.p12" }, SECRETS_DIR, exists) ?? [];
     expect(home?.pfxPath).toBe(join(homedir(), "certs/c.p12"));
   });
 
   it("fails loudly when the configured file is missing or a field has the wrong type", () => {
     expect(() => clientCertificatesFrom({ clientCertPath: "/missing.p12" }, SECRETS_DIR, () => false)).toThrow(
-      "does not exist: /missing.p12",
+      `does not exist: ${resolve("/missing.p12")}`,
     );
     expect(() => clientCertificatesFrom({ clientCertPath: 12 }, SECRETS_DIR, exists)).toThrow("must be a string");
     expect(() =>
