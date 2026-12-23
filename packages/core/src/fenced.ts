@@ -409,9 +409,15 @@ export function deriveFencedSpec(tool: ToolDef): FencedToolSpec {
     };
   }
 
+  // A lone param becomes the body only if it is text: the body is passed on
+  // verbatim, so an array or object param there reached the harness as a JSON
+  // string (OpenWebUI's `call_tool`, whose only param is the `calls` array:
+  // "call_tool requires a non-empty calls array"). As a header it goes through
+  // coerceHeaderValue and the YAML block reading like any other structured param.
+  const structured = (p: string) => parameterTypes[p] === "array" || parameterTypes[p] === "object";
   const bodyParam =
     props.find((p) => BODY_PARAM_NAMES.includes(p)) ??
-    (props.length === 1 ? props[0] : undefined);
+    (props.length === 1 && !structured(props[0]) ? props[0] : undefined);
   return {
     name,
     description,
@@ -1645,6 +1651,15 @@ function coerceHeaderValue(value: string, declaredType: string | undefined): unk
         // not JSON — fall through to the single-element reading
       }
       return [value];
+    }
+    case "object": {
+      try {
+        const parsed = JSON.parse(value);
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      } catch {
+        // not JSON — leave it as text for the harness to report
+      }
+      return value;
     }
     default:
       return value;
