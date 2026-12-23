@@ -891,7 +891,7 @@ multi-turn ```bash loop, or JSON ever matches fenced on SOLVED, F12 weakens.
 
 > **Superseded in part (§11 H-R1):** the "fresh login clears it" half was n=1 and confounded with
 > a rest; the regenerated token keeps the same `oid`, i.e. the same throttle bucket (API doc §2/§7).
-> Treat the throttle as lifting with idle time, not with a login. The thread-rate half stands.
+> Treat the throttle as ending by itself, not with a login (when: §24 F58). The thread-rate half stands.
 
 > **Update (Sep 28 2026, #35):** it is not silent. A throttled turn's final `type:2` item says
 > `result.value: "Throttled"`, `errorCode: "PerUserThrottled"`; the proxy now 429s on it.

@@ -138,8 +138,9 @@ export class ModelSession implements TurnSession {
    * agent (`threadLevelGptId`). The handler passes `false` for tool-less requests
    * — the agent is only needed to coerce tool-call output — and for tool requests
    * on tones that don't serve with it (`toneUsesToolAgent`: Claude, GPT-6; with
-   * the agent attached those return a dead route or, in June 2026, silently
-   * routed to GPT — docs/hypotheses.md H8.6, §22). Plain chat therefore always
+   * the agent attached, GPT-6, and Claude on a non-premium account, were a dead
+   * route in October 2026, and in June Claude was silently routed to GPT —
+   * docs/hypotheses.md H8.6, §22). Plain chat therefore always
    * gets the real model the tone selects.
    *
    * If `signal` aborts (the HTTP client disconnects) the in-flight turn is

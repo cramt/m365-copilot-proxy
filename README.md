@@ -354,7 +354,8 @@ and on startup deletes what a stopped proxy left; `M365_SAVE_HISTORY=1` keeps th
 
 Point them straight at the proxy. Claude Code speaks Anthropic Messages, which the proxy serves
 on `/v1/messages`: set `ANTHROPIC_BASE_URL=http://127.0.0.1:4143` and a model ID such as
-`claude-sonnet-5`. Codex speaks the Responses API, served on `/v1/responses`: a provider with
+`claude-sonnet-5` (on a non-premium account, `gpt-5.6-think-deeper`). Codex speaks the Responses
+API, served on `/v1/responses`: a provider with
 `base_url = "http://127.0.0.1:4143/v1"` and `wire_api = "responses"`. The proxy also serves Codex's
 model catalog on `/v1/models` (Codex fetches it with `model_catalog_url`), so Codex gets a short brief
 instead of its own ~40k-character prompt, direct tools and context windows M365 keeps. A setup moved
@@ -432,7 +433,7 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `gpt-6.2-sol` | Gpt_62_Sol_Reasoning (paid scenario) | GPT-6.2 Sol ("GPT-6.2 Sol" in the web UI, since 2026-11-17). **Premium accounts only**: a non-premium one is refused it by licence. Sent on the paid scenario, where it reaches the `2026-06` model (the included scenario downgrades it to a `2025-12` model while still spending its budget, [hypotheses §72](docs/hypotheses.md)). Defaults to `relay_batch`, not yet benched; Codex 3/3 over StreamHub ([hypotheses §45](docs/hypotheses.md)). On a premium account each turn spends one from a budget of 40 a day and 75 a week, on Chathub and StreamHub alike; the proxy reports what is left as `usage.x_m365_gpt62sol_daily_remaining` / `x_m365_gpt62sol_weekly_remaining` on Chathub turns (StreamHub turns report none) ([hypotheses §66](docs/hypotheses.md)) |
 | `gpt-6.2-astra` | Gpt_62_Astra_Reasoning (paid scenario) | GPT-6.2 Astra (marked "Uses credits" in the web UI): **its turns are charged to the user's Copilot credits.** **Premium accounts only**: a non-premium one is refused it by licence. Sent on the paid scenario, where it reaches the `2026-05` model (the included scenario downgrades it to a `2025-12` model, [hypotheses §72](docs/hypotheses.md)). Defaults to `relay_batch`, not yet benched |
 | `gpt-6.3-astra` | Gpt_63_Astra_Reasoning (paid scenario) | GPT-6.3 Astra ("GPT-6.3 Astra" in the web UI for an account with Copilot credits, which it uses). **Premium accounts only**: a non-premium one is refused it by licence. Takes `reasoning_effort` low … max as its thinking level (the web UI's default is medium); sent on the paid scenario, since the included one doesn't work problems out (see below). **It reasons only for an account billed in Copilot credits**, whose metering map has `GPT63AstraQuery*` keys (`node scripts/metering.mjs`): elsewhere it answers in seconds without working problems out, at every level. One turn reads about 1M tokens, but a conversation keeps what the other GPT-6.x models keep. Uses the tool agent. Defaults to `relay_batch`: 20/20 on the bench at 2.10 turns per task (relay: 2.85), 10/10 driving real pi, with the agent on a premium account |
-| `gpt-6-astra` | Gpt_6_Astra_Reasoning (paid scenario) | GPT-6 Astra, also charged to Copilot credits. **Needs a paid/premium Copilot seat**: the included scenario gives M365's canned apology. Solved 3/3 on the 8-house logic puzzle (strongest non-Claude tone, [hypotheses §72](docs/hypotheses.md)). The web UI replaced it with GPT-6.2 Astra on 2026-11-17. Defaults to `relay_batch`, not yet benched |
+| `gpt-6-astra` | Gpt_6_Astra_Reasoning (paid scenario) | GPT-6 Astra, also charged to Copilot credits. **Premium accounts only**: a non-premium one is refused it by licence. Sent on the paid scenario, since the included one gives M365's canned apology. Solved 3/3 on the 8-house logic puzzle (strongest non-Claude tone, [hypotheses §72](docs/hypotheses.md)). The web UI replaced it with GPT-6.2 Astra on 2026-11-17. Defaults to `relay_batch`, not yet benched |
 | `gpt-5.6-think-deeper` | Gpt_5_6_Reasoning | GPT-5.6 reasoning ("GPT-5.6 Sol Think deeper" in the web client's model selector) — 27/30 on the bench, tied with `gpt-5.5-think-deeper`. Defaults to the `relay_batch` framing, which ends its give-ups in pi ([hypotheses §58](docs/hypotheses.md)) |
 | `gpt-5.6` / `gpt-5.6-quick` | Gpt_5_6_Chat | GPT-5.6 fast ("GPT-5.6 Sol Quick response" in the web client's model selector). **Weak at tool calling** — 7/30 on the bench (see below) |
 | `gpt-5.5-think-deeper` | Gpt_5_5_Reasoning | **Recommended default for agents/tool-calling** — 26/30 on the bench |
@@ -441,14 +442,14 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `mai-flash` / `mai-auto` | Mai_Auto | MAI Flash ("MAI Flash" / Microsoft in the web UI on accounts where it has rolled out). Serves on the included scenario (works on non-premium accounts where rolled out; accounts without it in the selector get the account/scenario's GPT fallback). Emits chain-of-thought summaries (`reasoning_content`). Uses the tool agent on Chathub, which removes its remote Code Interpreter sandbox. Defaults to `relay_batch`: 10/10 on the bench at 2.20 turns per task with the agent (`honest`: 5/10), 15/20 bench + 6/10 pi agent-less ([hypotheses §76](docs/hypotheses.md)) |
 | `quick` | Gpt_5_5_Chat | Alias of `gpt-5.5` (its old `Gpt_Quick` tone was retired — see below) |
 | `think-deeper` | Gpt_5_5_Reasoning | Alias of `gpt-5.5-think-deeper` (its old `Gpt_Reasoning` tone was retired) |
-| `claude` / `claude-sonnet` / `claude-sonnet-4.6` | Claude_Sonnet | Real Anthropic Claude Sonnet 4.6 (agent-less path) — 78/90 on the bench with the `relay` framing (47/76 with `baseline`). Defaults to `relay_batch`: 40/40, and 21% fewer turns driving real pi (20/20). `claude-sonnet-4.5` is kept as an alias |
+| `claude` / `claude-sonnet` / `claude-sonnet-4.6` | Claude_Sonnet | Real Anthropic Claude Sonnet 4.6 (agent-less path). **Premium accounts only**: a non-premium one is refused it by licence ([hypotheses §49 F146](docs/hypotheses.md)). 78/90 on the bench with the `relay` framing (47/76 with `baseline`). Defaults to `relay_batch`: 40/40, and 21% fewer turns driving real pi (20/20). `claude-sonnet-4.5` is kept as an alias |
 | `claude-sonnet-5.5` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.5 (`2026-06` cutoff as of 2026-12-15; fastest 3/3 solver on the 8-house logic puzzle, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** — same tone as above, the scenario picks the model — and has a separate quota: 80 turns a day, 150 a week (see below). Defaults to `relay`, inherited from Sonnet 5 (not benchmarked yet) |
 | `claude-sonnet-5` | Claude_Sonnet_5 (paid scenario) | Claude Sonnet 5. **Needs a paid/premium Copilot seat**; no separate quota. 27/30 on the bench with the `relay` framing (6/40 with `baseline`; see below) |
-| `claude-sonnet-think-deeper` | Claude_Sonnet_Reasoning | Claude reasoning |
+| `claude-sonnet-think-deeper` | Claude_Sonnet_Reasoning | Claude reasoning. **Premium accounts only**: a non-premium one is refused it by licence |
 | `claude-opus` / `claude-opus-5.5` | Claude_Opus (paid scenario) | Claude Opus 5.5 (`2026-06`; 6/6 on the 8-house logic puzzle across Chathub and StreamHub, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and has a small separate quota: 40 turns a day (see below). 10/10 on the bench with `relay`; defaults to `relay_batch`. `claude-opus-5` is kept as an alias |
 | `claude-opus-4.8` | Claude_Opus (included scenario) | Claude Opus 4.8. **Premium accounts only**, but **no** priority-access quota. With its default `relay_batch` framing and the tool agent: 30/30 on the bench at 2.5 turns per task, 10/10 driving real pi. `claude-opus-4.5` is kept as an alias (it was Opus 4.5 until October 2026) |
 | `claude-auto` | Claude_Auto (paid scenario, over StreamHub) | Self-identifies as Claude Opus 5.5 (`2026-06`; 3/3 over StreamHub and 2/3 over Chathub on the 8-house logic puzzle, [hypotheses §72](docs/hypotheses.md)). **Premium accounts only.** Its StreamHub turns aren't counted in Opus's 40-a-day quota, so the proxy always sends it over StreamHub, whatever `M365_TRANSPORT` says (see below). Agent-less, `relay_batch`: 10/10 on the bench, 5/5 driving real pi |
-| `claude-fable` / `claude-fable-5.1` | Claude_Fable | Claude Fable 5.1 ("Fable 5.1" in the web UI, marked "Uses credits"; "Fable 5.2" there since Dec 2026): **its turns are charged to the user's Copilot credits.** Takes `reasoning_effort` low … max as its thinking level (the web UI's default is high), though what the level changes hasn't been measured on this tone, on either scenario. On a premium account not billed in credits it identified itself as a GPT model on every route. Serves on the included scenario, agent-less like every Claude but Opus. Defaults to `relay_batch`, not yet benched; Claude Code and Codex 3/3 each over StreamHub ([hypotheses §45](docs/hypotheses.md)) |
+| `claude-fable` / `claude-fable-5.1` | Claude_Fable | Claude Fable 5.1 ("Fable 5.1" in the web UI, marked "Uses credits"; "Fable 5.2" there since Dec 2026): **its turns are charged to the user's Copilot credits.** **Premium accounts only**: a non-premium one is refused it by licence. Takes `reasoning_effort` low … max as its thinking level (the web UI's default is high), though what the level changes hasn't been measured on this tone, on either scenario. On a premium account not billed in credits it identified itself as a GPT model on every route. Serves on the included scenario, agent-less like every Claude but Opus. Defaults to `relay_batch`, not yet benched; Claude Code and Codex 3/3 each over StreamHub ([hypotheses §45](docs/hypotheses.md)) |
 | `gpt-5.4` / `gpt-5.4-quick` | Gpt_5_4_* | GPT-5.4 |
 | `gpt-5.3` / `gpt-5.3-think-deeper` | Gpt_5_3_* | GPT-5.3 |
 | `gpt-5.2` / `gpt-5.2-think-deeper` | Gpt_5_2_* | GPT-5.2 |
@@ -497,12 +498,12 @@ See [§18](docs/hypotheses.md) for the correction.
 
 ### GPT-6 (`gpt-6-think-deeper`) — entitlement, but no separate quota
 
-**It needs the paid scenario, exactly like Opus.** On the default
-`OfficeWebIncludedCopilot` the `Gpt_6_Reasoning` tone is accepted and then deflects with the
-canned apology; under `OfficeWebPaidCopilot` it serves normally. The proxy sends the paid
+**It needs the paid scenario, exactly like Opus.** In September, on the default
+`OfficeWebIncludedCopilot`, M365 accepted the `Gpt_6_Reasoning` tone but answered with the
+canned apology; under `OfficeWebPaidCopilot` the tone served normally. The proxy sends the paid
 scenario automatically whenever the resolved tone is `Gpt_6_Reasoning`, so nothing has to be
 configured — but this is an **entitlement, not a bypass**, and a seat without paid/premium
-access will see the apology no matter which scenario is requested.
+access is refused the model by licence no matter which scenario is requested.
 
 **It is not metered separately, and that is the part worth stating.** The paid scenario is an
 entitlement gate; it does not imply a budget. GPT-6 has no priority-access allowance and is
@@ -510,9 +511,9 @@ throttled by the same per-conversation cap and thread-rate governor as every oth
 none of the Opus advice about rationing turns applies.
 
 **Tool calls go without the tool agent, and with a `relay` framing.** With the Copilot Studio
-tool agent attached, `Gpt_6_Reasoning` doesn't serve at all (a canned apology, on every account),
-so the proxy sends GPT-6 tool requests agent-less, as it does Claude's (#41). Agent-less, under the
-`baseline` framing GPT-6 worked in M365's own code interpreter instead of calling your tools:
+tool agent attached, `Gpt_6_Reasoning` didn't serve at all in October (a canned apology, on every
+account), so the proxy sends GPT-6 tool requests agent-less, as it does Claude's (#41). Agent-less,
+under the `baseline` framing GPT-6 worked in M365's own code interpreter instead of calling your tools:
 0/30 on the bench. Under `relay` it scored **30/30** (confab-retry off, 2026-10-01), and 5/5 driving
 real pi. The default is now `relay_batch`, which asks it to put as much as it can into each block:
 20/20 on the bench at 2.1 turns per task against relay's 3.2, and 10/10 through real pi at 3 turns
@@ -520,20 +521,20 @@ per run (hypotheses §25). `M365_FORCE_AGENT=1` and `M365_FRAMING_VARIANT` still
 `gpt-5.5-think-deeper` remains the recommended default and the no-model fallback, because it needs
 no entitlement: making GPT-6 the default would hand most seats a model they can't reach.
 
-### GPT-6 Sol (`gpt-6-sol`) — no entitlement, the agent only on premium
+### GPT-6 Sol (`gpt-6-sol`) — premium accounts only, the included scenario, and the tool agent
 
 The web client calls it **"GPT 6.0 Sol"**; the tone is `Gpt_6_Sol_Reasoning` and it identifies
-itself as the GPT-6 reasoning model. Unlike `gpt-6-think-deeper` it is **not** entitlement-gated: it
+itself as the GPT-6 reasoning model. Unlike `gpt-6-think-deeper` it doesn't need the paid scenario: it
 serves on the default included scenario, so the proxy sends nothing special for it. It needs a
 premium account now: a non-premium account, where it served in October, is refused it by licence
 ("This model requires a Premium license"), on either transport ([hypotheses §49 F146](docs/hypotheses.md)).
 
-**The tool agent depends on the account.** With the Copilot Studio tool agent attached, GPT-6 Sol
-serves on a premium (paid Copilot) account and returns a canned apology on a non-premium one.
+**The proxy tries the tool agent first.** With the Copilot Studio tool agent attached, GPT-6 Sol
+serves on a premium (paid Copilot) account; in October it returned a canned apology on a non-premium one.
 Nothing in the login token tells the two apart, so the proxy tries: the first tool request carries
 the agent, and if it comes back as that dead route the proxy remembers it for the rest of the
-process and re-sends the request without the agent. Your client never sees the failure; a
-non-premium account spends one ~3 s turn per proxy start, which `M365_FORCE_AGENT=0` avoids. A
+process and re-sends the request without the agent. That no longer helps a non-premium account: M365
+refuses it the model either way, and the client gets the same 502 as for Opus (see *Opus* below). A
 premium account occasionally returns the same apology as a one-off; once the agent has answered,
 the proxy treats that as a transient and retries instead of dropping the agent.
 
@@ -553,8 +554,8 @@ than `relay` (an earlier, smaller run suggested it did; the retest found no diff
 The web client calls it **"GPT-6.1 Sol"**; the tone is `Gpt_61_Sol_Reasoning`, and like GPT-6 Sol it
 identifies itself as the GPT-6 reasoning model. It is routed exactly like `gpt-6-sol`: the default
 included scenario, which serves it on a premium account (a non-premium one is refused it by licence,
-as for GPT-6 Sol), and the tool agent only on a premium account, which the proxy learns from the
-first tool request (see above).
+as for GPT-6 Sol), and the tool agent, unless the first tool request that carries it comes back as a
+dead route (see above).
 
 **It has a separate allowance, which the proxy doesn't use.** The paid scenario serves it too, but
 every paid turn spends a GPT-6.1 Sol allowance of 40 turns a day and 75 a week, the size of Opus
@@ -571,11 +572,11 @@ with the agent and 36% fewer without, and 30/30 runs driving real pi at 29% and 
 4 and 3 per run). Details: [hypotheses §27](docs/hypotheses.md).
 
 **Without the agent it matches GPT-6 Sol on the bench, but stays out of its sandbox.** Side by side
-on both non-premium accounts, the two solved the same tasks at the same turns under every framing:
+in October, on non-premium accounts, the two solved the same tasks at the same turns under every framing:
 `relay_batch` and `honest` everything (about 2.1 and 2.9 turns per task), `baseline` and `minimal`
 nothing. The difference is the sandbox: told by the user's note that it's the wrong machine, GPT-6.1
 Sol never went into it under `relay_batch` (0 of 80 bench tasks and pi runs so far), where GPT-6 Sol
-still looks around in it on about a quarter of tasks — harmless, but on a non-premium account
+still looks around in it on about a quarter of tasks — harmless, but without the agent
 `gpt-6.1-sol` is the tidier of the two. It also shows the included scenario's GPT-6.1 Sol isn't GPT-6
 Sol under a new name. Details: [hypotheses §29](docs/hypotheses.md).
 
@@ -661,6 +662,7 @@ to 10/10 at 2.20 turns per task against `honest`'s 5/10 (p = 0.033). Details:
 Sonnet 5 has its own tone, `Claude_Sonnet_5`, which is likewise Sonnet 4.6 unless the scenario is
 paid. So both need a paid/premium seat, like Opus. Microsoft made that switch on 2026-10-06: before
 it, the paid `Claude_Sonnet` was Sonnet 5, which is why `claude-sonnet-5` now maps to the new tone.
+Sonnet 4.6 needs a premium account too: a non-premium one is refused it by licence.
 
 **Sonnet 5.5 is metered: 80 turns a day, 150 a week**, separately from Opus, one per turn (in a
 coding loop, one per tool call). The proxy handles it like the Opus quota below:
@@ -692,8 +694,10 @@ The `Claude_Opus` tone serves two models, picked by the `scenario` the WebSocket
 | `claude-opus-4.8` (`claude-opus-4.5`) | Claude Opus 4.8 | `OfficeWebIncludedCopilot` | premium account | none beyond the usual throttling |
 
 The proxy picks the scenario from the model ID, so nothing has to be configured. This is an
-**entitlement, not a bypass**: without a paid/premium seat neither model serves. `claude-opus`
-then gets a licence-refusal message, and `claude-opus-4.8` a 502 saying it's premium-only. `licenseType`
+**entitlement, not a bypass**: without a paid/premium seat neither model serves. M365 refuses both by
+licence (`ClaudeUnavailableForLicense`), and the proxy treats the refusal as an empty reply: it retries
+twice, then returns a 502 `upstream_empty_response` whose message doesn't mention the licence
+([#155](https://github.com/cramt/m365-copilot-proxy/issues/155)). `licenseType`
 alone unlocks nothing; override either with `M365_SCENARIO` / `M365_LICENSE_TYPE`.
 
 **`claude-opus-4.8`'s tool requests carry the Copilot Studio tool agent**, like `claude-opus`'s.
@@ -807,7 +811,7 @@ whether turns cost credits:
 
 | ID | backend | model |
 |---|---|---|
-| `gpt-6.2-sol(chat)_272k` | Chat | the same as `gpt-6.2-sol` |
+| `gpt-6.2-sol(chat)_272k` | Chat | the same as `gpt-6.2-sol` by default |
 | `gpt-6.2-astra(chat)_272k_credit` | Chat | GPT-6.2 Astra, a credit-billed Chat model |
 | `claude-sonnet-5.5(cowork)_640k_credit` | Cowork | Sonnet 5.5 on the agent runtime |
 | `claude-opus-5.5(code)_640k_credit` | Code | Opus 5.5 on the agent runtime |
@@ -816,7 +820,7 @@ whether turns cost credits:
 Only the parentheses route: a request may send `claude-sonnet-5.5(cowork)`, or an ID with stale
 suffixes. To switch backend, a client switches model; nothing else changes. `GET /v1/models` lists one
 such ID per model and backend, with `context_window` set to the window it names, after the plain Chat
-IDs, which are unchanged and stay on Chat.
+IDs, which are unchanged and stay on Chat unless `M365_DEFAULT_BACKEND` (below) sends them elsewhere.
 
 The runtime's models come from its live catalog (read every 10 minutes), which changes: on Nov 19 2026
 it listed GPT-5.5, GPT-6.1 Sol, GPT-6.2 Sol (and Fast), GPT-6.2 Astra, Opus 5.5 (and Fast) and Sonnet 5.5,
@@ -828,8 +832,8 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
 
 - `M365_BACKENDS` lists the backends `/v1/models` shows and requests may name; by default all three
   (`chat,cowork,code`). `M365_BACKENDS=chat` keeps a proxy off the runtime: a request naming `cowork`
-  or `code` then gets a 400. An ID without parentheses always stays on Chat, so a client spends
-  credits only by picking a `(cowork)` or `(code)` model.
+  or `code` then gets a 400. Unless `M365_DEFAULT_BACKEND` is set, an ID without parentheses stays on
+  Chat, so a client uses the runtime only by picking a `(cowork)` or `(code)` model.
 - `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.5`) to that backend
   when it serves the model; other IDs stay on Chat.
 - On the runtime the proxy sends a long history whole, passes `reasoning_effort` (as a level the model
@@ -1070,9 +1074,9 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_INJECT_REPLY_TOOL` | Set to `1` to add a synthetic `reply` tool to the tools that the prompt shows (the `reply_tool` framing variant does the same). A model that uses it writes a prose answer in a ```` ```reply ```` block, and the proxy passes the block's text on as the assistant's text, with the text beside the block and the code blocks inside it. The calls are read in the rest of the reply, so an example inside a block that the model closed is not run. Where a tool block could be a call or a part of a block's text (a block that never closed, a bare ```` ``` ```` line after the call, or a sample between bare ```` ``` ```` lines inside a block), the proxy asks the model once, as for a tool block that it can't read (`M365_NO_FENCE_RETRY`), which costs an upstream turn; with that re-ask off it reads the reply as without the option. A reply with more than 64 ```` ```reply ```` opening lines is read as without the option too. The text of a block before a tool call is the text beside that call (`content`), by the rules for that text without the option: all of it when the block holds no code block, and otherwise what follows its last one, up to 800 characters. Nothing is added to a request without tools, and a request's own tool named `reply`, in any letter case, stays that request's. Adds one tool to the prompt (watch the Disengaged threshold). With the fenced format, `claude-sonnet` wrote 52 of 53 prose answers in the block, `claude-opus-4.8` 23 of 23 and `gpt-5.5-think-deeper` 1 of 12 (Dec 1–2 2026, [hypotheses §69](docs/hypotheses.md)). The 5/5 of [§1.1](docs/hypotheses.md) was measured on June 9 2026 with the JSON format. |
 | `M365_NO_CONFAB_RETRY` / `M365_CONFAB_RETRIES` | M365's chat model sometimes produces prose instead of a tool call when it should act — either confabulating an inability ("I can't access the files, please paste them") **or** claiming a completion it never did ("I've replaced the README", with no tool call). By default the proxy detects both and re-prompts forcefully **in the same conversation** (`M365_CONFAB_RETRIES`, default `1`) to force a real action. Set `M365_NO_CONFAB_RETRY=1` to disable. |
 | `M365_NO_FENCE_RETRY` | When a tool turn has a tool block the parser can't read (a fence that never closed, an edit without its markers, a tool block inside another block that never closed, other than a Markdown document), the proxy asks once, in the same conversation, saying what was wrong and that the model may reply without it. That costs an upstream turn, and the forcing retry above is skipped after it. If the answer has no call, the client gets the first reply and none of the answer's chain of thought, as it would have without the re-ask: that answer replies to the proxy's note, which the user never saw ([hypotheses §68](docs/hypotheses.md)). With `M365_INJECT_REPLY_TOOL=1` the proxy asks the same way about a tool block that could be a call or a part of a ```` ```reply ```` block's text ([hypotheses §69](docs/hypotheses.md)). Set `M365_NO_FENCE_RETRY=1` to disable ([hypotheses §51](docs/hypotheses.md)). |
-| `M365_NO_BACKOFF` (alias `M365_NO_AUTO_REAUTH`) | Set to `1` to disable degradation backoff. By default, when empty/throttled responses span several **distinct conversations** in a short window (the thread-rate-throttle signature, [F13](docs/hypotheses.md)), the proxy **paces subsequent turns** (a jittered delay before starting new backend conversations) to let the account self-heal. This replaced the old auto-reauth: a fresh login does **not** clear this throttle (it's `oid`-keyed — [§11 H-R1](docs/hypotheses.md)) and raised our detection profile. A single long pi thread never trips the trigger. |
+| `M365_NO_BACKOFF` (alias `M365_NO_AUTO_REAUTH`) | Set to `1` to disable degradation backoff. By default, when empty/throttled responses span several **distinct conversations** in a short window (the thread-rate-throttle signature, [F13](docs/hypotheses.md)), the proxy **paces subsequent turns** (a jittered delay before starting new backend conversations), so that fewer turns are refused until the throttle ends. This replaced the old auto-reauth: a fresh login does **not** clear this throttle (it's `oid`-keyed — [§11 H-R1](docs/hypotheses.md)) and raised our detection profile. A single long pi thread never trips the trigger. |
 | `M365_BACKOFF_THRESHOLD` / `M365_BACKOFF_WINDOW_MS` / `M365_BACKOFF_BASE_MS` / `M365_BACKOFF_MAX_MS` | Tune backoff: distinct-conversation empties to trigger (default `3`), the window they must fall in (default `120000`), the initial pacing window (default `90000`), and its escalation cap (default `600000`). |
-| `M365_AVOID_THROTTLING` | Set to `1` to keep the account clear of M365's `PerUserThrottled` throttle. A long pi session or a bench sweep trips it by running the account's turn budget dry (~100 turns, refilled at ~1.6 a minute, [hypotheses §24 F58](docs/hypotheses.md)), and it then refuses every turn for about an hour. With this set, the proxy waits before each upstream turn until the budget holds that turn plus a reserve of 20. A streamed request waits on its keepalive chunks, so pi doesn't time out, and the session runs at ~1.6 turns a minute once the budget is low. After a throttled turn the proxy holds new turns for 75 minutes and answers them with a 429 (`m365_throttle_hold`, with `Retry-After`) instead of sending them: each one would keep the throttle alive. The budget is read from the debug logs under `~/.config/opencode-m365`, so with `M365_DEBUG=1` it also counts the bench's and other proxies' turns and survives a restart. Without it, only this process's turns since it started count. The bench uses the same variable ([scripts/bench/README.md](scripts/bench/README.md)). Off by default. [Hypotheses §37](docs/hypotheses.md). |
+| `M365_AVOID_THROTTLING` | Set to `1` to keep the account clear of M365's `PerUserThrottled` throttle. A long pi session or a bench sweep trips it by running the account's turn budget dry (~100 turns, refilled at ~1.6 a minute, [hypotheses §24 F58](docs/hypotheses.md)), and it then refuses every turn for about an hour. With this set, the proxy waits before each upstream turn until the budget holds that turn plus a reserve of 20. A streamed request waits on its keepalive chunks, so pi doesn't time out, and the session runs at ~1.6 turns a minute once the budget is low. After a throttled turn the proxy holds new turns for 75 minutes and answers them with a 429 (`m365_throttle_hold`, with `Retry-After`) instead of sending them, because M365 refuses every turn until the throttle ends. The budget is read from the debug logs under `~/.config/opencode-m365`, so with `M365_DEBUG=1` it also counts the bench's and other proxies' turns and survives a restart. Without it, only this process's turns since it started count. The bench uses the same variable ([scripts/bench/README.md](scripts/bench/README.md)). Off by default. [Hypotheses §37](docs/hypotheses.md). |
 | `M365_BUDGET_MAX_WAIT_MIN` | The longest `M365_AVOID_THROTTLING` holds a streamed request (default `15`, enough to refill an empty budget). A longer wait, usually a throttle hold, gets the 429 instead. A request that isn't streamed waits at most 2 minutes, since it sends nothing until the answer and clients give up on it after 5. Both limits count the time a request spends behind others waiting their turn. A larger value (e.g. `90`) lets a streamed request sit out a throttle hold instead of failing: pi has no time limit on a stream that keeps sending data. |
 | `M365_BUDGET_CAPACITY` / `M365_BUDGET_REFILL` / `M365_BUDGET_RESERVE` / `M365_BUDGET_HOLD_MIN` / `M365_BUDGET_LOGS` | Tune `M365_AVOID_THROTTLING`'s budget model: its size (default `100` turns), refill rate (`1.6` a minute), the reserve kept back (`20`), the hold after a throttled turn (`75` minutes), and more log files or directories to read (`:`-separated). |
 | `M365_BROWSER_PROFILE` / `M365_LOGIN_UA` | Override the persistent browser-profile dir and the login User-Agent used for browser authentication (**Playwright only**; the Selenium path never uses a profile). The persistent profile keeps AAD SSO/device cookies so repeat logins are silent and look like a familiar device ([§11 H-R3](docs/hypotheses.md)). A sign-in with a device certificate needs a macOS or Windows `M365_LOGIN_UA` (step 2, *If sign-in asks for a client certificate*). |
@@ -1087,9 +1091,9 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_NO_INTERACTIVE` | Set to `1` to hard-disable any visible browser login or WAM account picker, overriding the flag above. For systemd/CI hosts where a window must never open. |
 | `M365_INTERACTIVE_TIMEOUT_MS` | How long to wait for you to finish the interactive sign-in (default `600000`, i.e. 10 minutes). |
 | `M365_LOGIN_LOCALE` / `M365_LOGIN_TIMEZONE` | Browser locale and timezone presented during login (defaults `en-GB` / `Europe/Copenhagen`). These are part of the anti-bot-scoring fingerprint ([§11 F25](docs/hypotheses.md)) — set them to match your own machine if AAD starts treating your automated login as a bot. |
-| `M365_FORCE_AGENT` | Override which tool requests carry the Copilot Studio tool agent. `1` (or `true`/`on`/`yes`) attaches it to every tool request (and turns off the GPT-6 Sol fallback below); `0` (or `false`/`off`/`no`) never attaches it. Unset, the proxy decides per model: GPT-5.x, `m365-copilot` and both Opus models take it, the other Claude models and `gpt-6-think-deeper` don't, and `gpt-6-sol` / `gpt-6.1-sol` take it only on a premium account, which the proxy learns from the first request. On a non-premium account `0` saves the probe turn (~3 s) per GPT-6 Sol model per proxy start. |
+| `M365_FORCE_AGENT` | Override which tool requests carry the Copilot Studio tool agent. `1` (or `true`/`on`/`yes`) attaches it to every tool request (and turns off the GPT-6 Sol fallback below); `0` (or `false`/`off`/`no`) never attaches it. Unset, the proxy decides per model: GPT-5.x, `m365-copilot` and both Opus models take it, the other Claude models and `gpt-6-think-deeper` don't, and `gpt-6-sol` / `gpt-6.1-sol` take it with a fallback: if the first request with it comes back as a dead route, the proxy sends that request again without the agent and leaves the agent out from then on (see *GPT-6 Sol* above). |
 | `M365_OPUS_FALLBACK_MODEL` | Model to serve `claude-opus` (Opus 5.5) requests with once its priority-access budget is used up, instead of returning a 429 — typically `claude-opus-4.8`, which isn't metered (premium accounts only). Applies until the budget resets; the response's `model` field names the model that answered. Unset by default. |
-| `M365_SONNET_FALLBACK_MODEL` | The same for `claude-sonnet-5.5` (Sonnet 5.5) once its priority-access budget is used up — e.g. `claude-sonnet-5` (unmetered) or `claude-sonnet` (Sonnet 4.6, any account). A fallback naming a metered model is ignored. Unset by default. |
+| `M365_SONNET_FALLBACK_MODEL` | The same for `claude-sonnet-5.5` (Sonnet 5.5) once its priority-access budget is used up — e.g. `claude-sonnet-5` or `claude-sonnet` (Sonnet 4.6), both unmetered. A fallback naming a metered model is ignored. Unset by default. |
 | `M365_SCENARIO` / `M365_LICENSE_TYPE` | Override the entitlement the WebSocket is opened under (defaults: `OfficeWebIncludedCopilot` / `Starter`, switching to `OfficeWebPaidCopilot` / `Premium` for the entitlement-gated or scenario-split models — `claude-opus`, `gpt-6-think-deeper`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-sonnet-5`, `claude-sonnet-5.5`, `claude-auto`, `gpt-6.2` and `gpt-6.3-astra`; `claude-opus-4.8` and `gpt-6.1-sol` stay on the included one). `scenario` is what gates the model list (and picks Sonnet 4.6 vs 5.5 for the `Claude_Sonnet` tone, Sonnet 4.6 vs 5 for `Claude_Sonnet_5`, Opus 4.8 vs 5.5 for `Claude_Opus`, the 2026 models vs downgraded models for `Gpt_62_Chat`, `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning`, and the reasoning model vs non-reasoning model for `Gpt_63_Astra_Reasoning` on credit-billed accounts); `licenseType` is sent with it and unlocks nothing by itself. Forcing the paid scenario on `gpt-6.1-sol` spends its separate GPT-6.1 Sol allowance (40 turns a day, 75 a week), which the proxy doesn't track. |
 | `M365_WORK_IQ` | `0` (or `false`/`off`/`no`) sends StreamHub turns as the web client does with its Work IQ switch off: under `OfficeWebPaidCopilot` (unless `M365_SCENARIO` says otherwise) and without the built-in BizChat entry (`bizchat-as-gpt-scenario`). On by default, the client's default too: M365 then searches your work files (OneDrive, SharePoint) on its own and answers from them, other people's documents included, alongside what the harness reads locally. With it off GPT-6.2 Sol and Sonnet 5 used the harness's shell instead (3 of 3 probes). Premium accounts only (the paid scenario serves a non-premium one nothing), and the paid scenario may spend a metered model's allowance (GPT-6.1 Sol's, as above), which isn't measured ([hypotheses §64 F182](docs/hypotheses.md)). |
 | `M365_TRANSPORT` | `streamhub` sends every model over StreamHub, the new web client's WebSocket (`copilot.cloud.microsoft`), under its `officeweb` scenario and without the tool agent; unset, every model uses Chathub. It doesn't apply to `claude-auto`, which is always sent over StreamHub, under the paid scenario. For accounts whose Chathub refuses GPT-6 (`InputTokenLimitExceeded` on any prompt). Under it the scenario no longer picks between models: `claude-sonnet` is Sonnet 5.5 there. A non-premium account needs `M365_SCENARIO=OfficeWebIncludedCopilot` with it: `officeweb` gives it no answer on any model (the proxy returns a 502 `scenario_not_served` that names this setting), and the included scenario serves it no more models than Chathub does. See [StreamHub](#streamhub-the-new-web-clients-transport). |
@@ -1186,7 +1190,7 @@ pnpm run test:live    # Run live integration tests against M365
 - The `think-deeper` / `*_Reasoning` models take 10-30s per response
 - Hard quota of ~600 messages **per conversation** (mitigated by session reuse + delta sends)
 - `claude-opus` needs a paid/premium seat and has its own small priority-access quota (40 turns a day, 75 a week; every tool call is a turn) that resets at midnight UTC (weekly on Monday); exhaustion surfaces as a 429, or as a switch to `M365_OPUS_FALLBACK_MODEL`. `claude-opus-4.8` needs a premium account too, but has no such quota
-- `claude-sonnet-5.5` needs a paid/premium seat and has a priority-access quota of its own (80 turns a day, 150 a week), handled the same way (`M365_SONNET_FALLBACK_MODEL`). `claude-sonnet-5` needs the seat but has no quota
+- `claude-sonnet-5.5` needs a paid/premium seat and has a priority-access quota of its own (80 turns a day, 150 a week), handled the same way (`M365_SONNET_FALLBACK_MODEL`). `claude-sonnet-5` needs the seat but has no quota. The other Claude models need the seat too
 - Streaming: **tool-less** responses stream incrementally (deltas forwarded as they arrive). **Tool-calling** turns are still buffered server-side — the raw text has to be parsed for tool-call fences before it can be emitted — so those arrive as a single chunk at the end (with an immediate HTTP 200 + heartbeats so the client never times out waiting)
 - **M365 deletes `[word]:` from a reply's final text**, code blocks included, and not every time: `[regex]::Replace(` arrives as `:Replace(`, and a Python `def f(self) -> list[str]:` or `if row[col]:` loses the token and the line break after it. The proxy puts the text back from the streamed deltas where it has them; on Windows it asks for full dotted .NET type names (`[System.Text.RegularExpressions.Regex]::Replace`) and won't run a PowerShell command that still lost one. A short reply may come without deltas, so Python or JavaScript written that way can still arrive broken (usually as a syntax error the model then sees). See [hypotheses §40 F111](docs/hypotheses.md)
 - A single reply is capped by M365 at roughly 11-12k characters; a longer file written in one go can end early (finish_reason `length` from 12,000 characters, `M365_OUTPUT_CHAR_CEILING`)

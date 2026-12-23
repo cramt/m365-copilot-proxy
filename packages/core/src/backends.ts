@@ -30,8 +30,8 @@ function isBackend(name: string): name is Backend {
  * The backends whose models `/v1/models` lists (M365_BACKENDS, a comma list;
  * default all three). A request may name `cowork` or `code` only when it's
  * listed: `M365_BACKENDS=chat` keeps a proxy off the credit-charged runtime.
- * Chat requests are always served, and an ID without a backend stays on Chat,
- * so a client spends credits only by naming a `(cowork)` or `(code)` model.
+ * Chat requests are always served, and an ID without a backend stays on Chat
+ * unless M365_DEFAULT_BACKEND moves it (defaultBackend).
  */
 export function enabledBackends(): Backend[] {
   const raw = process.env.M365_BACKENDS?.trim();

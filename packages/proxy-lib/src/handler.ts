@@ -1223,10 +1223,12 @@ export async function handleChatCompletion(
   // AGENT-LESS via shell-routing (F23), and on a non-premium account the agent
   // path doesn't serve Claude at all (§22 F44) — except Claude Opus, which takes
   // it: agent-less, Opus 4.8 works in its own code interpreter unless the
-  // framing steers it out (§36). `Gpt_6_Reasoning` doesn't serve
+  // framing steers it out (§36). In October `Gpt_6_Reasoning` didn't serve
   // with the agent on any account (§22 F45, #41), and `Gpt_6_Sol_Reasoning` /
-  // `Gpt_61_Sol_Reasoning` only on a premium one (learned at runtime, see the
-  // dead-route fallback in runBuffered). The rule lives in core (`requestUsesAgent`);
+  // `Gpt_61_Sol_Reasoning` did only on a premium one (learned at runtime, see the
+  // dead-route fallback in runBuffered). M365 now refuses a non-premium account all
+  // of these tones by licence, Claude's included, with the agent or without it (§49
+  // F146, §72 F209, #237). The rule lives in core (`requestUsesAgent`);
   // M365_FORCE_AGENT=1 / =0 forces the agent on / off for tool requests.
   // Derive it from the RESOLVED tone, not the raw model string: getToneForModel
   // routes any unmapped `claude-*` (e.g. the `claude-opus-5[1m]` a Claude Code
@@ -1480,8 +1482,8 @@ export async function handleChatCompletion(
     const forcingPrompt = forcing ? text : null;
     // Self-imposed pacing while the account is degraded (thread-rate throttle). A
     // no-op when healthy; during backoff it sleeps a jittered delay so we stop
-    // starting fresh turns into the throttle and let it self-heal (H-R1). This
-    // replaced the old auto-reauth, which didn't clear the throttle and raised our
+    // starting fresh turns into the throttle, which ends by itself (§24 F58). This
+    // replaced the old auto-reauth (H-R1), which didn't clear the throttle and raised our
     // detection profile. A single long pi thread never trips the trigger.
     if (chat) await awaitDegradationBackoff();
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -1774,12 +1776,14 @@ export async function handleChatCompletion(
       }
 
       // A tone whose agent route serves only on a premium account came back as
-      // the dead route (`InternalError`, no content): this account isn't
+      // the dead route (`InternalError`, no content): assume the account isn't
       // premium. Remember that for the process, and re-send the WHOLE request
       // agent-less in a fresh conversation — the dead turn processed nothing, and
       // a delta would have no context. Free retry, at most once per request; the
       // next request on this tone goes agent-less from the start. Never under
       // M365_FORCE_AGENT=1, which asked for the agent regardless.
+      // A non-premium account got the dead route in October; M365 now refuses it
+      // these tones by licence (§49 F146, #237), which isn't read here (#155).
       // A premium account produces the identical wire state as a one-off
       // transient (§23), so once the agent has answered for this tone the
       // InternalError falls through to the ordinary empty-reply handling below
@@ -1799,7 +1803,7 @@ export async function handleChatCompletion(
         text = formatWhole();
         inputAttachments = attachmentUrls(body.messages);
         originalText = text;
-        log.info(`Agent route dead for ${tone} (InternalError) — this account isn't premium; re-sending agent-less with '${framingVariant}' framing in a fresh conversation`);
+        log.info(`Agent route dead for ${tone} (InternalError) — re-sending agent-less with '${framingVariant}' framing in a fresh conversation`);
         attempt--;
         continue;
       }
@@ -2013,8 +2017,9 @@ export async function handleChatCompletion(
       } else {
         // A model served only on a premium account, on a non-premium one (Opus
         // 4.8: BotConnection, `InternalError`, every time, with the agent and
-        // without — §24, §36). Not a throttle, so it doesn't feed the degradation
-        // backoff; say what it is instead of "empty response".
+        // without — §24, §36; M365 now sends a licence refusal instead, §72 F209,
+        // which isn't read here, #155). Not a throttle, so it doesn't feed the
+        // degradation backoff; say what it is instead of "empty response".
         if (chat && isPremiumOnlyModel(model) && copilotStream.result?.value === "InternalError") {
           log.info(`${model}: InternalError on every attempt — premium-only model on a non-premium account?`);
           return { error: premiumOnlyModelResponse(model) };
@@ -2022,7 +2027,7 @@ export async function handleChatCompletion(
         // Final empty after retries, and not an at-limit (per-conversation) cap:
         // this is the thread-rate throttle signature (F13). Feed the degradation-
         // backoff policy — once empties span enough distinct conversations it paces
-        // subsequent turns so the account can self-heal (H-R1). Never blocks this request.
+        // subsequent turns (H-R1). Never blocks this request.
         noteOutcome(true, convId);
         return { error: emptyResponseResponse(t) };
       }
@@ -2705,8 +2710,8 @@ function throttledResponse(result: { errorCode?: string; message?: string }): Re
 }
 
 /** M365_AVOID_THROTTLING would have had to wait longer than this request may
- *  (a throttle hold, usually), so the turn was never sent: sending it would only
- *  keep the throttle alive. Whatever retries the client makes are answered here
+ *  (a throttle hold, usually), so the turn was never sent: during a throttle M365
+ *  would refuse it. Whatever retries the client makes are answered here
  *  the same way, without reaching M365. */
 function turnBudgetHoldResponse(hold: TurnBudgetHold): Response {
   const retryAfter = Math.max(1, Math.ceil(hold.waitMs / 1000));
@@ -2804,7 +2809,7 @@ function scenarioNotServedResponse(model: string, routing: { scenario: string; t
 function premiumOnlyModelResponse(model: string): Response {
   return jsonResponse(502, {
     error: {
-      message: `M365 Copilot didn't serve ${model}: it returned InternalError on every attempt. ${model} is served only on a premium (paid Microsoft 365 Copilot) account; on any other account use claude-sonnet.`,
+      message: `M365 Copilot didn't serve ${model}: it returned InternalError on every attempt. ${model} is served only on a premium (paid Microsoft 365 Copilot) account; on any other account use gpt-5.5-think-deeper, since M365 refuses such an account every Claude model on the chat backend.`,
       type: "upstream_error",
       code: "model_route_unavailable",
     },

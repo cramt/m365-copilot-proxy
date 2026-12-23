@@ -86,8 +86,8 @@ but "on which machine" — and our framing decides that. Conclusive (hyp §21, p
 ## GPT-6 / GPT-6 Sol: `relay` is not just a Claude fix
 
 The relay note was written for Sonnet 5, but the two GPT-6 tones need it more. Both run
-agent-less next to a sandbox of their own (GPT-6 always; GPT-6 Sol on non-premium accounts), and
-every framing that tells the model it *is* an agent with a real shell sends it to that sandbox,
+agent-less next to a sandbox of their own (GPT-6 always; GPT-6 Sol in October, on non-premium accounts),
+and every framing that tells the model it *is* an agent with a real shell sends it to that sandbox,
 where the task's files don't exist: GPT-6 baseline 0/30 vs relay 30/30 (hyp §22 F47); GPT-6 Sol
 0–6/10 for baseline, minimal, session_facts, demo_only and react vs relay 60/60 (hyp §23 F51).
 Turning M365's code interpreter off doesn't help Sol (0/20). With the agent attached (Sol on a
