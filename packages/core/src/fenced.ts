@@ -687,8 +687,8 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  sandbox turns either way), 3 turns per real-pi run, 10/10 (docs §25 F61, F63).
  *
  *  `Gpt_6_Sol_Reasoning` (gpt-6-sol) defaults to `relay_batch` on BOTH of its
- *  paths (#23, docs §23, §28). Agent-less (any non-premium account) it has a
- *  sandbox of its own (`bash -lc …` in /mnt/data, /home/oai) that
+ *  paths (#23, docs §23, §28). Agent-less (any non-premium account in October)
+ *  it has a sandbox of its own (`bash -lc …` in /mnt/data, /home/oai) that
  *  M365_NO_CODE_INTERPRETER doesn't remove; the `<system>`-tagged framings sent it
  *  there on ~every first turn and scored 0–6/10, relay 60/60. With the agent
  *  (premium) there's no sandbox, but those framings confabulate "I can't access

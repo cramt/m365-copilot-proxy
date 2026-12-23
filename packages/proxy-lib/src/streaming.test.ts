@@ -2270,7 +2270,7 @@ describe("which requests carry the tool agent (#41)", () => {
   });
 });
 
-describe("GPT-6 Sol: agent on premium, learned fallback on non-premium (#23)", () => {
+describe("GPT-6 Sol: the agent first, and agent-less once its route has proved dead (#23)", () => {
   const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
   const DEAD = { fullText: "", result: { value: "InternalError" } };
   const CALL = { fullText: "```bash\nls\n```" };
@@ -2912,6 +2912,7 @@ describe("Opus 4.8 on an account that can't serve it (§24, §36)", () => {
     const err = (await res.json()).error;
     expect(err.code).toBe("model_route_unavailable");
     expect(err.message).toContain("premium");
+    expect(err.message).toContain("use gpt-5.5-think-deeper"); // every Claude model is refused there (§49 F146)
     expect(scripted.newConversations).toBe(0);
   }
 
@@ -2920,7 +2921,7 @@ describe("Opus 4.8 on an account that can't serve it (§24, §36)", () => {
     expect(scripted.agentFlags).toEqual([false, false, false]);
   });
 
-  it("…and on a tool request, which keeps the agent: agent-less is dead too, so there's no fallback", async () => {
+  it("…and on a tool request, which keeps the agent: agent-less was dead too, so there's no fallback", async () => {
     await deadRoute(true);
     expect(scripted.agentFlags).toEqual([true, true, true]);
   });

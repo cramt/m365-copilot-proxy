@@ -34,11 +34,14 @@ const log = createLogger("turn-budget");
 // M365_DEBUG on another process, the web client, another host on the same
 // account. The reserve absorbs some of that.
 //
-// After a throttled turn it also waits for HOLD minutes: the throttle lifts
-// with idle time, not with the bucket — on 2026-10-05 the premium account was
-// still throttled 60 min after its only throttled turn, with nothing sent in
-// between and the bucket long since refilled, while two non-premium accounts
-// were served again 57 and 60 min after theirs (F58). 75 covers every case seen.
+// After a throttled turn it also waits for HOLD minutes: M365 refuses every turn
+// until the throttle ends, and a refilled bucket doesn't end it — on 2026-10-05 a
+// premium account was still throttled 60 min after its only throttled turn, with
+// nothing sent in between and ~96 turns back in the bucket, while non-premium
+// accounts were served again 57 and 60 min after their last (F58). An end 60-75
+// min after the FIRST throttled turn fits every case timed so far, with or without
+// turns sent meanwhile (#237), hence 75. The hold counts from the LAST throttled
+// turn, so it can end later than the throttle, but not earlier.
 //
 // Two users: the bench waits before each task for the turns a whole task may
 // take (scripts/bench/turn-budget.mjs), and the proxy waits before each
@@ -270,7 +273,7 @@ export class TurnBudgetHold extends Error {
     readonly lastThrottle: number | null,
   ) {
     super(reason === "throttle hold"
-      ? `M365 throttled this account at ${new Date(lastThrottle!).toISOString()}; holding new turns for ~${Math.ceil(waitMs / 60_000)} more min so the throttle can lift`
+      ? `M365 throttled this account at ${new Date(lastThrottle!).toISOString()}; holding new turns for ~${Math.ceil(waitMs / 60_000)} more min, until the throttle should have ended`
       : `the account's turn budget needs ~${Math.ceil(waitMs / 60_000)} min to refill before the next turn`);
     this.name = "TurnBudgetHold";
   }
@@ -356,7 +359,7 @@ export interface AwaitTurnBudgetOptions {
  * the reserve (see the header). A no-op unless M365_AVOID_THROTTLING is set.
  * Throws TurnBudgetHold instead of waiting longer than `maxWaitMs` — in a
  * throttle hold, typically — so the caller can answer 429 without sending a turn
- * that would only keep the throttle alive. Requests decide one at a time, so two
+ * that M365 would refuse anyway. Requests decide one at a time, so two
  * can't both take the last turn above the reserve. The wait counts from the
  * call, time behind other requests included, and the signal and the limit end it
  * there too: a request queued behind a long wait leaves the line at its own

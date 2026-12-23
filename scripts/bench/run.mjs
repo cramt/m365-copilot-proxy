@@ -17,7 +17,7 @@
 // reserve — see turn-budget.mjs; it needs the proxy to run with M365_DEBUG=1,
 // which phase-sweep does. Off by default. --task-gap S adds a fixed S seconds
 // between tasks. Once a task comes back throttled (HTTP 429 m365_throttled) the
-// run stops: every later task would fail the same way and keep the throttle alive.
+// run stops: every later task would fail the same way until the throttle ends.
 // It prints "[bench] THROTTLED" and exits 3; the scorecard covers the tasks run.
 // An Opus priority-access 429 (priority_access_exhausted) stops it the same
 // way, as "[bench] PRIORITY ACCESS EXHAUSTED", exit 4.
@@ -48,7 +48,7 @@ const TASK_GAP_MS = Number(opt("--task-gap", "0")) * 1000;
 const STOP_ON_THROTTLE = !args.includes("--no-stop-on-throttle");
 const THROTTLED = /HTTP 429|m365_throttled/;
 // The Opus priority-access wall is a 429 too, but a different one: it lifts at
-// midnight UTC (weekly: Monday), not after a rest, and only for that model.
+// midnight UTC (weekly: Monday), not after about an hour, and only for that model.
 const PRIORITY_EXHAUSTED = /priority_access_exhausted|priority access to/i;
 
 // --- Docker sandbox: model-generated commands run in a --network none container
@@ -219,7 +219,7 @@ run: for (let rep = 0; rep < REPEAT; rep++) {
     }
     if (STOP_ON_THROTTLE && r.error && THROTTLED.test(r.error)) {
       throttled = true;
-      console.log(`[bench] THROTTLED — stopping after ${rows.length} task(s); the rest would only fail the same way and keep the throttle alive`);
+      console.log(`[bench] THROTTLED — stopping after ${rows.length} task(s); the rest would only fail the same way`);
       break run;
     }
   }

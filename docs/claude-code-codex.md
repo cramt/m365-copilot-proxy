@@ -207,8 +207,10 @@ characters, the same count as pi. Add `WebSearch`/`WebFetch` only if you want th
 [Search](#search)).
 
 Which model: on a premium account, `m365/claude-sonnet-5` (Sonnet 5 on the paid scenario, with no
-priority-access budget) solved 6/6 live with `M365_HARNESS_PROMPT=lean`. Otherwise use
-`m365/claude-sonnet` (Sonnet 4.6). `claude-opus` (Opus 5.5) and `claude-sonnet-5.5` spend small daily
+priority-access budget) solved 6/6 live with `M365_HARNESS_PROMPT=lean`. On a non-premium account, which
+is refused every Claude and GPT-6.x model on the `chat` backend, use `m365/gpt-5.6-think-deeper` in place
+of the examples' models. GPT-5.6 Think Deeper was tested in both clients, though only on a premium
+account (below). `claude-opus` (Opus 5.5) and `claude-sonnet-5.5` spend small daily
 budgets (40 and 80 turns), shared with your own Copilot Chat use, and every tool call is a turn.
 
 GPT models need more care ([F105](hypotheses.md), §40):

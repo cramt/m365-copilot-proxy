@@ -298,9 +298,10 @@ export function oneTurn(o) {
     // Override the WS-query variants flag list (string). A StreamHub turn
     // whose list lacks `streamhub11` ends only by the EndOfRequest wait.
     variants = transport === "streamhub" ? STREAMHUB_VARIANTS : VARIANTS,
-    // Entitlement the connection is opened under. The default included scenario
-    // will NOT serve Claude_Opus (canned BotConnection apology); the paid one
-    // does. `licenseType` is the value the paid scenario travels with — it is
+    // Entitlement the connection is opened under. On the default included scenario
+    // Claude_Opus is Opus 4.8, for a premium account only (a non-premium one gets a
+    // licence refusal, hypotheses §72 F209); on the paid one it is Opus 5.5.
+    // `licenseType` is the value the paid scenario travels with — it is
     // not a model lever on its own. See packages/core/src/copilot.ts.
     // StreamHub's default is the proxy's pair, by the proxy's rule
     // (`getStreamHubScenario`): M365_SCENARIO / M365_LICENSE_TYPE, else the new

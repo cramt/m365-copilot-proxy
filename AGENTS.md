@@ -344,9 +344,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   then refuses the harness and Sonnet 4.6 (`Claude_Sonnet` and `Claude_Sonnet_5` @ included) spends a
   turn more per pi run — don't add them.
   That extra turn is the agent path's own: four other agent instruction texts didn't move it (§34 F87).
-  With the agent attached GPT-6 is
-  a dead route on every account (`result: InternalError`; the proxy used to 502 on it, #41), and
-  Claude is dead on non-premium accounts. Add a tone to `AGENTLESS_TOOL_TONES` only after
+  With the agent attached GPT-6 was a dead route on every account in October (`result: InternalError`; the
+  proxy used to 502 on it, #41), and so was Claude on non-premium accounts. M365 now refuses a non-premium
+  account both of them by licence (§49 F146, §72 F209). Add a tone to `AGENTLESS_TOOL_TONES` only after
   `scripts/agent-tone-probe.mjs` says so. Agent-less also means M365's code interpreter is on, and under `baseline` GPT-6
   worked there instead of acting (0/30); relay fixed that (30/30; 5/5 in real pi), and its default is now
   `relay_batch` (20/20 at a third fewer turns, 10/10 in real pi). See docs/hypotheses.md §22, §25.
@@ -355,12 +355,12 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `relay_batch` (10/10 vs `honest` 5/10 with the agent, p = 0.033).
 - **Some tones take the agent only on a premium account — and nothing on the token says which
   account this is.** `Gpt_6_Sol_Reasoning` (`gpt-6-sol`) serves with the agent on a premium account
-  and is the dead route (`InternalError`) on a non-premium one. By November a non-premium account is
-  refused the model itself, agent or not, on either transport (`PremiumModelUnavailableForLicense`;
+  and was the dead route (`InternalError`) on a non-premium one in October. Since November such an account
+  is refused the model itself, agent or not, on either transport (`PremiumModelUnavailableForLicense`;
   Claude tones `ClaudeUnavailableForLicense`), which the proxy reads as an empty turn: two "Please
   continue." retries, then a 502 (docs/hypotheses.md §49 F146). It is in `PREMIUM_ONLY_AGENT_TONES`:
-  the first tool request carries the agent, and the handler turns a no-content `InternalError` into
-  "this account isn't premium" (`noteAgentRouteDead`, process-lifetime) and re-sends agent-less —
+  the first tool request carries the agent, and the handler takes a no-content `InternalError` to mean a
+  non-premium account (`noteAgentRouteDead`, process-lifetime) and re-sends agent-less —
   unless the agent already answered for that tone (`noteAgentRouteAlive`): premium accounts emit the
   same `InternalError` as a rare transient (§23 F52). Run
   `agent-tone-probe.mjs` on **both** kinds of account before classifying a new tone: a non-premium account
@@ -433,8 +433,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
 - **Cowork and Code are another service, and every turn there costs credits.** A model ID with `(cowork)` or
   `(code)` (`<model>(<backend>)[_<window>][_credit]`, `core/src/backends.ts`) runs on Copilot's agent
   runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all three by
-  default; an ID without parentheses always stays on Chat). Its turns are charged to the user's Copilot
-  credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
+  default; an ID without one stays on Chat unless `M365_DEFAULT_BACKEND` moves it). Its turns use the user's
+  Copilot credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
   follow the runtime's live catalog (`runtimeCatalog`), which dropped every GPT model on Nov 19 2026 and
   refuses what it doesn't list (§48 F137). `reasoning_effort` goes as a level the model's catalog entry
   lists (`runtimeEffort`): Codex's `ultra` as its highest, `max` on GPT-6.2 Sol as `xhigh`, where it stops.
@@ -630,9 +630,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   before each upstream turn, inside the open stream (§37). The model is `packages/core/src/turn-budget.ts`;
   `scripts/bench/turn-budget.mjs` re-exports it, so tune it in one place. **A fresh login does NOT clear it:** the throttle is
   keyed on the account's `oid`, which a new token keeps (API doc §2/§7, hypotheses §11 H-R1 —
-  F13's "fresh login clears it" was n=1 and confounded with a rest). It lifts with idle time,
-  which is why the proxy's degradation backoff replaced the old auto-reauth. Space experiment
-  runs; don't loop new conversations.
+  F13's "fresh login clears it" was n=1 and confounded with a rest), so the proxy's degradation backoff
+  replaced the old auto-reauth. The throttle ends by itself: an end 60 to 75 minutes after its first
+  refused turn fits every `PerUserThrottled` case timed so far (§24 F58, #237), with or without turns sent
+  meanwhile. Space experiment runs; don't loop new conversations.
 - The `nativeclient` OAuth redirect bounces to `/common/wrongplace`; the auth code is
   scraped from the navigation request, not a settled URL.
 
@@ -649,6 +650,8 @@ which is the path that tool-calls (~5s). The `m365-copilot` default resolves to
 the magic tone, which does not tool-call right now and confabulates "no
 file-reading tool is available to me" — that is upstream's current state, not a
 regression, so don't chase it (re-confirmed 2/2 on 2026-09-21; §9 F-route).
+On a non-premium account, which is refused every Claude tone (§49 F146), use
+`--agent --tools --multiturn --model=gpt-5.5-think-deeper` (passed on 2026-12-23).
 
 ## Conventions
 
