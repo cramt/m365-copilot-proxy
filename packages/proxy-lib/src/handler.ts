@@ -2415,13 +2415,22 @@ export async function handleChatCompletion(
   // Estimated token counts (usage.ts): the whole request as the model reads it,
   // and the reply.
   let promptTokens: number | undefined;
-  const usage = (reply: string) => {
+  // The output limit the client asked for. An answer at the output ceiling ends as
+  // "length" and reports this limit as reached: pi reads a "length" stop below its
+  // limit as a context overflow, drops the answer and compacts, and with nothing to
+  // compact it ends with no answer at all (exit 0, empty output, under `pi -p`).
+  // M365_REPORT_USAGE=0 keeps its zeros: pi then still drops such answers.
+  const requestedMax = body.max_completion_tokens ?? body.max_tokens;
+  const usage = (reply: string, finish?: "stop" | "length") => {
     const tokens = reportsUsage()
       ? {
         prompt: (promptTokens ??= estimateTokens(formatMessages(body.messages, tools.shown, body.tool_choice, undefined, framingVariant))),
         completion: estimateTokens(reply),
       }
       : undefined;
+    if (tokens && finish === "length" && requestedMax !== undefined && requestedMax > 0) {
+      tokens.completion = Math.max(tokens.completion, requestedMax);
+    }
     return buildUsage(lastThrottle, lastContentOrigin, lastMessageType, lastScores, lastTurnCount, lastMetering, tokens, requestCredits);
   };
   // The ID the client asked for (suffixes and all), unless a fallback model answered.
@@ -2440,10 +2449,11 @@ export async function handleChatCompletion(
         usage: usage(callsText(p.toolCalls)),
       });
     }
+    const finish = outputFinishReason(p.measured ?? p.text, chat);
     return jsonResponse(200, {
       id: completionId, object: "chat.completion", created, model: responseModel(),
-      choices: [{ index: 0, message: { role: "assistant", content: p.text, ...thought }, finish_reason: outputFinishReason(p.measured ?? p.text, chat) }],
-      usage: usage(p.text),
+      choices: [{ index: 0, message: { role: "assistant", content: p.text, ...thought }, finish_reason: finish }],
+      usage: usage(p.text, finish),
     });
   }
 
@@ -2548,7 +2558,10 @@ export async function handleChatCompletion(
           const remainder = p.text.startsWith(sent) ? p.text.slice(sent.length) : "";
           if (!p.text.startsWith(sent)) log.info(`Streamed prefix diverged from final text (sent ${sent.length}, final ${p.text.length} chars) — not re-sending to avoid duplication`);
           if (remainder) send({ ...base, choices: [{ index: 0, delta: { content: remainder }, finish_reason: null }] });
-          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: outputFinishReason(p.measured ?? p.text, chat) }], ...(includeUsage ? { usage: usage(p.text) } : {}) });
+          const finish = outputFinishReason(p.measured ?? p.text, chat);
+          // A "length" answer carries its usage even unasked: pi with supportsUsageInStreaming:false
+          // sends no include_usage, reads the missing usage as 0 output, and drops the answer.
+          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }], ...(includeUsage || finish === "length" ? { usage: usage(p.text, finish) } : {}) });
         }
       } catch {
         // client likely disconnected mid-emit — nothing more to do

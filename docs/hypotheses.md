@@ -1400,6 +1400,24 @@ incompressible output exceeds ~3.5k tokens in one turn.
 clean-looking truncation. (3) Large inputs are forwarded as-is (no client-side
 chunking added). See "Probe → proxy actions" below.
 
+**Correction (Dec 14 2026): pi does not continue a "length" stop, it drops it.** pi 1.10
+reads a `length` stop whose `usage.output` is under the limit it asked for
+(`max_completion_tokens`, 16384 by default) as a context overflow
+(`isRecoverableLength`): it omits the answer, compacts and retries once. With nothing
+to compact (a one-message `pi -p` run) it ends with **no output, nothing on stderr,
+exit 0**. Seen live: a 12,151-char GPT-6.3 Astra review vanished while 11,653 chars
+the same morning came through; reproduced offline against a fake OpenAI server (0 M365
+turns): `length` + estimated usage → empty; `length` + usage at the asked limit →
+the whole answer, "Response was truncated" on stderr, exit 1, one call. **Fix:** a
+`length` answer reports `completion_tokens` = the client's `max_completion_tokens`
+(or `max_tokens`), the schema keeps `max_completion_tokens`
+(test: "reports the client's output limit as reached"). **Second half (same day, live):** the fix alone still lost a
+39,939-char and a 93,513-char Astra answer, because the user's pi config sets
+`compat.supportsUsageInStreaming: false`: pi sends no `include_usage`, the stream carried no
+usage, and pi recorded 0 output (session file: `stopReason: length`, `usage.output: 0`,
+then a `context_edit` dropping it). A streamed `length` answer now carries its usage even
+unasked.
+
 **Raw data.** `scripts/input-size-out/<ts>/`, `scripts/output-ceiling-out/<ts>/`.
 
 ---
