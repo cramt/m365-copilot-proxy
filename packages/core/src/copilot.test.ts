@@ -77,7 +77,7 @@ describe("Sonnet routing — one tone, two models", () => {
     }
   });
 
-  it("sends claude-sonnet-5.6 and the strings a client may send for it to the paid Claude_Sonnet, not 4.6 or 5 (§78)", () => {
+  it("sends claude-sonnet-5.6 and the strings a client may send for it to the paid Claude_Sonnet, not 4.6 or 5 (§79)", () => {
     // Since 2026-12-22 the paid scenario's Claude_Sonnet self-IDs as Sonnet 5.6.
     for (const id of ["claude-sonnet-5.6", "claude-sonnet-5.6[1m]", "claude-sonnet-5-6-20261222", "Claude-Sonnet-5.6"]) {
       expect(getToneForModel(id)).toBe("Claude_Sonnet");
@@ -562,7 +562,7 @@ describe("Opus routing", () => {
   it("knows which turns are metered — Opus 5.5's and Sonnet 5.5's, not Opus 4.8's or Sonnet 5's", () => {
     for (const id of ["claude-opus", "claude-opus-5", "claude-opus-5.5", "claude-opus-5[1m]"]) expect(meteredBudgetOf(id)).toBe("opus");
     for (const id of ["claude-sonnet-5.5", "claude-sonnet-5-5-20261001"]) expect(meteredBudgetOf(id)).toBe("sonnet-5.5");
-    // Sonnet 5.6 turns lower the same ClaudeSonnet55Query* keys (§78).
+    // Sonnet 5.6 turns lower the same ClaudeSonnet55Query* keys (§79).
     for (const id of ["claude-sonnet-5.6", "claude-sonnet-5-6-20261222"]) expect(meteredBudgetOf(id)).toBe("sonnet-5.5");
     for (const id of ["claude-opus-4.8", "claude-opus-4.5", "claude-opus-4-5-20251101", "claude-sonnet-5", "claude-sonnet", "gpt-6-think-deeper"]) {
       expect(meteredBudgetOf(id)).toBeNull();

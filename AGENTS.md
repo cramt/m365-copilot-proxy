@@ -238,7 +238,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `scripts/metering.mjs` prints it from one `Magic` turn, which lowers no key, §65 F184).
   **Sonnet 5.5 has the same kind of budget, its own** (80/day `ClaudeSonnet55QueryDaily`, 150/week
   `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`), and
-  Sonnet 5.6, the paid `Claude_Sonnet` since 2026-12-22, draws it under the same keys (§78 F230). Budgets live in `METERED_BUDGETS`
+  Sonnet 5.6, the paid `Claude_Sonnet` since 2026-12-22, draws it under the same keys (§79 F231). Budgets live in `METERED_BUDGETS`
   (`priority-access.ts`) and `meteredBudgetOf()` maps a model to one; walls are remembered per budget.
   GPT-6.1 Sol's and GPT-6.2 Sol's (`GPT61SolQuery*` / `GPT62SolQuery*`, daily and weekly) are listed for `usage`
   and `metering.mjs`, and no model maps to them; so is GPT-6.3 Astra's (`GPT63AstraQuery*`), 0 in a non-premium
@@ -314,7 +314,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   (self-ID + a new `metering` key gave it away), and by 2026-12-15 Sonnet 5.5's stated cutoff had moved
   from `2026-01` to `2026-06` (emitting `ChainOfThoughtSummary` on every Chathub paid turn including
   self-ID, §72 F207). On 2026-12-22 it swapped 5.5 for 5.6 without a new key (self-ID and the selector's
-  title gave it away, §78), so `claude-sonnet-5.5` reaches 5.6 too. Re-run the self-ID probes now and then.
+  title gave it away, §79), so `claude-sonnet-5.5` reaches 5.6 too. Re-run the self-ID probes now and then.
   So routing follows the **model ID** (`getScenarioForModel`, `PAID_SCENARIO_MODELS`), and so does
   the framing default (`defaultFramingForModel`). Never add `Claude_Sonnet` to
   `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 (and spends its

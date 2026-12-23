@@ -52,7 +52,7 @@ const MODEL_TONES: Record<string, string> = {
   "claude-sonnet-4.6": "Claude_Sonnet",
   // Same tone, paid scenario: Claude Sonnet 5.6 since 2026-12-22 (self-IDs
   // "Claude Sonnet 5.6", the web client's selector titles it "Sonnet 5.6", and
-  // each turn still lowers the `ClaudeSonnet55Query*` keys: docs §78). It was
+  // each turn still lowers the `ClaudeSonnet55Query*` keys: docs §79). It was
   // Sonnet 5.5 from 2026-10-06 (§26) until then, so `claude-sonnet-5.5` now
   // reaches Sonnet 5.6 too, as `claude-opus-4.5` reaches Opus 4.8. The scenario
   // comes from PAID_SCENARIO_MODELS. Metered, like Opus 5.5 (METERED_BUDGETS).
