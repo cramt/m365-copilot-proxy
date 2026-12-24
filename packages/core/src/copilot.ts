@@ -75,7 +75,7 @@ const MODEL_TONES: Record<string, string> = {
   // cutoff 2026-06, since at least 2026-10-01; it was Opus 5, cutoff 2026-05,
   // in September). Metered
   // by a small daily + weekly priority-access budget (priority-access.ts). On
-  // the included scenario agent-less it deflects with a BotConnection apology —
+  // the included scenario agent-less it used to deflect with a BotConnection apology —
   // what the old "dead tone" reading (F23) was measuring. `claude-opus-5` is a
   // legacy alias: it reaches the same (paid) model.
   "claude-opus": "Claude_Opus",
@@ -147,11 +147,11 @@ const MODEL_TONES: Record<string, string> = {
   // GPT-6 Sol ("GPT 6.0 Sol" in the web client, which doesn't call it Think
   // Deeper — hence no `-think-deeper` suffix). Self-IDs as "GPT-6 reasoning
   // model" (on 2026-12-15: "Microsoft Copilot (version not disclosed); 2025-12"
-  // on both scenarios). Unlike `Gpt_6_Reasoning` it is NOT entitlement-gated:
+  // on both scenarios). Unlike `Gpt_6_Reasoning` it doesn't need the paid scenario:
   // it serves on the included scenario on a premium account (#23, tone-probe
   // 2026-10-02, 4/4 + 2/2; non-premium accounts are now refused by licence),
-  // so it stays out of PAID_SCENARIO_TONES. What depends on the account is the
-  // tool agent — see PREMIUM_ONLY_AGENT_TONES. `Gpt_6_Sol_Chat` is accepted too
+  // so it stays out of PAID_SCENARIO_TONES. In October only the tool agent depended
+  // on the account — see PREMIUM_ONLY_AGENT_TONES. `Gpt_6_Sol_Chat` is accepted too
   // and unmapped: on 2026-12-15 it gave a `2025-12` cutoff on both scenarios
   // on a premium account (previously `2024-06` on included and GPT-6 reasoning
   // on paid / StreamHub `officeweb`, docs §63 F179, F180, §72), and a
@@ -159,8 +159,8 @@ const MODEL_TONES: Record<string, string> = {
   "gpt-6-sol": "Gpt_6_Sol_Reasoning",
 
   // GPT-6.1 Sol ("GPT-6.1 Sol" in the web client). Routed like GPT-6 Sol: the
-  // included scenario, where it serves on premium and non-premium accounts
-  // alike, and the tool agent only on a premium account (PREMIUM_ONLY_AGENT_TONES;
+  // included scenario, which now serves it only to a premium account (docs §49 F146),
+  // and the tool agent only on a premium account (PREMIUM_ONLY_AGENT_TONES;
   // tone-probe + agent-tone-probe 2026-10-06, docs §27). The paid scenario
   // serves it too, but every paid turn spends the `GPT61Sol` priority-access
   // budget (40 a day, 75 a week); included turns don't, so it stays out of
@@ -335,9 +335,9 @@ export function thinkingLevelFor(tone: string, effort: string | undefined): stri
 //
 // The WS query string carries a `scenario` and a `licenseType`. We hardcoded
 // `OfficeWebIncludedCopilot` + `Starter` (what a seat-included Copilot web
-// client sends) for every turn. That silently caps which models the backend
-// will serve: `Claude_Opus` and `Gpt_6_Reasoning` are accepted as tones but
-// never reach a model on the included scenario — they return M365's canned
+// client sends) for every turn. That silently capped which models the backend
+// served: `Claude_Opus` and `Gpt_6_Reasoning` were accepted as tones, but at that
+// time never reached a model on the included scenario — they returned M365's canned
 // BotConnection apology, the "registered but dead" third state from §12.15.
 //
 // `scenario=OfficeWebPaidCopilot` is what unlocks them. `licenseType=Premium` is
@@ -492,15 +492,17 @@ export function isIncludedOpusModel(model: string): boolean {
 // GPT chat path won't act without it. Some tones must NOT get it:
 //
 // - Claude tones tool-call reliably agent-less (F23), and a non-premium
-//   account's agent path doesn't serve Claude at all — a dead route
-//   (BotConnection, `result: InternalError`), hypotheses §22 F44. The
+//   account's agent path doesn't serve Claude at all — a dead route in October
+//   (BotConnection, `result: InternalError`; hypotheses §22 F44), a licence
+//   refusal now, with the agent or without it (§49 F146, §72 F209). The
 //   exception is `Claude_Opus` (AGENT_CLAUDE_TONES).
-// - `Gpt_6_Reasoning` doesn't serve with the agent attached on any account:
-//   the same dead route, 4/4 across a premium and a non-premium account, while
-//   the same tone agent-less answers as GPT-6 (§22 F45, #41). Its bench score
-//   (24/30, §17) was measured agent-less.
+// - `Gpt_6_Reasoning` didn't serve with the agent attached on any account in
+//   October: the same dead route, 4/4 across a premium and a non-premium
+//   account, while the same tone agent-less answered as GPT-6 (§22 F45, #41).
+//   Its bench score (24/30, §17) was measured agent-less.
 // - Tones in PREMIUM_ONLY_AGENT_TONES take the agent only on a premium
-//   account; on a non-premium one it's the same dead route, learned at runtime.
+//   account; on a non-premium one it was the same dead route, learned at
+//   runtime, and is now a licence refusal, as for Claude.
 //
 // Listed by exact tone. Check a new tone with `scripts/agent-tone-probe.mjs`
 // on BOTH kinds of account before deciding which side it belongs on.
@@ -524,7 +526,8 @@ export const AGENTLESS_TOOL_TONES: ReadonlySet<string> = new Set([
  *   There is no agent-less fallback to learn (it isn't in
  *   PREMIUM_ONLY_AGENT_TONES): a non-premium account can't reach either model
  *   at all — the paid scenario is unlicensed there (F46), and the included one
- *   is dead with and without the agent (isPremiumOnlyModel).
+ *   refuses the tone by licence, with the agent and without it (§72 F209;
+ *   isPremiumOnlyModel).
  *
  * Not `Claude_Sonnet` or `Claude_Sonnet_5` (docs §30, benched on a premium
  * account, where their agent route serves). The agent takes Sonnet 4.6,
@@ -542,9 +545,11 @@ export const AGENT_CLAUDE_TONES: ReadonlySet<string> = new Set([
 
 /**
  * Tones whose agent route serves only on a PREMIUM account (a paid Microsoft
- * 365 Copilot seat). On a non-premium account the agent-attached turn is a
+ * 365 Copilot seat). On a non-premium account the agent-attached turn was a
  * dead route — BotConnection apology, final `result: InternalError`, no
- * content — while the same tone agent-less serves normally.
+ * content — while the same tone agent-less served normally (October 2026; M365
+ * now refuses such an account both tones by licence either way, docs §49 F146,
+ * #237).
  *
  * - `Gpt_6_Sol_Reasoning`: agent attached, premium serves GPT-6 on both
  *   scenarios (4/4), non-premium is dead (2/2) (#23, agent-tone-probe
@@ -556,9 +561,9 @@ export const AGENT_CLAUDE_TONES: ReadonlySet<string> = new Set([
  * Nothing on the token says which kind of account this is, so the proxy finds
  * out by trying: the first tool request on such a tone carries the agent, and
  * an `InternalError` with no content marks the route dead for the rest of the
- * process (`noteAgentRouteDead`). The request is re-sent agent-less, so the
- * client never sees the failure. A non-premium account pays one ~3 s dead turn
- * per tone per process; `M365_FORCE_AGENT=0` skips even that.
+ * process (`noteAgentRouteDead`). The request is re-sent agent-less. That no
+ * longer helps a non-premium account: the licence refusal isn't an
+ * `InternalError`, comes without the agent too, and ends in a 502 (#155).
  *
  * The premium account ALSO gets that exact wire state now and then, as a
  * one-off: same BotConnection apology, same `InternalError`, mid-conversation
@@ -751,11 +756,13 @@ export function getTurnRouting(model: string): ScenarioRouting & { transport: Tr
 }
 
 /**
- * Whether this model ID is served only on a premium account (a paid Microsoft
- * 365 Copilot seat), on either path: on any other account every turn is the
- * dead route — BotConnection apology, final `result: InternalError` — with the
- * agent and without it, so there is nothing to fall back to. Today that's the
- * included scenario's Opus (Opus 4.8; docs §24, §36).
+ * Whether this model ID is the included scenario's Opus (Opus 4.8; docs §24, §36).
+ * In October every turn on it from an account without premium (a paid Microsoft
+ * 365 Copilot seat) was the dead route — BotConnection apology, final `result:
+ * InternalError` — with the agent and without it, so there was nothing to fall
+ * back to. M365 now refuses such an account every Claude and GPT-6.x model by
+ * licence instead (docs §49 F146, §72 F209), which the handler doesn't read yet
+ * (#155).
  */
 export function isPremiumOnlyModel(model: string): boolean {
   return isIncludedOpusModel(model);

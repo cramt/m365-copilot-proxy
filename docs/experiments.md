@@ -10,7 +10,7 @@ thinking lives in [`hypotheses.md`](hypotheses.md), confirmed facts in
 > `--repeat`. **Run comparative experiments on a RESTED account** — degradation
 > (api doc §7) makes `Disengaged` look like a format/prompt failure and poisons
 > A/Bs. Pace requests; if `Disengaged`/empty spikes across *fresh* conversations,
-> stop and wait ~15 min.
+> stop until the throttle ends, about an hour after its first refused turn (hypotheses §24 F58).
 
 ## Setup
 

@@ -170,7 +170,7 @@ describe("GPT-6 routing", () => {
 describe("which tool requests carry the tool agent", () => {
   const usesAgent = (model: string) => toneUsesToolAgent(getToneForModel(model));
 
-  it("keeps GPT-6 off the agent — it is a dead route with it attached (#41)", () => {
+  it("keeps GPT-6 off the agent — it was a dead route with it attached (#41)", () => {
     expect(AGENTLESS_TOOL_TONES.has("Gpt_6_Reasoning")).toBe(true);
     expect(usesAgent("gpt-6-think-deeper")).toBe(false);
   });
@@ -201,7 +201,7 @@ describe("GPT-6 Sol routing (#23)", () => {
     delete process.env.M365_FORCE_AGENT;
   });
 
-  it("maps gpt-6-sol to Gpt_6_Sol_Reasoning on the INCLUDED scenario — it isn't gated", () => {
+  it("maps gpt-6-sol to Gpt_6_Sol_Reasoning on the INCLUDED scenario", () => {
     expect(getToneForModel("gpt-6-sol")).toBe("Gpt_6_Sol_Reasoning");
     expect(getAvailableModels()).toContain("gpt-6-sol");
     expect(PAID_SCENARIO_TONES.has("Gpt_6_Sol_Reasoning")).toBe(false);
@@ -274,7 +274,7 @@ describe("GPT-6.1 Sol routing (§27)", () => {
     resetAgentRoutes();
   });
 
-  it("maps gpt-6.1-sol to Gpt_61_Sol_Reasoning on the INCLUDED scenario — every account, unmetered", () => {
+  it("maps gpt-6.1-sol to Gpt_61_Sol_Reasoning on the INCLUDED scenario, unmetered", () => {
     expect(getToneForModel("gpt-6.1-sol")).toBe("Gpt_61_Sol_Reasoning");
     expect(getAvailableModels()).toContain("gpt-6.1-sol");
     expect(PAID_SCENARIO_TONES.has("Gpt_61_Sol_Reasoning")).toBe(false);
@@ -282,7 +282,7 @@ describe("GPT-6.1 Sol routing (§27)", () => {
     expect(meteredBudgetOf("gpt-6.1-sol")).toBeNull();
   });
 
-  it("takes the agent only on a premium account, learned per tone", () => {
+  it("takes the agent until its route proves dead, learned per tone", () => {
     expect(PREMIUM_ONLY_AGENT_TONES.has("Gpt_61_Sol_Reasoning")).toBe(true);
     expect(toneUsesToolAgent("Gpt_61_Sol_Reasoning")).toBe(true);
     noteAgentRouteDead("Gpt_61_Sol_Reasoning");
@@ -610,7 +610,7 @@ describe("Opus routing", () => {
     expect(requestUsesAgent("claude-opus-4.8", true)).toBe(false);
   });
 
-  it("knows the included Opus is premium-only on either path, and nothing else is", () => {
+  it("isPremiumOnlyModel is true for the included Opus only", () => {
     for (const id of ["claude-opus-4.8", "claude-opus-4.5", "claude-opus-4-8-20261001"]) expect(isPremiumOnlyModel(id)).toBe(true);
     for (const id of ["claude-opus", "claude-opus-5.5", "claude-sonnet", "gpt-6-sol"]) expect(isPremiumOnlyModel(id)).toBe(false);
   });

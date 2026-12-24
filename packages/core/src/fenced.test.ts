@@ -984,7 +984,7 @@ describe("defaultFramingForTone", () => {
   });
 
   it("gives GPT-6 Sol relay_batch on both of its paths, agent and agent-less (#23, docs §28)", () => {
-    // One default for both: agent-less (non-premium) it has its own sandbox and
+    // One default for both: agent-less (non-premium, in October) it has its own sandbox and
     // only the user-voice relay kept it out (60/60 vs ≤6/10); with the agent
     // (premium) relay 30/30 vs 3–9/10 for the rest (docs §23). relay_batch keeps
     // that voice, cuts turns by a third, and on the retest didn't send it to the

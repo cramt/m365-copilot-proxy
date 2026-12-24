@@ -7,7 +7,8 @@ const useAgent = process.argv.includes("--agent");
 const withTools = process.argv.includes("--tools");
 const manyTools = process.argv.includes("--manytools");
 // --model <id>: the magic default does not tool-call right now (route-probe
-// 2026-07-07, 0/2 confabulating "I have no shell"); the Claude tones do.
+// 2026-07-07, 0/2 confabulating "I have no shell"); the Claude tones do, on a
+// premium account. On a non-premium one use --agent --model=gpt-5.5-think-deeper.
 const MODEL = (process.argv.find((a) => a.startsWith("--model=")) ?? "--model=m365-copilot").slice(8);
 
 // Mimic opencode's "build" agent toolset to reproduce the disengagement.
