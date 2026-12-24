@@ -123,8 +123,9 @@ const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: bool
 // 5.5 answered 1.6M characters (~645k), and Sonnet 5.5 refused 2.0M. The Fast
 // variants serve the same models faster and take their numbers. Code is the
 // same runtime. On 2026-12-22 the catalog listed Opus 5.6 and Sonnet 5.6, with
-// no Fast variant, and no longer Sonnet 5.5 (§79); their windows aren't
-// measured, so they're listed without one.
+// no Fast variant, and no longer Sonnet 5.5, which it still serves (§79 F229).
+// Their windows aren't measured, so they carry the 5.5 models' 640k (H79a): with
+// none, `/v1/models` would advertise 1,000,000 tokens.
 const RUNTIME_MODELS: ReadonlyArray<{ base: string; runtimeModel: string; window?: number }> = [
   { base: "gpt-6.2-sol", runtimeModel: "gpt-6.2-sol", window: 885_000 },
   { base: "gpt-6.2-sol-substrate", runtimeModel: "gpt-6.2-sol-substrate", window: 885_000 },
@@ -132,10 +133,10 @@ const RUNTIME_MODELS: ReadonlyArray<{ base: string; runtimeModel: string; window
   { base: "gpt-6.2-astra", runtimeModel: "gpt-6.2-astra", window: 885_000 },
   { base: "gpt-6.1-sol", runtimeModel: "gpt-6.1-sol-substrate", window: 885_000 },
   { base: "gpt-5.5", runtimeModel: "gpt-5.5", window: 885_000 },
-  { base: "claude-opus-5.6", runtimeModel: "opus-5.6" },
+  { base: "claude-opus-5.6", runtimeModel: "opus-5.6", window: 640_000 },
   { base: "claude-opus-5.5", runtimeModel: "opus-5.5", window: 640_000 },
   { base: "claude-opus-5.5-fast", runtimeModel: "opus-5.5-fast", window: 640_000 },
-  { base: "claude-sonnet-5.6", runtimeModel: "sonnet-5.6" },
+  { base: "claude-sonnet-5.6", runtimeModel: "sonnet-5.6", window: 640_000 },
   { base: "claude-sonnet-5.5", runtimeModel: "sonnet-5.5", window: 640_000 },
 ];
 
