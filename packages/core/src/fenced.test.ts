@@ -408,6 +408,24 @@ describe("fence shapes the models write", () => {
   });
 });
 
+describe("a sample fence with a zero-width character after the backticks (#195)", () => {
+  for (const [name, z] of [["U+200B", "\u200B"], ["U+200C", "\u200C"], ["U+200D", "\u200D"], ["U+2060", "\u2060"], ["U+FEFF", "\uFEFF"]]) {
+    const sample = `\`\`\`${z}bash\necho hi\n\`\`\`${z}`;
+
+    it(`closes on ${name}, so a later tool block is a call`, () => {
+      const reply = `Type this:\n${sample}\n\n\`\`\`bash\nls\n\`\`\``;
+      const { calls } = parseFencedToolCalls(reply, specs);
+      expect(calls.map((c) => JSON.parse(c.function.arguments))).toEqual([{ command: "ls" }]);
+    });
+
+    it(`leaves no block open after a second sample (${name})`, () => {
+      const reply = `Type this:\n${sample}\n\n~~~markdown\n\`\`\`bash\nls\n\`\`\`\n~~~`;
+      expect(parseFencedToolCalls(reply, specs).calls).toHaveLength(0);
+      expect(unreadableToolFence(reply, specs)).toBeFalsy();
+    });
+  }
+});
+
 describe("unreadableToolFence", () => {
   const why = (text: string) => unreadableToolFence(text, specs);
 

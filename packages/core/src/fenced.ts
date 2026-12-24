@@ -1294,7 +1294,9 @@ function fenceLine(line: string): FenceLine | null {
   if (!m) return null;
   const [, indent, run, after] = m;
   if (run[0] === "`" && after.includes("`")) return null;
-  return { indent: indent.length, char: run[0], len: run.length, info: after.split(/[ \t]/)[0], bare: after === "" };
+  // A model puts a zero-width character after the backticks of a sample's fence lines; alone, it is no info string (#195).
+  const bare = /^[\u200B\u200C\u200D\u2060\uFEFF]*$/.test(after);
+  return { indent: indent.length, char: run[0], len: run.length, info: bare ? "" : after.split(/[ \t]/)[0], bare };
 }
 
 /** Scans after which a longer opener no longer nests (scanFences). A scan can
