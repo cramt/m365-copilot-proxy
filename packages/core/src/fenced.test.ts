@@ -374,6 +374,14 @@ describe("fence shapes the models write", () => {
     expect(unreadableToolFence(text, specs)).toEqual({ name: "write_file", reason: "its closing ``` never came on a line of its own" });
   });
 
+  it("runs the first shell block once when its closer is glued to a repeat of it (``````bash)", () => {
+    const command = "set -euo pipefail\ngh pr merge 385 --squash\ngh pr view 385";
+    const block = `\`\`\`bash\n${command}\n`;
+    expect(cmds(`${block}\`\`\`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
+    expect(cmds(`${block}\`\`\`\`\`\`bash\n${command}\n`)).toEqual([{ command }]);
+    expect(cmds(`${block}\`\`\`\n\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }, { command }]);
+  });
+
   it("reads a lone longer tool opener inside a call as body, unless its run holds a closer and an opener", () => {
     // Nested, the ````bash line left the call open, and the re-ask's reason didn't fit: the call's ``` did come.
     const command = "cat >> notes.md <<'EOF'\n````bash\nEOF";

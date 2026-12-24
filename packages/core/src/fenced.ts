@@ -1593,6 +1593,27 @@ function unclosedToolCall(
   return { start: fence.start, end: textLength, spec, inner, info: fence.info };
 }
 
+/** A shell fence whose closer is glued to the next shell opener ("``````bash"):
+ *  the model repeated the command, and the run holds the first block's closer and
+ *  the second's opener. The first block is a complete call, so run it alone; the
+ *  repeat is dropped. Shell fences only: a write_file read this way would be the
+ *  loss the test on ``````write_file guards against. */
+function gluedShellCall(
+  text: string,
+  u: FenceScan["unclosed"],
+  specs: Map<string, FencedToolSpec>,
+): { spec: FencedToolSpec; args: Record<string, unknown> } | null {
+  if (!u || !u.nested || !SHELL_LANGS.has(u.info.toLowerCase())) return null;
+  const spec = resolveSpec(specs, u.info);
+  if (!spec) return null;
+  const run = /^`+/.exec(text.slice(u.nested.start))?.[0].length ?? 0;
+  if (run !== u.fence.length * 2) return null;
+  const bodyStart = text.indexOf("\n", u.start) + 1;
+  const inner = text.slice(bodyStart, u.nested.start).replace(/\r?\n$/, "");
+  const args = parseFencedInner(spec, inner);
+  return args ? { spec, args } : null;
+}
+
 function makeCall(name: string, args: Record<string, unknown>): ParsedToolCall {
   return {
     id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
@@ -2050,6 +2071,14 @@ export function parseFencedToolCalls(
     if (open && args) {
       calls.push(makeCall(open.spec.name, args));
       leftover = text.slice(0, open.start);
+    }
+  }
+
+  if (calls.length === 0) {
+    const glued = gluedShellCall(text, scan.unclosed, specs);
+    if (glued) {
+      calls.push(makeCall(glued.spec.name, glued.args));
+      leftover = text.slice(0, scan.unclosed!.start);
     }
   }
 
