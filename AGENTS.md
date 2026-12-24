@@ -237,7 +237,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   serves Opus 4.8 instead. Every paid turn carries `throttling.metering` (surfaced in `usage`;
   `scripts/metering.mjs` prints it from one `Magic` turn, which lowers no key, §65 F184).
   **Sonnet 5.5 has the same kind of budget, its own** (80/day `ClaudeSonnet55QueryDaily`, 150/week
-  `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`). Budgets live in `METERED_BUDGETS`
+  `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`), and
+  Sonnet 5.6, the paid `Claude_Sonnet` on some premium accounts since 2026-12-22, draws it under the same keys (§79 F231). Budgets live in `METERED_BUDGETS`
   (`priority-access.ts`) and `meteredBudgetOf()` maps a model to one; walls are remembered per budget.
   GPT-6.1 Sol's and GPT-6.2 Sol's (`GPT61SolQuery*` / `GPT62SolQuery*`, daily and weekly) are listed for `usage`
   and `metering.mjs`, and no model maps to them; so is GPT-6.3 Astra's (`GPT63AstraQuery*`), 0 in a non-premium
@@ -307,15 +308,17 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   400 kB parts it lost the first part (§73 F213), as GPT-6.x does past ~270k. So `/v1/models` labels the
   window a conversation gets (`_272k`), not the one-turn number; `M365_TURN_CHUNK_BYTES=0` gives a one-off
   request the long window. `scripts/context-needle-probe.mjs` measures it.
-- **One tone can be two models — `Claude_Sonnet` is Sonnet 4.6 (included) and Sonnet 5.5 (paid);
-  `Claude_Sonnet_5` is Sonnet 4.6 (included) and Sonnet 5 (paid).** Microsoft swapped the paid
+- **One tone can be two models — `Claude_Sonnet` is Sonnet 4.6 (included) and the paid Sonnet (paid: 5.6 on some
+  premium accounts since 2026-12-22, 5.5 on others); `Claude_Sonnet_5` is Sonnet 4.6 (included) and Sonnet 5 (paid).** Microsoft swapped the paid
   `Claude_Sonnet` from Sonnet 5 to 5.5 on 2026-10-06 and moved Sonnet 5 to the new tone, unannounced
   (self-ID + a new `metering` key gave it away), and by 2026-12-15 Sonnet 5.5's stated cutoff had moved
   from `2026-01` to `2026-06` (emitting `ChainOfThoughtSummary` on every Chathub paid turn including
-  self-ID, §72 F207), so re-run the self-ID probes now and then.
+  self-ID, §72 F207). On 2026-12-22 it swapped 5.5 for 5.6 without a new key (self-ID and the selector's
+  title gave it away, §79), though not on every premium account: `claude-sonnet-5.5` and `claude-sonnet-5.6` both get
+  the one the account has. Re-run the self-ID probes now and then.
   So routing follows the **model ID** (`getScenarioForModel`, `PAID_SCENARIO_MODELS`), and so does
   the framing default (`defaultFramingForModel`). Never add `Claude_Sonnet` to
-  `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 (and spends its
+  `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 or 5.6 (and spends its
   budget). `Claude_Sonnet_5` is in that set because nothing maps it for 4.6, and so are `Gpt_62_Chat`
   (`gpt-6.2`), `Gpt_62_Sol_Reasoning` (`gpt-6.2-sol`), and `Gpt_62_Astra_Reasoning` (`gpt-6.2-astra`): on
   the included scenario `Gpt_62_Chat` answers as `Gpt_5_5_Chat` (`2024-06`) instead of GPT-6.2 (`2026-04`,

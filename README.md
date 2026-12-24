@@ -443,7 +443,8 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `quick` | Gpt_5_5_Chat | Alias of `gpt-5.5` (its old `Gpt_Quick` tone was retired — see below) |
 | `think-deeper` | Gpt_5_5_Reasoning | Alias of `gpt-5.5-think-deeper` (its old `Gpt_Reasoning` tone was retired) |
 | `claude` / `claude-sonnet` / `claude-sonnet-4.6` | Claude_Sonnet | Real Anthropic Claude Sonnet 4.6 (agent-less path). **Premium accounts only**: a non-premium one is refused it by licence ([hypotheses §49 F146](docs/hypotheses.md)). 78/90 on the bench with the `relay` framing (47/76 with `baseline`). Defaults to `relay_batch`: 40/40, and 21% fewer turns driving real pi (20/20). `claude-sonnet-4.5` is kept as an alias |
-| `claude-sonnet-5.5` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.5 (`2026-06` cutoff as of 2026-12-15; fastest 3/3 solver on the 8-house logic puzzle, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** — same tone as above, the scenario picks the model — and has a separate quota: 80 turns a day, 150 a week (see below). Defaults to `relay`, inherited from Sonnet 5 (not benchmarked yet) |
+| `claude-sonnet-5.6` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.6 on the premium accounts that have had it since 2026-12-22, and Claude Sonnet 5.5 on the others: `node scripts/chathub-tones.mjs` prints which one `Claude_Sonnet` is, without a turn ([hypotheses §79](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and draws the same quota as Sonnet 5.5 below. Defaults to `relay` (not benchmarked yet) |
+| `claude-sonnet-5.5` | Claude_Sonnet (paid scenario) | The same model as `claude-sonnet-5.6`: Claude Sonnet 5.6 or 5.5, by account. Claude Sonnet 5.5 has a `2026-06` cutoff (as of 2026-12-15) and was the fastest 3/3 solver on the 8-house logic puzzle ([hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** — same tone as above, the scenario picks the model — and has a separate quota: 80 turns a day, 150 a week (see below). Defaults to `relay`, inherited from Sonnet 5 (not benchmarked yet) |
 | `claude-sonnet-5` | Claude_Sonnet_5 (paid scenario) | Claude Sonnet 5. **Needs a paid/premium Copilot seat**; no separate quota. 27/30 on the bench with the `relay` framing (6/40 with `baseline`; see below) |
 | `claude-sonnet-think-deeper` | Claude_Sonnet_Reasoning | Claude reasoning. **Premium accounts only**: a non-premium one is refused it by licence |
 | `claude-opus` / `claude-opus-5.5` | Claude_Opus (paid scenario) | Claude Opus 5.5 (`2026-06`; 6/6 on the 8-house logic puzzle across Chathub and StreamHub, [hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and has a small separate quota: 40 turns a day (see below). 10/10 on the bench with `relay`; defaults to `relay_batch`. `claude-opus-5` is kept as an alias |
@@ -663,8 +664,11 @@ Sonnet 5 has its own tone, `Claude_Sonnet_5`, which is likewise Sonnet 4.6 unles
 paid. So both need a paid/premium seat, like Opus. Microsoft made that switch on 2026-10-06: before
 it, the paid `Claude_Sonnet` was Sonnet 5, which is why `claude-sonnet-5` now maps to the new tone.
 Sonnet 4.6 needs a premium account too: a non-premium one is refused it by licence.
+Since 2026-12-22 the paid `Claude_Sonnet` is **Sonnet 5.6** on some premium accounts and still 5.5 on
+others: `claude-sonnet-5.5` and `claude-sonnet-5.6` both get the one the account has, and
+`node scripts/chathub-tones.mjs` prints which, without a turn ([hypotheses §79](docs/hypotheses.md)).
 
-**Sonnet 5.5 is metered: 80 turns a day, 150 a week**, separately from Opus, one per turn (in a
+**Sonnet 5.5 is metered: 80 turns a day, 150 a week** (Sonnet 5.6 draws the same quota), separately from Opus, one per turn (in a
 coding loop, one per tool call). The proxy handles it like the Opus quota below:
 `usage.x_m365_sonnet55_daily_remaining` / `x_m365_sonnet55_weekly_remaining` on every response, a
 429 once it's used up, and an opt-in fallback, `M365_SONNET_FALLBACK_MODEL` (e.g. `claude-sonnet-5`,
@@ -813,11 +817,12 @@ whether turns cost credits:
 |---|---|---|
 | `gpt-6.2-sol(chat)_272k` | Chat | the same as `gpt-6.2-sol` by default |
 | `gpt-6.2-astra(chat)_272k_credit` | Chat | GPT-6.2 Astra, a credit-billed Chat model |
-| `claude-sonnet-5.5(cowork)_640k_credit` | Cowork | Sonnet 5.5 on the agent runtime |
+| `claude-sonnet-5.6(cowork)_640k_credit` | Cowork | Sonnet 5.6 on the agent runtime (the 5.5 models' window until its own is measured) |
+| `claude-opus-5.6(code)_640k_credit` | Code | Opus 5.6 on the agent runtime, listed since 2026-12-22 (window as above). Chat doesn't have it: `claude-opus-5.6` without the parentheses gets Chat's Opus 5.5 and spends its quota, unless `M365_DEFAULT_BACKEND` sends it to the runtime |
 | `claude-opus-5.5(code)_640k_credit` | Code | Opus 5.5 on the agent runtime |
 | `gpt-6.2-sol-substrate(code)_885k_credit` | Code | GPT-6.2 Sol on the agent runtime |
 
-Only the parentheses route: a request may send `claude-sonnet-5.5(cowork)`, or an ID with stale
+Only the parentheses route: a request may send `claude-sonnet-5.6(cowork)`, or an ID with stale
 suffixes. To switch backend, a client switches model; nothing else changes. `GET /v1/models` lists one
 such ID per model and backend, with `context_window` set to the window it names, after the plain Chat
 IDs, which are unchanged and stay on Chat unless `M365_DEFAULT_BACKEND` (below) sends them elsewhere.
@@ -825,7 +830,8 @@ IDs, which are unchanged and stay on Chat unless `M365_DEFAULT_BACKEND` (below) 
 The runtime's models come from its live catalog (read every 10 minutes), which changes: on Nov 19 2026
 it listed GPT-5.5, GPT-6.1 Sol, GPT-6.2 Sol (and Fast), GPT-6.2 Astra, Opus 5.5 (and Fast) and Sonnet 5.5,
 by that afternoon only the three Claude models, and by evening GPT-6.2 Sol again as
-`gpt-6.2-sol-substrate`, with GPT-6.2 Sol Fast and GPT-6.2 Astra. A model it doesn't have gets a 400
+`gpt-6.2-sol-substrate`, with GPT-6.2 Sol Fast and GPT-6.2 Astra. On 2026-12-22 it listed Opus 5.6 and
+Sonnet 5.6 and no longer Sonnet 5.5 ([hypotheses §79](docs/hypotheses.md)). A model it doesn't have gets a 400
 `model_not_found`. GPT-6.2 Sol there takes up to about 885k tokens in one message, on Cowork and Code alike:
 885,233 o200k tokens answered, 891,591 refused, which GPT-6.2 Astra and Sol Fast refused too; every GPT
 model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
@@ -834,7 +840,7 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   (`chat,cowork,code`). `M365_BACKENDS=chat` keeps a proxy off the runtime: a request naming `cowork`
   or `code` then gets a 400. Unless `M365_DEFAULT_BACKEND` is set, an ID without parentheses stays on
   Chat, so a client uses the runtime only by picking a `(cowork)` or `(code)` model.
-- `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.5`) to that backend
+- `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.6`) to that backend
   when it serves the model; other IDs stay on Chat.
 - On the runtime the proxy sends a long history whole, passes `reasoning_effort` (as a level the model
   takes, by the live catalog's `supported_effort_levels`: one it doesn't take goes as the nearest it takes
@@ -869,7 +875,7 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   can't use: the Copilot app runs them through a bundled runtime on Office's LLM API, whose sign-in the
   proxy's app registration isn't consented for ([hypotheses §48 F136](docs/hypotheses.md)).
 
-In shells, quote IDs with parentheses: `claude --model "m365/claude-sonnet-5.5(cowork)_640k_credit"`.
+In shells, quote IDs with parentheses: `claude --model "m365/claude-opus-5.5(cowork)_640k_credit"`.
 Wire details: [API doc §14](docs/m365-copilot-api.md).
 
 #### Credit usage
@@ -1093,12 +1099,12 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_LOGIN_LOCALE` / `M365_LOGIN_TIMEZONE` | Browser locale and timezone presented during login (defaults `en-GB` / `Europe/Copenhagen`). These are part of the anti-bot-scoring fingerprint ([§11 F25](docs/hypotheses.md)) — set them to match your own machine if AAD starts treating your automated login as a bot. |
 | `M365_FORCE_AGENT` | Override which tool requests carry the Copilot Studio tool agent. `1` (or `true`/`on`/`yes`) attaches it to every tool request (and turns off the GPT-6 Sol fallback below); `0` (or `false`/`off`/`no`) never attaches it. Unset, the proxy decides per model: GPT-5.x, `m365-copilot` and both Opus models take it, the other Claude models and `gpt-6-think-deeper` don't, and `gpt-6-sol` / `gpt-6.1-sol` take it with a fallback: if the first request with it comes back as a dead route, the proxy sends that request again without the agent and leaves the agent out from then on (see *GPT-6 Sol* above). |
 | `M365_OPUS_FALLBACK_MODEL` | Model to serve `claude-opus` (Opus 5.5) requests with once its priority-access budget is used up, instead of returning a 429 — typically `claude-opus-4.8`, which isn't metered (premium accounts only). Applies until the budget resets; the response's `model` field names the model that answered. Unset by default. |
-| `M365_SONNET_FALLBACK_MODEL` | The same for `claude-sonnet-5.5` (Sonnet 5.5) once its priority-access budget is used up — e.g. `claude-sonnet-5` or `claude-sonnet` (Sonnet 4.6), both unmetered. A fallback naming a metered model is ignored. Unset by default. |
-| `M365_SCENARIO` / `M365_LICENSE_TYPE` | Override the entitlement the WebSocket is opened under (defaults: `OfficeWebIncludedCopilot` / `Starter`, switching to `OfficeWebPaidCopilot` / `Premium` for the entitlement-gated or scenario-split models — `claude-opus`, `gpt-6-think-deeper`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-sonnet-5`, `claude-sonnet-5.5`, `claude-auto`, `gpt-6.2` and `gpt-6.3-astra`; `claude-opus-4.8` and `gpt-6.1-sol` stay on the included one). `scenario` is what gates the model list (and picks Sonnet 4.6 vs 5.5 for the `Claude_Sonnet` tone, Sonnet 4.6 vs 5 for `Claude_Sonnet_5`, Opus 4.8 vs 5.5 for `Claude_Opus`, the 2026 models vs downgraded models for `Gpt_62_Chat`, `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning`, and the reasoning model vs non-reasoning model for `Gpt_63_Astra_Reasoning` on credit-billed accounts); `licenseType` is sent with it and unlocks nothing by itself. Forcing the paid scenario on `gpt-6.1-sol` spends its separate GPT-6.1 Sol allowance (40 turns a day, 75 a week), which the proxy doesn't track. |
+| `M365_SONNET_FALLBACK_MODEL` | The same for `claude-sonnet-5.6` and `claude-sonnet-5.5` (the paid Sonnet, 5.6 or 5.5 by account) once their shared priority-access budget is used up — e.g. `claude-sonnet-5` or `claude-sonnet` (Sonnet 4.6), both unmetered. A fallback naming a metered model is ignored. Unset by default. |
+| `M365_SCENARIO` / `M365_LICENSE_TYPE` | Override the entitlement the WebSocket is opened under (defaults: `OfficeWebIncludedCopilot` / `Starter`, switching to `OfficeWebPaidCopilot` / `Premium` for the entitlement-gated or scenario-split models — `claude-opus`, `gpt-6-think-deeper`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-sonnet-5`, `claude-sonnet-5.5`, `claude-sonnet-5.6`, `claude-auto`, `gpt-6.2` and `gpt-6.3-astra`; `claude-opus-4.8` and `gpt-6.1-sol` stay on the included one). `scenario` is what gates the model list (and picks Sonnet 4.6 vs the paid Sonnet, 5.5 or 5.6 by account, for the `Claude_Sonnet` tone, Sonnet 4.6 vs 5 for `Claude_Sonnet_5`, Opus 4.8 vs 5.5 for `Claude_Opus`, the 2026 models vs downgraded models for `Gpt_62_Chat`, `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning`, and the reasoning model vs non-reasoning model for `Gpt_63_Astra_Reasoning` on credit-billed accounts); `licenseType` is sent with it and unlocks nothing by itself. Forcing the paid scenario on `gpt-6.1-sol` spends its separate GPT-6.1 Sol allowance (40 turns a day, 75 a week), which the proxy doesn't track. |
 | `M365_WORK_IQ` | `0` (or `false`/`off`/`no`) sends StreamHub turns as the web client does with its Work IQ switch off: under `OfficeWebPaidCopilot` (unless `M365_SCENARIO` says otherwise) and without the built-in BizChat entry (`bizchat-as-gpt-scenario`). On by default, the client's default too: M365 then searches your work files (OneDrive, SharePoint) on its own and answers from them, other people's documents included, alongside what the harness reads locally. With it off GPT-6.2 Sol and Sonnet 5 used the harness's shell instead (3 of 3 probes). Premium accounts only (the paid scenario serves a non-premium one nothing), and the paid scenario may spend a metered model's allowance (GPT-6.1 Sol's, as above), which isn't measured ([hypotheses §64 F182](docs/hypotheses.md)). |
 | `M365_TRANSPORT` | `streamhub` sends every model over StreamHub, the new web client's WebSocket (`copilot.cloud.microsoft`), under its `officeweb` scenario and without the tool agent; unset, every model uses Chathub. It doesn't apply to `claude-auto`, which is always sent over StreamHub, under the paid scenario. For accounts whose Chathub refuses GPT-6 (`InputTokenLimitExceeded` on any prompt). Under it the scenario no longer picks between models: `claude-sonnet` is Sonnet 5.5 there. A non-premium account needs `M365_SCENARIO=OfficeWebIncludedCopilot` with it: `officeweb` gives it no answer on any model (the proxy returns a 502 `scenario_not_served` that names this setting), and the included scenario serves it no more models than Chathub does. See [StreamHub](#streamhub-the-new-web-clients-transport). |
 | `M365_BACKENDS` | Comma list of the backends whose models `/v1/models` lists and requests may name: `chat`, `cowork`, `code` (default: all three). Cowork and Code run on Copilot's agent runtime and **charge every turn to your Copilot credits**; `M365_BACKENDS=chat` keeps a proxy off them, and a request naming one that isn't listed then gets a 400. Chat requests are always served. See [Backends](#backends-chat-cowork-and-code). |
-| `M365_DEFAULT_BACKEND` | Where a model ID without a `(backend)` goes when that backend is in `M365_BACKENDS` and serves the model (default `chat`). `cowork` moves `claude-sonnet-5.5` and the other runtime models there; every other ID stays on Chat. |
+| `M365_DEFAULT_BACKEND` | Where a model ID without a `(backend)` goes when that backend is in `M365_BACKENDS` and serves the model (default `chat`). `cowork` moves `claude-sonnet-5.6` and the other runtime models there; every other ID stays on Chat. |
 | `M365_AETHER_ENDPOINT` | The agent runtime's endpoint for `cowork` and `code`. Unset, the proxy asks the runtime's routing service once per process. |
 | `M365_CONVERSATION_TTL_HOURS` | How long the proxy keeps an idle conversation and continues it with only the new messages (default `24`). After that, the next request replays the whole history into a fresh M365 conversation. M365 keeps a conversation for at least 21 h ([hypotheses §46](docs/hypotheses.md)). |
 | `M365_RUNTIME_CONVERSATION_TTL_MINUTES` | The same for Cowork and Code conversations, in minutes (default `30`; Chat's TTL under `M365_SAVE_HISTORY=1`). They show as tasks in the Copilot app until deleted, so the proxy drops and deletes one this long after its last request, checking every minute. See [Backends](#backends-chat-cowork-and-code). |
@@ -1190,7 +1196,7 @@ pnpm run test:live    # Run live integration tests against M365
 - The `think-deeper` / `*_Reasoning` models take 10-30s per response
 - Hard quota of ~600 messages **per conversation** (mitigated by session reuse + delta sends)
 - `claude-opus` needs a paid/premium seat and has its own small priority-access quota (40 turns a day, 75 a week; every tool call is a turn) that resets at midnight UTC (weekly on Monday); exhaustion surfaces as a 429, or as a switch to `M365_OPUS_FALLBACK_MODEL`. `claude-opus-4.8` needs a premium account too, but has no such quota
-- `claude-sonnet-5.5` needs a paid/premium seat and has a priority-access quota of its own (80 turns a day, 150 a week), handled the same way (`M365_SONNET_FALLBACK_MODEL`). `claude-sonnet-5` needs the seat but has no quota. The other Claude models need the seat too
+- `claude-sonnet-5.6` and `claude-sonnet-5.5` (the paid Sonnet, 5.6 or 5.5 by account) need a paid/premium seat and share a priority-access quota of their own (80 turns a day, 150 a week), handled the same way (`M365_SONNET_FALLBACK_MODEL`). `claude-sonnet-5` needs the seat but has no quota. The other Claude models need the seat too
 - Streaming: **tool-less** responses stream incrementally (deltas forwarded as they arrive). **Tool-calling** turns are still buffered server-side — the raw text has to be parsed for tool-call fences before it can be emitted — so those arrive as a single chunk at the end (with an immediate HTTP 200 + heartbeats so the client never times out waiting)
 - **M365 deletes `[word]:` from a reply's final text**, code blocks included, and not every time: `[regex]::Replace(` arrives as `:Replace(`, and a Python `def f(self) -> list[str]:` or `if row[col]:` loses the token and the line break after it. The proxy puts the text back from the streamed deltas where it has them; on Windows it asks for full dotted .NET type names (`[System.Text.RegularExpressions.Regex]::Replace`) and won't run a PowerShell command that still lost one. A short reply may come without deltas, so Python or JavaScript written that way can still arrive broken (usually as a syntax error the model then sees). See [hypotheses §40 F111](docs/hypotheses.md)
 - A single reply is capped by M365 at roughly 11-12k characters; a longer file written in one go can end early (finish_reason `length` from 12,000 characters, `M365_OUTPUT_CHAR_CEILING`)

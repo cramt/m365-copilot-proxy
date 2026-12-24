@@ -1035,6 +1035,12 @@ describe("defaultFramingForModel", () => {
     }
   });
 
+  it("gives claude-sonnet-5.6, the paid Claude_Sonnet like claude-sonnet-5.5, Sonnet 5.5's relay (§79)", () => {
+    for (const id of ["claude-sonnet-5.6", "claude-sonnet-5-6-20261222"]) {
+      expect(defaultFramingForModel(id)).toBe("relay");
+    }
+  });
+
   it("gives Sonnet 4.6 relay_batch — and every unmapped claude-* string that lands on its tone", () => {
     for (const id of ["claude-sonnet", "claude-sonnet-4.6", "claude-sonnet-4.5", "claude", "claude-haiku-9"]) {
       expect(defaultFramingForModel(id)).toBe("relay_batch");
