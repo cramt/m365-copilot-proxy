@@ -9,9 +9,10 @@ import type { MeteredBudget } from "./priority-access.js";
 // H8.6) — a genuine non-Microsoft model at zero marginal cost.
 //
 // A tone is not always one model: `Claude_Sonnet` serves Claude Sonnet 4.6 on
-// the included scenario and Claude Sonnet 5.5 on the paid one (tone-probe
-// 2026-10-06, docs §26; it was Sonnet 5 until then). The scenario therefore has
-// to be derivable from the MODEL ID as well as the tone — see
+// the included scenario and the paid Sonnet on the paid one: Sonnet 5.6 on some
+// premium accounts since 2026-12-22 and Sonnet 5.5 on others (docs §79; Sonnet 5.5
+// since tone-probe 2026-10-06, docs §26, and Sonnet 5 until then). The scenario
+// therefore has to be derivable from the MODEL ID as well as the tone — see
 // PAID_SCENARIO_MODELS below.
 //
 // Microsoft retired the `*_Quick` tones: `Gpt_Quick` and `Gpt_5_{2,3,4}_Quick`
@@ -50,12 +51,14 @@ const MODEL_TONES: Record<string, string> = {
   "claude-sonnet": "Claude_Sonnet",
   "claude-sonnet-4.5": "Claude_Sonnet",
   "claude-sonnet-4.6": "Claude_Sonnet",
-  // Same tone, paid scenario: Claude Sonnet 5.6 since 2026-12-22 (self-IDs
-  // "Claude Sonnet 5.6", the web client's selector titles it "Sonnet 5.6", and
-  // each turn still lowers the `ClaudeSonnet55Query*` keys: docs §79). It was
-  // Sonnet 5.5 from 2026-10-06 (§26) until then, so `claude-sonnet-5.5` now
-  // reaches Sonnet 5.6 too, as `claude-opus-4.5` reaches Opus 4.8. The scenario
-  // comes from PAID_SCENARIO_MODELS. Metered, like Opus 5.5 (METERED_BUDGETS).
+  // Same tone, paid scenario: the paid Sonnet, which depends on the account. On
+  // one premium account it has been Claude Sonnet 5.6 since 2026-12-22 (self-IDs
+  // "Claude Sonnet 5.6", the selector titles it "Sonnet 5.6"); on another it was
+  // still Sonnet 5.5 the next day. Both lower the `ClaudeSonnet55Query*` keys
+  // (docs §79 F231), so `claude-sonnet-5.6` and `claude-sonnet-5.5` get the same
+  // model, the one the account has (`scripts/chathub-tones.mjs` says which). It
+  // was Sonnet 5.5 everywhere from 2026-10-06 (§26). The scenario comes from
+  // PAID_SCENARIO_MODELS. Metered, like Opus 5.5 (METERED_BUDGETS).
   "claude-sonnet-5.6": "Claude_Sonnet",
   "claude-sonnet-5.5": "Claude_Sonnet",
   // Sonnet 5 moved to a tone of its own when Sonnet 5.5 took over the paid
@@ -418,7 +421,8 @@ export const PAID_SCENARIO_TONES: ReadonlySet<string> = new Set([
  * Model IDs that need the paid scenario even though their TONE does not.
  *
  * `Claude_Sonnet` is one tone and two models: Sonnet 4.6 on the included
- * scenario, Sonnet 5.6 on the paid one (Sonnet 5.5 until 2026-12-22).
+ * scenario, the paid Sonnet on the paid one (Sonnet 5.6 on some premium accounts
+ * since 2026-12-22, Sonnet 5.5 on others, docs §79 F231).
  * PAID_SCENARIO_TONES can't express that (it would drag `claude-sonnet` onto the
  * paid model too), so the choice lives on the model ID. Unmapped strings a client
  * may send for the same model (`claude-sonnet-5.6[1m]`, a dated
@@ -441,7 +445,7 @@ const SONNET_5_PATTERN = /sonnet[-_ ]?5(?!\d|\.\d)/i;
 
 /**
  * True when this model ID is the paid scenario's `Claude_Sonnet`: Claude Sonnet
- * 5.6 since 2026-12-22, Sonnet 5.5 before (the name stays, for its callers).
+ * 5.6 or 5.5, by account (docs §79 F231). The name stays, for its callers.
  */
 export function isSonnet55Model(model: string): boolean {
   return PAID_SCENARIO_MODELS.has(model) ||
@@ -796,7 +800,8 @@ export function getScenarioForModel(model: string): ScenarioRouting {
 /**
  * The priority-access budget this model's turns draw on, or null when it isn't
  * metered: Opus on the paid scenario (Opus 5.5) and `Claude_Sonnet` on the paid
- * scenario (Sonnet 5.5). Opus 4.8, Sonnet 4.6 and Sonnet 5 aren't metered.
+ * scenario (Sonnet 5.5, or 5.6 on some accounts, on the same keys). Opus 4.8,
+ * Sonnet 4.6 and Sonnet 5 aren't metered.
  * Follows the scenario the request will really use, `M365_SCENARIO` included.
  */
 export function meteredBudgetOf(model: string): MeteredBudget | null {
@@ -816,7 +821,7 @@ export const PRIORITY_ACCESS_FALLBACK_ENV: Readonly<Partial<Record<MeteredBudget
 /**
  * The model to serve a metered request with once its priority-access budget is
  * used up, instead of a 429: `M365_OPUS_FALLBACK_MODEL` for Opus 5.5 (typically
- * `claude-opus-4.8`), `M365_SONNET_FALLBACK_MODEL` for Sonnet 5.5 (typically
+ * `claude-opus-4.8`), `M365_SONNET_FALLBACK_MODEL` for the paid Sonnet (typically
  * `claude-sonnet-5`). Opt-in, because it swaps the model: the response's
  * `model` field then names the one that answered. Ignored when it names a
  * metered model itself. Null for a budget with no such variable.
