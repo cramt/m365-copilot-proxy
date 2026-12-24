@@ -10183,7 +10183,8 @@ window (640k) until theirs is measured (H79a); without one, `/v1/models` adverti
 named, it gets Sonnet 5.5's `relay`, a change that stands until H79b is run.
 
 ### F230 — on Chat, Opus is still 5.5; the selector's Sonnet item is "Sonnet 5.6" 🟢
-`scripts/chathub-tones.mjs` read `Claude_Opus` "Opus 5.5" and `Claude_Sonnet` "Sonnet 5.6", so Opus 5.6 is on the
+`scripts/chathub-tones.mjs` read `Claude_Opus` "Opus 5.5" and `Claude_Sonnet` "Sonnet 5.6" (on this account; another's
+selector still read "Sonnet 5.5" the next day, F231), so Opus 5.6 is on the
 runtime only. A `Magic` turn's metering map (`scripts/metering.mjs`) had no key naming 5.6: Opus 40/75 under
 `ClaudeOpusQueryDaily` / `ClaudeOpusQuery75`, Sonnet 80/150 under `ClaudeSonnet55Query*`. The selector also had
 items this proxy doesn't map: `Grok_Reasoning` "Grok 4.6", `DeepSeek_Flash` "Copilot-1", `Enhance` "Critique"

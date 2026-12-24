@@ -238,7 +238,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `scripts/metering.mjs` prints it from one `Magic` turn, which lowers no key, §65 F184).
   **Sonnet 5.5 has the same kind of budget, its own** (80/day `ClaudeSonnet55QueryDaily`, 150/week
   `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`), and
-  Sonnet 5.6, the paid `Claude_Sonnet` since 2026-12-22, draws it under the same keys (§79 F231). Budgets live in `METERED_BUDGETS`
+  Sonnet 5.6, the paid `Claude_Sonnet` on some premium accounts since 2026-12-22, draws it under the same keys (§79 F231). Budgets live in `METERED_BUDGETS`
   (`priority-access.ts`) and `meteredBudgetOf()` maps a model to one; walls are remembered per budget.
   GPT-6.1 Sol's and GPT-6.2 Sol's (`GPT61SolQuery*` / `GPT62SolQuery*`, daily and weekly) are listed for `usage`
   and `metering.mjs`, and no model maps to them; so is GPT-6.3 Astra's (`GPT63AstraQuery*`), 0 in a non-premium

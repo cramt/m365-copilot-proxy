@@ -78,7 +78,7 @@ describe("Sonnet routing — one tone, two models", () => {
   });
 
   it("sends claude-sonnet-5.6 and the strings a client may send for it to the paid Claude_Sonnet, not 4.6 or 5 (§79)", () => {
-    // Since 2026-12-22 the paid scenario's Claude_Sonnet self-IDs as Sonnet 5.6.
+    // Since 2026-12-22 the paid scenario's Claude_Sonnet self-IDs as Sonnet 5.6 on some premium accounts (§79 F231).
     for (const id of ["claude-sonnet-5.6", "claude-sonnet-5.6[1m]", "claude-sonnet-5-6-20261222", "Claude-Sonnet-5.6"]) {
       expect(getToneForModel(id)).toBe("Claude_Sonnet");
       expect(isSonnet55Model(id)).toBe(true);
