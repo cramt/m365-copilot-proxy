@@ -8193,6 +8193,7 @@ main's cut, which the replay shows for each of those calls.
 | 12. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes, and after the call an info-less four-backtick block | ran | ran | ran, with the text after the call, up to that block's last line, in the command or the file |
 | 13. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a tool opener at least three backticks longer than the call's fence (```` ``````bash ````) that never closes | ran | ran | asked again; the reason, that the call's closing ```` ``` ```` never came on a line of its own, doesn't fit |
 | 14. a ```` ```python ```` block holding a ````` ````bash ````` opener that never closes, the block's ```` ``` ````, then a ```` ```bash ```` call | ran | ran | asked again: "it was inside a ```` ```python ```` block that was never closed" |
+| 15. a non-empty ```` ```bash ```` call whose closer is glued to the next ```` ```bash ```` opener (```` ``````bash ````) | — | asked again | split into adjacent calls; identical calls collapse to one, distinct calls remain separate |
 
 **Fix** (`scanFences`, `unclosedToolCall`, `unreadableToolFence` in `fenced.ts`):
 - Inside an open fence, an opener with an info string, the same character and at least the length of the
@@ -8210,12 +8211,15 @@ main's cut, which the replay shows for each of those calls.
   exceeded the call stack), so after 8 scans a longer opener no longer nests, as on main. No reply in the
   replay below takes a second scan.
   Not one that names a tool inside a block that isn't a tool, which is the call after that block (shape 1
-  with ````` ````bash `````), nor one whose run inside a tool block holds a closer and an opener:
-  ```` ``````write_file ```` is a closer glued to the next call's opener, and read as body it wrote the
-  fence text into the file (shape 10). An info-less block of that length after the call does close the
-  opener, and the call then ends at that block's last line (shape 12). The two exceptions also keep open a
-  lone ```` ``````bash ```` line in a heredoc (shape 13), and a ````` ````bash ````` line in a python block
-  that the model then closed with ```` ``` ```` (shape 14). Main ran both; now both are asked about.
+  with ````` ````bash `````), nor a glued run inside a non-shell tool block:
+  ```` ``````write_file ```` remains body and is asked about (shape 10). A non-empty shell call with
+  a doubled run ```` ``````bash ```` is split into the first block and the next opener; only identical
+  adjacent parsed calls collapse. A distinct second command remains a second call. Empty first blocks
+  and runs inside an open heredoc are not split, so they stay unreadable and are asked about. An info-less
+  block of that length after the call does close the opener, and the call then ends at that block's last
+  line (shape 12). The two exceptions also keep open a lone ```` ``````bash ```` line in a heredoc
+  (shape 13), and a ````` ````bash ````` line in a python block that the model then closed with
+  ```` ``` ```` (shape 14). Main ran both; now both are asked about.
 - A tool fence still open at the end of the reply inside a block that isn't a tool is the call when its body
   ends in a native-call closer (F57's end marker), as before #71 (shape 1).
 - When the reply ends inside a block that isn't a tool and a tool fence opens in that block's body,

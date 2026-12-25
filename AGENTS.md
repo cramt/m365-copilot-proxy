@@ -489,10 +489,13 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   A scan can still push an opener that the scan before read as body, so after 8 scans a longer opener
   no longer nests, as on main (a crafted reply took a scan per repeated unit). Not one that names a
   tool inside a block that isn't one, which is the call after that block, nor one whose run inside a
-  tool block holds a closer and an opener (```` ``````write_file ```` is a closer glued to the next
-  call's opener). A tool fence inside a block that never closed is asked for again, or read when a
-  native closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is
-  an example and stays prose (hyp §67 F189).
+  tool block holds a closer and an opener (```` ``````write_file ```` stays body and is asked about).
+  Exception: a non-empty shell call outside an open heredoc can split a doubled run such as
+  ```` ``````bash ```` into the first call's closer and the next tool opener. Only identical adjacent
+  parsed calls collapse; a distinct next command remains a second call. Empty first blocks and heredocs
+  are not split. A tool fence inside a block that never closed is asked for again, or read when a native
+  closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is an
+  example and stays prose (hyp §67 F189).
 - **The synthetic `reply` tool's block is the model's answer in text, and no call: read it before the
   checks, read the calls with the request's own list and outside the blocks that closed, and ask where a
   tool block could be either.** `M365_INJECT_REPLY_TOOL=1` (or the `reply_tool` framing variant) adds a

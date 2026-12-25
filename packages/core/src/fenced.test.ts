@@ -374,6 +374,39 @@ describe("fence shapes the models write", () => {
     expect(unreadableToolFence(text, specs)).toEqual({ name: "write_file", reason: "its closing ``` never came on a line of its own" });
   });
 
+  it("scans a glued repeat consistently and keeps a distinct next command", () => {
+    const command = "ls -la";
+    const first = `\`\`\`bash\n${command}\n`;
+    const glued = `${first}\`\`\`\`\`\`bash\n${command}\n\`\`\``;
+    expect(cmds(glued)).toEqual([{ command }]);
+    expect(fencedCallNames(glued, specs)).toEqual(["bash"]);
+    expect(findFirstToolFence(glued, specs)).toEqual({ start: 0, end: glued.length });
+
+    expect(cmds(`${first}\`\`\`\`\`\`bash\n${command}\n\`\`\`\`\`\``)).toEqual([{ command }]);
+    expect(cmds(`${first}\`\`\`\`\`\`bash\n${command}\n`)).toEqual([{ command }]);
+    expect(cmds(`\`\`\`bash\n${command}\n\`\`\`\n\`\`\`bash\n${command}\n\`\`\``)).toEqual([
+      { command },
+      { command },
+    ]);
+
+    const different = `${first}\`\`\`\`\`\`bash\ncat notes.txt\n\`\`\``;
+    expect(cmds(different)).toEqual([{ command: "ls -la" }, { command: "cat notes.txt" }]);
+    expect(cmds(`\`\`\`bash\n${command}\n\`\`\`\n\`\`\`bash\ncat notes.txt\n\`\`\``)).toEqual([
+      { command: "ls -la" },
+      { command: "cat notes.txt" },
+    ]);
+    expect(cmds(`\`\`\`bash\nls -la</bash>\n\`\`\`\`\`\`bash\n${command}\n\`\`\``)).toEqual([{ command }]);
+  });
+
+  it("does not split an empty shell block or a glued-looking line inside a heredoc", () => {
+    const empty = "```bash\n``````bash\nls -la\n```";
+    expect(cmds(empty)).toEqual([]);
+
+    const cut = "```bash\ncat > README.md <<'EOF'\n# Usage\n```python\nprint(1)\n``````bash\nnpm test\n```\nEOF\n```";
+    expect(cmds(cut)).toEqual([]);
+    expect(unreadableToolFence(cut, specs)?.name).toBe("bash");
+  });
+
   it("reads a lone longer tool opener inside a call as body, unless its run holds a closer and an opener", () => {
     // Nested, the ````bash line left the call open, and the re-ask's reason didn't fit: the call's ``` did come.
     const command = "cat >> notes.md <<'EOF'\n````bash\nEOF";
