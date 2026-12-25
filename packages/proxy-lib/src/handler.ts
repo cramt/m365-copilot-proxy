@@ -26,14 +26,15 @@ import {
   transcriptStyleForVariant,
   priorityAccessExhaustionOf,
   notePriorityAccessExhausted,
+  noteMeteringExhaustions,
   activePriorityAccessExhaustion,
   DAILY_TURN_LIMIT_KEY,
   meteredAllowance,
   METERED_BUDGETS,
   type MeteredBudget,
   meteredBudgetOf,
-  priorityAccessFallbackModel,
-  PRIORITY_ACCESS_FALLBACK_ENV,
+  priorityAccessFallbackModels,
+  getScenarioForModel,
   couldBePriorityAccessPrefix,
   secondsUntilReset,
   type PriorityAccessExhaustion,
@@ -1177,22 +1178,58 @@ export async function handleChatCompletion(
 
   // Priority access (§15, §24 F55, §26, issue #18). Once a budget is used up
   // every turn on it is refused until the reset, so don't start one: serve the
-  // opt-in fallback model (M365_OPUS_FALLBACK_MODEL, e.g. the unmetered
-  // claude-opus-4.8; M365_SONNET_FALLBACK_MODEL for Sonnet 5.5), or answer the
+  // first healthy model in the requested model's fallback chain, or answer the
   // 429 here. A refused turn costs no allowance, but it does cost an M365 turn
   // and often a fresh conversation — what the account's thread-rate throttle
   // counts.
-  const requestedBudget = chat ? meteredBudgetOf(requestedModel) : null;
-  const knownExhaustion = chat
-    ? activePriorityAccessExhaustion(DAILY_TURN_LIMIT_KEY) ?? activePriorityAccessExhaustion(requestedBudget ?? requestedModel)
-    : null;
-  const fallbackModel = knownExhaustion && requestedBudget && knownExhaustion.scope !== "account" ? priorityAccessFallbackModel(requestedBudget) : null;
-  if (knownExhaustion && !fallbackModel) {
-    log.info(`Priority access exhausted (${knownExhaustion.window}) until ${knownExhaustion.resetsAt.toISOString()} — 429 without contacting M365`);
-    return priorityAccessResponse(knownExhaustion, requestedModel);
+  //
+  // Chains are opt-in: Opus 5.5 and Sonnet 5.5 have one single-step env var
+  // (M365_OPUS_FALLBACK_MODEL, M365_SONNET_FALLBACK_MODEL); the GPT-6.x Sol
+  // family walks M365_GPT_SOL_FALLBACK_CHAIN (e.g. gpt-6.2-sol → gpt-6.1-sol
+  // → gpt-6-sol), each model carrying its own daily quota.
+  const exhaustionKeyFor = (m: string): string => meteredBudgetOf(m) ?? m;
+  const activeExhaustionFor = (m: string): PriorityAccessExhaustion | null =>
+    activePriorityAccessExhaustion(exhaustionKeyFor(m));
+  const fallbackChain = chat ? priorityAccessFallbackModels(requestedModel) : [];
+  const triedFallbackModels = new Set<string>();
+  const firstHealthyFallback = (from = 0): string | null => {
+    for (let i = from; i < fallbackChain.length; i++) {
+      const cand = fallbackChain[i];
+      if (!activeExhaustionFor(cand)) return cand;
+    }
+    return null;
+  };
+  const fallbackAfter = (current: string): string | null => {
+    // The requested model starts at the head of its chain; a fallback that was
+    // itself refused moves on to the next entry after it.
+    const start = current === requestedModel ? 0 : fallbackChain.indexOf(current) + 1;
+    if (start < 0) return null;
+    for (let i = start; i < fallbackChain.length; i++) {
+      const cand = fallbackChain[i];
+      if (cand === current || triedFallbackModels.has(cand) || activeExhaustionFor(cand)) continue;
+      return cand;
+    }
+    return null;
+  };
+  const accountExhaustion = chat ? activePriorityAccessExhaustion(DAILY_TURN_LIMIT_KEY) : null;
+  if (accountExhaustion) {
+    log.info(`Priority access exhausted (${accountExhaustion.window}) until ${accountExhaustion.resetsAt.toISOString()} — 429 without contacting M365`);
+    return priorityAccessResponse(accountExhaustion, requestedModel);
   }
-  let model = fallbackModel ?? requestedModel;
-  if (fallbackModel) log.info(`Priority access exhausted until ${knownExhaustion!.resetsAt.toISOString()} — serving ${requestedModel} with ${fallbackModel} (${PRIORITY_ACCESS_FALLBACK_ENV[requestedBudget!]})`);
+  let model = requestedModel;
+  if (chat) {
+    const requestedExhaustion = activeExhaustionFor(requestedModel);
+    if (requestedExhaustion) {
+      const fallback = firstHealthyFallback(0);
+      if (!fallback) {
+        log.info(`Priority access exhausted (${requestedExhaustion.window}) until ${requestedExhaustion.resetsAt.toISOString()} — 429 without contacting M365`);
+        return priorityAccessResponse(requestedExhaustion, requestedModel);
+      }
+      model = fallback;
+      triedFallbackModels.add(fallback);
+      log.info(`Priority access exhausted (${requestedExhaustion.window}) until ${requestedExhaustion.resetsAt.toISOString()} — serving ${requestedModel} with ${model}`);
+    }
+  }
   if (!run && conv.servedModel && conv.servedModel !== model) {
     // The conversation was being served by another model (e.g. Opus 5.5 before
     // the fallback): continue in a fresh M365 conversation with the full history.
@@ -1476,7 +1513,6 @@ export async function handleChatCompletion(
     let disengageRetried = false;
     let agentFallbackDone = false;
     let webSearchFallbackDone = false;
-    let priorityFallbackDone = false;
     let internalErrorFreshRetried = false;
     let originalText = text;
     const forcingPrompt = forcing ? text : null;
@@ -1663,6 +1699,16 @@ export async function handleChatCompletion(
       lastScores = copilotStream.scores;
       lastTurnCount = copilotStream.turnCount;
       lastMetering = copilotStream.metering;
+      // Quota-aware: the metering map says which budgets are already at zero.
+      // Remember them so the next request skips straight to the fallback
+      // instead of spending a refusal turn. Only budgets whose model routes
+      // through the metered (paid) scenario count here: an included-scenario
+      // turn isn't charged that budget, so a zero there isn't a wall for it.
+      if (chat && copilotStream.metering) {
+        const meteredGptSol = (["gpt-6.2-sol", "gpt-6.1-sol"] as const)
+          .filter((m) => getScenarioForModel(m).scenario !== INCLUDED_SCENARIO);
+        noteMeteringExhaustions(copilotStream.metering, meteredGptSol);
+      }
       if (!refused && typeof copilotStream.credits === "number") {
         requestCredits = Math.round(((requestCredits ?? 0) + copilotStream.credits) * 1e6) / 1e6;
       }
@@ -1808,26 +1854,28 @@ export async function handleChatCompletion(
         continue;
       }
 
-      // A priority-access cap (Opus 5.5, Sonnet 5.5) arrives as a turn whose
-      // text is a refusal ("You've used your available priority access…") and
-      // whose final result is `OutOfCredits` (§24 F55). Left alone, the client
-      // would receive a refusal dressed as an answer — the same hazard class as
-      // the image-quota text (§14 H14.4). Surface it as a 429 with the reset
-      // time instead, or, when the budget's fallback model is set
-      // (M365_OPUS_FALLBACK_MODEL / M365_SONNET_FALLBACK_MODEL), re-send the
-      // whole request to that model in a fresh conversation (issue #18). Either
-      // way remember it, so the next requests don't spend M365 turns on
-      // refusals until the reset.
+      // A priority-access cap (Opus 5.5, Sonnet 5.5, GPT-6.x Sol) arrives as a
+      // turn whose text is a refusal ("You've used your available priority
+      // access…" / "You've used today's GPT 6.2 Sol access…") and whose final
+      // result is `OutOfCredits` (§24 F55). Left alone, the client would
+      // receive a refusal dressed as an answer — the same hazard class as the
+      // image-quota text (§14 H14.4). Surface it as a 429 with the reset time
+      // instead, or, when the model has a configured fallback chain
+      // (M365_OPUS_FALLBACK_MODEL / M365_SONNET_FALLBACK_MODEL, or
+      // M365_GPT_SOL_FALLBACK_CHAIN), re-send the whole request to the next
+      // healthy model in a fresh conversation (issue #18). Either way remember
+      // the wall under the model/budget key, so the next requests don't spend
+      // M365 turns on refusals until the reset.
       // A part M365 refused carries its refusal text on the part's own stream.
       const exhausted = chat && priorityAccessExhaustionOf(copilotStream.result, refused ? copilotStream.fullText : fullText);
       if (exhausted) {
-        const budget = meteredBudgetOf(model);
         if (exhausted.scope === "account") notePriorityAccessExhausted(DAILY_TURN_LIMIT_KEY, exhausted);
-        else if (budget || copilotStream.result?.value === "OutOfCredits") notePriorityAccessExhausted(budget ?? model, exhausted);
-        const fallback = budget && !priorityFallbackDone && exhausted.scope !== "account" ? priorityAccessFallbackModel(budget) : null;
+        else notePriorityAccessExhausted(exhaustionKeyFor(model), exhausted);
+        const fallback = exhausted.scope === "account" ? null : fallbackAfter(model);
         if (fallback) {
-          priorityFallbackDone = true;
-          log.info(`Priority access exhausted (${exhausted.window}) — re-sending to ${fallback} (${PRIORITY_ACCESS_FALLBACK_ENV[budget!]}) in a fresh conversation`);
+          triedFallbackModels.add(model);
+          triedFallbackModels.add(fallback);
+          log.info(`Priority access exhausted (${exhausted.window}) — re-sending to ${fallback} in a fresh conversation`);
           model = fallback;
           tone = getToneForModel(model);
           framingVariant = currentFramingVariant(defaultFramingForModel(model));

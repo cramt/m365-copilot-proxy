@@ -805,11 +805,60 @@ export function meteredBudgetOf(model: string): MeteredBudget | null {
   return null;
 }
 
-/** The env var naming a budget's fallback model. The GPT-6.x Sol and GPT-6.3 Astra budgets have none. */
+/**
+ * The env var naming a single-fallback budget's model (Opus 5.5, Sonnet 5.5).
+ * The GPT-6.x Sol family uses an ordered lineage in `M365_GPT_SOL_FALLBACK_CHAIN`
+ * instead, because it falls through more than one previous generation; GPT-6.3
+ * Astra has no fallback.
+ */
 export const PRIORITY_ACCESS_FALLBACK_ENV: Readonly<Partial<Record<MeteredBudget, string>>> = {
   opus: "M365_OPUS_FALLBACK_MODEL",
   "sonnet-5.5": "M365_SONNET_FALLBACK_MODEL",
 };
+
+/**
+ * Ordered GPT Sol lineage, comma-separated, e.g.
+ * `gpt-6.2-sol,gpt-6.1-sol,gpt-6-sol`. A request for any listed model falls
+ * through to the entries after it when that model's priority-access budget is
+ * exhausted (each is tried in turn, in a fresh conversation); the last entry
+ * has no proxy-level fallback and answers 429 when it too is exhausted, leaving
+ * the client's own provider fallback (e.g. Hermes' OpenCode Go chain) to take
+ * over. Only known model IDs are kept; duplicates collapse. Unset means no
+ * proxy-level GPT Sol fallback.
+ */
+export const GPT_SOL_FALLBACK_CHAIN_ENV = "M365_GPT_SOL_FALLBACK_CHAIN";
+
+/** Parse the GPT Sol fallback lineage from the environment (empty when unset/invalid). */
+export function gptSolFallbackLineage(): string[] {
+  const raw = process.env[GPT_SOL_FALLBACK_CHAIN_ENV]?.trim();
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const id = part.trim();
+    if (!id || seen.has(id) || !(id in MODEL_TONES) || !getToneForModel(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * The ordered fallback models to try when `model` (the requested ID) hits its
+ * priority-access budget. Opus 5.5 and Sonnet 5.5 keep their single opt-in env
+ * fallback; the GPT Sol family walks the suffix of `M365_GPT_SOL_FALLBACK_CHAIN`
+ * after `model`. Empty when no fallback is configured for `model`.
+ */
+export function priorityAccessFallbackModels(model: string): string[] {
+  const budget = meteredBudgetOf(model);
+  if (budget === "opus" || budget === "sonnet-5.5") {
+    const single = priorityAccessFallbackModel(budget);
+    return single ? [single] : [];
+  }
+  const lineage = gptSolFallbackLineage();
+  const idx = lineage.indexOf(model);
+  return idx < 0 ? [] : lineage.slice(idx + 1);
+}
 
 /**
  * The model to serve a metered request with once its priority-access budget is
