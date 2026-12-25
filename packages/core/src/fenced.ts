@@ -1226,6 +1226,8 @@ ${toolsBlock(tools)}`;
     const hasLoader = tools.some((tool) => tool.function.name === "skill");
     if (!hasLoader) return relay;
     const instruction = [
+      "The terminal relay applies to shell execution on the user's project, not to client-provided tools.",
+      "Use client-provided tools directly for their intended purposes, including web search, repository search, and skill loading. Do not substitute shell commands or scripts when an appropriate client tool is available.",
       "Before using unrelated tools, resolve explicit requests for registered agent skills.",
       "A request may name a registered skill in natural language or use @skill-id or $skill-id.",
       "Match the exact identifier against the client-provided skill registry; ordinary variables such as $HOME or $PATH are not skill requests.",

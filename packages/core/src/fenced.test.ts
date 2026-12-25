@@ -961,6 +961,10 @@ describe("defaultFramingForTone", () => {
     expect(output).toContain("$HOME or $PATH");
     expect(output).toContain("already supplied complete instructions");
     expect(output).toContain("client-provided skill loader");
+    expect(output).toContain("terminal relay applies to shell execution");
+    expect(output).toContain("Use client-provided tools directly");
+    expect(output).toContain("web search, repository search, and skill loading");
+    expect(output).toContain("Do not substitute shell commands or scripts");
     expect(output).toContain("prerequisites, required inputs, and execution constraints");
     expect(output).not.toContain("issue number");
     expect(output).not.toContain("owner/repository");
