@@ -4,6 +4,7 @@ import {
   couldBePriorityAccessPrefix,
   DAILY_TURN_LIMIT_KEY,
   notePriorityAccessExhausted,
+  noteMeteringExhaustions,
   meteredAllowance,
   parseMetering,
   parsePriorityAccessExhaustion,
@@ -75,6 +76,25 @@ describe("parsePriorityAccessExhaustion", () => {
   it("finds the refusal even when it trails other text", () => {
     expect(parsePriorityAccessExhaustion(`Sorry — ${DAILY}`, WED)!.window).toBe("day");
   });
+
+  it("reads the GPT-6.x Sol wording ('You've used today's GPT 6.2 Sol access')", () => {
+    const GPT62 =
+      "You've used today's GPT 6.2 Sol access. You are now using Auto. " +
+      "GPT 6.2 Sol will be available again tomorrow.";
+    const r = parsePriorityAccessExhaustion(GPT62, WED)!;
+    expect(r.window).toBe("day");
+    expect(r.model).toBe("GPT 6.2 Sol");
+    expect(r.resetsAt.toISOString()).toBe("2026-09-17T00:00:00.000Z");
+    // With the OutOfCredits result the same wording is still recognised.
+    expect(priorityAccessExhaustionOf({ value: "OutOfCredits", message: GPT62 }, "", WED)!.model).toBe("GPT 6.2 Sol");
+    // Curly apostrophes, and a weekly phrasing.
+    const weekly = parsePriorityAccessExhaustion(
+      "You\u2019ve used this week\u2019s GPT 6.1 Sol access. It returns on Monday.",
+      WED,
+    )!;
+    expect(weekly.window).toBe("week");
+    expect(weekly.resetsAt.toISOString()).toBe("2026-09-21T00:00:00.000Z");
+  });
 });
 
 describe("secondsUntilReset", () => {
@@ -105,6 +125,13 @@ describe("couldBePriorityAccessPrefix (stream-head gate)", () => {
   it("stays held once the full refusal opener has matched", () => {
     expect(couldBePriorityAccessPrefix(DAILY)).toBe(true);
     expect(couldBePriorityAccessPrefix(WEEKLY)).toBe(true);
+  });
+
+  it("also holds the GPT-6.x Sol refusal opener", () => {
+    for (const head of ["You've used", "You've used today's", "You\u2019ve used today\u2019s GPT 6.2"]) {
+      expect(couldBePriorityAccessPrefix(head), head).toBe(true);
+    }
+    expect(couldBePriorityAccessPrefix("You've used today's GPT 6.2 Sol access. You are now using Auto.")).toBe(true);
   });
 });
 
@@ -201,6 +228,32 @@ describe("priorityAccessExhaustionOf (result + text)", () => {
     expect(priorityAccessExhaustionOf({ value: "Success" }, DAILY, WED)!.window).toBe("day");
     expect(priorityAccessExhaustionOf({ value: "Success" }, "Done.", WED)).toBeNull();
     expect(priorityAccessExhaustionOf(null, null, WED)).toBeNull();
+  });
+});
+
+describe("noteMeteringExhaustions (quota-aware skipping from the metering map)", () => {
+  afterEach(() => resetPriorityAccessState());
+
+  it("notes a GPT Sol budget at zero daily allowance until the next UTC midnight", () => {
+    noteMeteringExhaustions({ GPT62SolQueryDaily: 0, GPT62SolQueryWeekly: 20 }, ["gpt-6.2-sol"], WED);
+    const e = activePriorityAccessExhaustion("gpt-6.2-sol", WED)!;
+    expect(e.window).toBe("day");
+    expect(e.resetsAt.toISOString()).toBe("2026-09-17T00:00:00.000Z");
+    expect(activePriorityAccessExhaustion("gpt-6.1-sol", WED)).toBeNull();
+  });
+
+  it("prefers the weekly wall when both allowances are zero, and ignores positive ones", () => {
+    noteMeteringExhaustions({ GPT62SolQueryDaily: 0, GPT62SolQueryWeekly: 0, GPT61SolQueryDaily: 4, GPT61SolQueryWeekly: 9 }, ["gpt-6.2-sol", "gpt-6.1-sol"], WED);
+    expect(activePriorityAccessExhaustion("gpt-6.2-sol", WED)!.window).toBe("week");
+    expect(activePriorityAccessExhaustion("gpt-6.2-sol", WED)!.resetsAt.toISOString()).toBe("2026-09-21T00:00:00.000Z");
+    expect(activePriorityAccessExhaustion("gpt-6.1-sol", WED)).toBeNull();
+  });
+
+  it("only notes the budgets it is explicitly given (included scenarios aren't metered)", () => {
+    noteMeteringExhaustions({ GPT62SolQueryDaily: 0, GPT61SolQueryDaily: 0, ClaudeOpusQueryDaily: 0 }, ["gpt-6.2-sol"], WED);
+    expect(activePriorityAccessExhaustion("gpt-6.2-sol", WED)).not.toBeNull();
+    expect(activePriorityAccessExhaustion("gpt-6.1-sol", WED)).toBeNull();
+    expect(activePriorityAccessExhaustion("opus", WED)).toBeNull();
   });
 });
 

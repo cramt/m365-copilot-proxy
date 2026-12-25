@@ -15,6 +15,9 @@ import {
   meteredBudgetOf,
   PRIORITY_ACCESS_FALLBACK_ENV,
   priorityAccessFallbackModel,
+  priorityAccessFallbackModels,
+  gptSolFallbackLineage,
+  GPT_SOL_FALLBACK_CHAIN_ENV,
   isSonnet5Model,
   isSonnet55Model,
   isAgentRouteAlive,
@@ -590,6 +593,29 @@ describe("Opus routing", () => {
     expect(priorityAccessFallbackModel("gpt-6.3-astra")).toBeNull();
     delete process.env.M365_OPUS_FALLBACK_MODEL;
     delete process.env.M365_SONNET_FALLBACK_MODEL;
+  });
+
+  it("walks the configured GPT Sol lineage one generation at a time", () => {
+    delete process.env[GPT_SOL_FALLBACK_CHAIN_ENV];
+    expect(gptSolFallbackLineage()).toEqual([]);
+    expect(priorityAccessFallbackModels("gpt-6.2-sol")).toEqual([]);
+    process.env[GPT_SOL_FALLBACK_CHAIN_ENV] = " gpt-6.2-sol , gpt-6.1-sol,gpt-6-sol , gpt-6-sol , not-a-model ";
+    expect(gptSolFallbackLineage()).toEqual(["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"]);
+    expect(priorityAccessFallbackModels("gpt-6.2-sol")).toEqual(["gpt-6.1-sol", "gpt-6-sol"]);
+    expect(priorityAccessFallbackModels("gpt-6.1-sol")).toEqual(["gpt-6-sol"]);
+    expect(priorityAccessFallbackModels("gpt-6-sol")).toEqual([]);
+    expect(priorityAccessFallbackModels("gpt-5.5")).toEqual([]);
+    delete process.env[GPT_SOL_FALLBACK_CHAIN_ENV];
+  });
+
+  it("keeps Opus/Sonnet single fallbacks working through the chain helper", () => {
+    process.env.M365_OPUS_FALLBACK_MODEL = "claude-opus-4.8";
+    expect(priorityAccessFallbackModels("claude-opus-5.5")).toEqual(["claude-opus-4.8"]);
+    process.env.M365_SONNET_FALLBACK_MODEL = "claude-sonnet-5";
+    expect(priorityAccessFallbackModels("claude-sonnet-5.5")).toEqual(["claude-sonnet-5"]);
+    delete process.env.M365_OPUS_FALLBACK_MODEL;
+    delete process.env.M365_SONNET_FALLBACK_MODEL;
+    expect(priorityAccessFallbackModels("claude-opus-5.5")).toEqual([]);
   });
 
   it("lets M365_FORCE_AGENT=0 take the agent off Opus 4.8 as well", () => {

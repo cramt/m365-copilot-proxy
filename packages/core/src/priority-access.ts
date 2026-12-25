@@ -45,6 +45,14 @@ export interface PriorityAccessExhaustion {
 const PRIORITY_ACCESS_RE =
   /(?:you.?ve|you have)\s+used\s+(?:up\s+)?(?:all\s+of\s+)?your\s+(?:available\s+)?priority\s+access(?:\s+to\s+the\s+(?<model>[\w.\- ]{1,32}?)\s+model)?\s+for\s+(?:the\s+)?(?<window>today|day|week|this\s+week)\b/i;
 
+// GPT-6.x Sol's daily cap is worded differently (observed live 2026-12-25 on
+// GPT-6.2 Sol): "You've used today's GPT 6.2 Sol access. You are now using
+// Auto. GPT 6.2 Sol will be available again tomorrow." Accept that shape too
+// (and a weekly variant), so a text-only refusal is still caught when the
+// OutOfCredits result is absent.
+const USED_ACCESS_RE =
+  /(?:you.?ve|you have)\s+used\s+(?<when>today.?s|this\s+week.?s)\s+(?<model>[\w.\- ]{1,40}?)\s+access\b/i;
+
 /** Next midnight UTC strictly after `from`. */
 function nextUtcMidnight(from: Date): Date {
   return new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate() + 1));
@@ -69,12 +77,22 @@ export function parsePriorityAccessExhaustion(
 ): PriorityAccessExhaustion | null {
   if (!text) return null;
   const m = text.match(PRIORITY_ACCESS_RE);
-  if (!m) return null;
-  const raw = (m.groups?.window ?? "").toLowerCase();
-  const window: PriorityAccessWindow = raw.includes("week") ? "week" : "day";
+  if (m) {
+    const raw = (m.groups?.window ?? "").toLowerCase();
+    const window: PriorityAccessWindow = raw.includes("week") ? "week" : "day";
+    return {
+      window,
+      model: m.groups?.model?.trim() || undefined,
+      resetsAt: window === "week" ? nextUtcMonday(now) : nextUtcMidnight(now),
+      message: text.trim(),
+    };
+  }
+  const used = text.match(USED_ACCESS_RE);
+  if (!used) return null;
+  const window: PriorityAccessWindow = (used.groups?.when ?? "").toLowerCase().includes("week") ? "week" : "day";
   return {
     window,
-    model: m.groups?.model?.trim() || undefined,
+    model: used.groups?.model?.trim() || undefined,
     resetsAt: window === "week" ? nextUtcMonday(now) : nextUtcMidnight(now),
     message: text.trim(),
   };
@@ -92,6 +110,10 @@ const GATE_PHRASES = [
   "you've used up all of your priority access",
   "you have used your available priority access",
   "you have used up all of your priority access",
+  "you've used today's ",
+  "you have used today's ",
+  "you've used this week's ",
+  "you have used this week's ",
 ];
 const GATE_MAX = Math.max(...GATE_PHRASES.map((p) => p.length));
 
@@ -261,6 +283,38 @@ const exhaustions = new Map<string, PriorityAccessExhaustion>();
 export function notePriorityAccessExhausted(key: string, e: PriorityAccessExhaustion, now: Date = new Date()): void {
   const known = exhaustions.get(key);
   if (!known || e.resetsAt > known.resetsAt || known.resetsAt <= now) exhaustions.set(key, e);
+}
+
+/**
+ * Remember any of `budgets` whose metering allowance has reached zero on this
+ * turn (weekly takes precedence over daily: its reset is later). The metering
+ * map is M365's own statement of what is left, so the next request for that
+ * budget can skip straight to its fallback instead of spending a turn on a
+ * refusal. `budgets` is explicit because a budget only counts as spent when the
+ * request actually routes through the scenario that meters it.
+ */
+export function noteMeteringExhaustions(
+  metering: Record<string, number> | null | undefined,
+  budgets: readonly MeteredBudget[],
+  now: Date = new Date(),
+): void {
+  if (!metering) return;
+  for (const budget of budgets) {
+    const left = meteredAllowance(metering, budget);
+    if (!left) continue;
+    const window: PriorityAccessWindow | null =
+      left.weekly !== undefined && left.weekly <= 0 ? "week"
+      : left.daily !== undefined && left.daily <= 0 ? "day"
+      : null;
+    if (!window) continue;
+    const label = METERED_BUDGETS[budget].label;
+    notePriorityAccessExhausted(budget, {
+      window,
+      model: label,
+      resetsAt: window === "week" ? nextUtcMonday(now) : nextUtcMidnight(now),
+      message: `M365 reported no ${window === "week" ? "weekly" : "daily"} priority access left for ${label}.`,
+    }, now);
+  }
 }
 
 /** The recorded exhaustion under `key`, while it lasts; null once its reset has passed. */

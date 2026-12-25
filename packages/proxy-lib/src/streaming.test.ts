@@ -3053,9 +3053,11 @@ describe("Priority access (Opus 5.5, Sonnet 5.5): OutOfCredits, remembering it, 
 
   afterEach(() => {
     resetPriorityAccessState();
+    resetAgentRoutes(); // the GPT Sol fallback turns below use tools and mark the route alive
     scripted.queue = [];
     delete process.env.M365_OPUS_FALLBACK_MODEL;
     delete process.env.M365_SONNET_FALLBACK_MODEL;
+    delete process.env.M365_GPT_SOL_FALLBACK_CHAIN;
     pool = new SessionPool();
   });
 
@@ -3263,6 +3265,82 @@ describe("Priority access (Opus 5.5, Sonnet 5.5): OutOfCredits, remembering it, 
     expect(scripted.models).toEqual([]);
     scripted.queue = [CALL];
     expect((await send("claude-opus", "opus task")).status).toBe(200);
+  });
+
+  // --- GPT-6.x Sol family lineage (40-a-day per-model quotas) -------------
+  const GPT62_DAILY =
+    "You've used today's GPT 6.2 Sol access. You are now using Auto. GPT 6.2 Sol will be available again tomorrow.";
+  const GPT61_DAILY =
+    "You've used today's GPT 6.1 Sol access. You are now using Auto. GPT 6.1 Sol will be available again tomorrow.";
+  const gpt62Refusal = { fullText: GPT62_DAILY, result: { value: "OutOfCredits", message: GPT62_DAILY } };
+  const gpt61Refusal = { fullText: GPT61_DAILY, result: { value: "OutOfCredits", message: GPT61_DAILY } };
+  const SOL_CHAIN = "gpt-6.2-sol,gpt-6.1-sol,gpt-6-sol";
+
+  it("walks gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol in one request, then skips exhausted models", async () => {
+    process.env.M365_GPT_SOL_FALLBACK_CHAIN = SOL_CHAIN;
+    scripted.queue = [gpt62Refusal, gpt61Refusal, { fullText: "```bash\nls\n```" }];
+    const res = await send("gpt-6.2-sol");
+    expect(res.status).toBe(200);
+    expect((await res.json()).model).toBe("gpt-6-sol");
+    expect(scripted.models).toEqual(["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"]);
+    expect(scripted.newConversations).toBe(2); // each switch starts a fresh conversation
+    // Later requests go straight to the one model in the chain still healthy.
+    scripted.queue = [{ fullText: "```bash\npwd\n```" }];
+    const next = await send("gpt-6.2-sol", "another task");
+    expect(next.status).toBe(200);
+    expect((await next.json()).model).toBe("gpt-6-sol");
+    expect(scripted.models).toEqual(["gpt-6-sol"]);
+    // A direct request for an exhausted fallback skips ahead too.
+    scripted.queue = [{ fullText: "```bash\npwd\n```" }];
+    const direct = await send("gpt-6.1-sol", "direct task");
+    expect(direct.status).toBe(200);
+    expect(scripted.models).toEqual(["gpt-6-sol"]);
+    // With the whole chain exhausted the next request is answered locally.
+    scripted.queue = [{ fullText: "```bash\npwd\n```", result: { value: "OutOfCredits", message: "You've used today's GPT 6 Sol access." } }];
+    expect((await send("gpt-6-sol", "last task")).status).toBe(429);
+    scripted.queue = [{ fullText: "never sent" }];
+    const all = await send("gpt-6.2-sol", "after the chain is dry");
+    expect(all.status).toBe(429);
+    expect((await all.json()).error.code).toBe("priority_access_exhausted");
+    expect(scripted.models).toEqual([]); // answered locally; no upstream turn spent
+  });
+
+  it("skips straight to the next generation when the metering map reports the frontier at zero", async () => {
+    process.env.M365_GPT_SOL_FALLBACK_CHAIN = SOL_CHAIN;
+    // The turn itself answers on gpt-6.2-sol but reports its daily allowance is now 0.
+    scripted.queue = [{ ...CALL, metering: { GPT62SolQueryDaily: 0, GPT62SolQueryWeekly: 20, GPT61SolQueryDaily: 39, GPT61SolQueryWeekly: 75 } }];
+    expect((await send("gpt-6.2-sol")).status).toBe(200);
+    expect(scripted.models).toEqual(["gpt-6.2-sol"]);
+    // The next request doesn't spend an M365 turn on the exhausted model.
+    scripted.queue = [{ fullText: "```bash\npwd\n```" }];
+    const res = await send("gpt-6.2-sol", "after quota hit zero");
+    expect(res.status).toBe(200);
+    expect((await res.json()).model).toBe("gpt-6.1-sol");
+    expect(scripted.models).toEqual(["gpt-6.1-sol"]);
+  });
+
+  it("falls back on the streaming path for the GPT-6.2 Sol refusal without leaking it", async () => {
+    process.env.M365_GPT_SOL_FALLBACK_CHAIN = SOL_CHAIN;
+    scripted.queue = [gpt62Refusal, { fullText: "Hello from 6.1" }];
+    scripted.models = [];
+    scripted.newConversations = 0;
+    const body = ChatCompletionRequest.parse({
+      model: "gpt-6.2-sol", stream: true,
+      messages: [{ role: "user", content: `hi ${Math.random()}` }],
+    });
+    const res = await handleChatCompletion(body, new SessionPool());
+    const text = await res.text();
+    expect(text).toContain("Hello from 6.1");
+    expect(text).not.toContain("GPT 6.2 Sol access");
+    expect(scripted.models).toEqual(["gpt-6.2-sol", "gpt-6.1-sol"]);
+  });
+
+  it("has no GPT Sol fallback unless M365_GPT_SOL_FALLBACK_CHAIN is configured", async () => {
+    scripted.queue = [gpt62Refusal];
+    const res = await send("gpt-6.2-sol");
+    expect(res.status).toBe(429);
+    expect((await res.json()).error.code).toBe("priority_access_exhausted");
+    expect(scripted.models).toEqual(["gpt-6.2-sol"]);
   });
 });
 
