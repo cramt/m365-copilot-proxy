@@ -926,6 +926,57 @@ describe("defaultFramingForTone", () => {
     expect(transcriptStyleForVariant("relay_batch").framingTag).toBeNull();
   });
 
+  it("adds registered-skill guidance to relay only when the skill tool is present", () => {
+    const skill: ToolDef = {
+      type: "function",
+      function: {
+        name: "skill",
+        description: "Load an available skill by ID.",
+        parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+      },
+    };
+    const out = formatFencedToolDefinitions([bash, skill], "relay_skill");
+
+    expect(out).toContain("use the provided `skill` tool with that skill's ID");
+    expect(out).toContain("```skill\n<id>\n```");
+    expect(out).toContain("Please don't use your own sandbox tools");
+    expect(out).not.toContain("put as much as you can into one block");
+    expect(transcriptStyleForVariant("relay_skill").framingTag).toBeNull();
+    expect(formatFencedToolDefinitions([bash], "relay_skill")).toBe(formatFencedToolDefinitions([bash], "relay"));
+  });
+
+  it("prioritizes explicitly mentioned and attached skills", () => {
+    const skill: ToolDef = {
+      type: "function",
+      function: {
+        name: "skill",
+        description: "Load a registered skill.",
+        parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+      },
+    };
+    const output = formatFencedToolDefinitions([bash, skill], "relay_skill_explicit");
+    expect(output).toContain("registered skill in natural language");
+    expect(output).toContain("@skill-id");
+    expect(output).toContain("$skill-id");
+    expect(output).toContain("$HOME or $PATH");
+    expect(output).toContain("already supplied complete instructions");
+    expect(output).toContain("client-provided skill loader");
+    expect(output).toContain("terminal relay applies to shell execution");
+    expect(output).toContain("Use client-provided tools directly");
+    expect(output).toContain("web search, repository search, and skill loading");
+    expect(output).toContain("Do not substitute shell commands or scripts");
+    expect(output).toContain("prerequisites, required inputs, and execution constraints");
+    expect(output).not.toContain("issue number");
+    expect(output).not.toContain("owner/repository");
+    expect(output).toContain("Please don't use your own sandbox tools");
+    expect(output).toContain("```skill\n<id>\n```");
+    expect(output).toContain("If a requested skill is unavailable");
+    expect(formatFencedToolDefinitions([bash], "relay_skill_explicit")).toBe(
+      formatFencedToolDefinitions([bash], "relay"),
+    );
+    expect(transcriptStyleForVariant("relay_skill_explicit").framingTag).toBeNull();
+  });
+
   it("asks for batching only when there's a shell to batch in — otherwise it is relay (§25 H25b)", () => {
     // Shell-less, "a script can look at the files…" read as a request only its
     // own sandbox could meet: Sonnet 4.6 3/7 vs relay 6/6.

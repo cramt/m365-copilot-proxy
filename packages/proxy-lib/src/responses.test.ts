@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { formatMessages, parseToolCalls } from "@m365-copilot/core";
 import { CODEX_BRIEF, ResponsesRequest, codexCatalog, isCodexClient, responsesEvents, responsesToChat } from "./responses.js";
 
 // The chat handler's stream, as handleChatCompletion sends it: a role chunk, deltas, the finish chunk with usage.
@@ -108,6 +109,58 @@ describe("responsesToChat", () => {
       { role: "user", content: "<permissions instructions>network on</permissions instructions>" },
       { role: "user", content: "Now test it." },
     ]);
+  });
+
+  it("preserves OpenCode's registered-skill catalog and skill tool in the M365 prompt", () => {
+    const skillCatalog = [
+      "<available_skills>",
+      "skill: pdf — Read, create, and edit PDF files.",
+      "skill: m365-proxy — Manage the local M365 proxy.",
+      "</available_skills>",
+      "When a registered skill applies, load it with the skill tool.",
+    ].join("\n");
+    const skillTool = {
+      type: "function",
+      name: "skill",
+      description: "Load the instructions and resources for an available skill.",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+      },
+    };
+    const { chat } = responsesToChat(ResponsesRequest.parse({
+      model: "gpt-6.2-sol",
+      instructions: skillCatalog,
+      input: [{ type: "message", role: "user", content: "Inspect this PDF." }],
+      tools: [skillTool],
+    }));
+
+    expect(chat.messages[0]).toEqual({ role: "system", content: skillCatalog });
+    expect(chat.tools).toEqual([{
+      type: "function",
+      function: {
+        name: "skill",
+        description: skillTool.description,
+        parameters: skillTool.parameters,
+      },
+    }]);
+
+    const prompt = formatMessages(chat.messages, chat.tools, undefined, undefined, "relay");
+    expect(prompt).toContain(skillCatalog);
+    expect(prompt).toContain("```skill\n<id>\n```");
+    expect(prompt).toContain("<harness_system_prompt>");
+    expect(prompt).toContain("I'd like you to guide me through this from my terminal");
+
+    const skillPrompt = formatMessages(chat.messages, chat.tools, undefined, undefined, "relay_skill");
+    expect(skillPrompt).toContain(skillCatalog);
+    expect(skillPrompt).toContain("use the provided `skill` tool");
+    expect(skillPrompt).toContain("guide me through this from my terminal");
+
+    const parsed = parseToolCalls("```skill\nm365-proxy\n```", chat.tools);
+    expect(parsed.toolCalls).toHaveLength(1);
+    expect(parsed.toolCalls[0].function.name).toBe("skill");
+    expect(JSON.parse(parsed.toolCalls[0].function.arguments)).toEqual({ id: "m365-proxy" });
   });
 
   it("passes an image a tool returned on as an image part", () => {

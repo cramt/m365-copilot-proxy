@@ -408,6 +408,7 @@ Sonnet 5.5, which has the same sandbox and a metered budget (80/day) — §26.
   **Cost:** ~12 fresh threads per arm; ~190 threads in one day tripped `PerUserThrottled` (F40),
   so run at most ~8 arms per account per day.
 
+
 ---
 
 ## Adding an experiment
