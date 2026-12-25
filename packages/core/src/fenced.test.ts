@@ -955,17 +955,21 @@ describe("defaultFramingForTone", () => {
       },
     };
     const output = formatFencedToolDefinitions([bash, skill], "relay_skill_explicit");
-    expect(output).toContain("use the dev-deliver skill");
+    expect(output).toContain("registered skill in natural language");
     expect(output).toContain("@skill-id");
     expect(output).toContain("$skill-id");
     expect(output).toContain("$HOME or $PATH");
-    expect(output).toContain("<skill_content>");
-    expect(output).toContain("call skill with the exact ID as your first action");
-    expect(output).toContain("Missing or incomplete required input means stop and ask");
+    expect(output).toContain("already supplied complete instructions");
+    expect(output).toContain("client-provided skill loader");
+    expect(output).toContain("prerequisites, required inputs, and execution constraints");
     expect(output).not.toContain("issue number");
     expect(output).not.toContain("owner/repository");
     expect(output).toContain("Please don't use your own sandbox tools");
     expect(output).toContain("```skill\n<id>\n```");
+    expect(output).toContain("If a requested skill is unavailable");
+    expect(formatFencedToolDefinitions([bash], "relay_skill_explicit")).toBe(
+      formatFencedToolDefinitions([bash], "relay"),
+    );
     expect(transcriptStyleForVariant("relay_skill_explicit").framingTag).toBeNull();
   });
 

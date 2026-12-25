@@ -1218,18 +1218,21 @@ ${toolsBlock(tools)}`;
     return relay.replace(definitions, `${skillNote}\n\n${definitions}`);
   },
 
-  // Experimental: explicit registered-skill references take precedence over other tools.
-  // Attached skill instructions take precedence without an unnecessary reload.
+  // Explicit registered-skill requests take precedence when a loader is provided.
+  // Pre-attached instructions remain authoritative without a redundant load.
   relay_skill_explicit(tools) {
     const relay = FRAMING_VARIANTS.relay(tools);
     const definitions = toolsBlock(tools);
+    const hasLoader = tools.some((tool) => tool.function.name === "skill");
+    if (!hasLoader) return relay;
     const instruction = [
-      "Before using shell, filesystem, GitHub, or other tools, resolve explicit skill requests.",
-      "An explicit request includes a registered skill ID written in prose (for example, use the dev-deliver skill), @skill-id, or $skill-id.",
-      "Match the exact ID against <available_skills>; do not treat unrelated variable names such as $HOME or $PATH as skills.",
-      "If complete instructions for that skill are already present in a <skill_content> block, follow those instructions immediately without reloading.",
-      "Otherwise, if the registered skill tool is available, call skill with the exact ID as your first action.",
-      "Apply every required input gate before repository inspection or any other action. Missing or incomplete required input means stop and ask.",
+      "Before using unrelated tools, resolve explicit requests for registered agent skills.",
+      "A request may name a registered skill in natural language or use @skill-id or $skill-id.",
+      "Match the exact identifier against the client-provided skill registry; ordinary variables such as $HOME or $PATH are not skill requests.",
+      "If the client has already supplied complete instructions for the requested skill, follow them without loading the skill again.",
+      "Otherwise, use the client-provided skill loader to load the exact registered skill before proceeding.",
+      "Follow the selected skill's prerequisites, required inputs, and execution constraints before taking other actions.",
+      "If a requested skill is unavailable, explain the limitation rather than substituting an unrelated skill.",
     ].join("\n");
     return relay.replace(definitions, `${instruction}\n\n${definitions}`);
   },
