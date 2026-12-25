@@ -408,14 +408,6 @@ Sonnet 5.5, which has the same sandbox and a metered budget (80/day) — §26.
   **Cost:** ~12 fresh threads per arm; ~190 threads in one day tripped `PerUserThrottled` (F40),
   so run at most ~8 arms per account per day.
 
-### E-SKILL — Explicit registered-skill selection (hypotheses §78 H78a)
-
-- **Hypothesis:** `relay_skill_explicit` makes GPT-6.1 Sol select an explicitly named registered skill before unrelated tools, and follow a complete skill already attached by the harness without calling `skill` again.
-- **Run:** Use OpenCode v2.5.1 with the same model and toolset. Compare `relay` with `relay_skill_explicit`, sequentially, using fresh-session prompts: `Use the dev-deliver skill. Input: 1`, `@dev-deliver 1`, and `$dev-deliver 1`. Also test one T3 Code request where `dev-deliver` is pre-attached. Do not run these concurrently; pause if M365 reports throttling.
-- **Read:** For unattached requests, the first tool call must be `skill` with ID `dev-deliver`, followed by the skill's required gate and no premature shell/GitHub calls. For a pre-attached skill, no reload is required, but the model must follow its gate before other tools. A throttled turn is inconclusive, not a fail/pass.
-- **Negative controls:** Prompts involving ordinary `$HOME`/`$PATH` variables and a non-skill task must not invoke a skill spuriously. Repeat with unrelated skills before generalizing.
-- **Cost:** At least four fresh conversations for one initial run (three direct forms plus one T3 Code case); pace generously to avoid the account's thread-rate throttle. Stop on the first `PerUserThrottled` response.
-
 ---
 
 ## Adding an experiment
