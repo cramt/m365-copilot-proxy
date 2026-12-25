@@ -10160,3 +10160,15 @@ restatement pattern StreamHub has sent since §40 F107.
   the other 11,275 turns. Live verification on `claude-opus-5.5` confirmed unstreamed short replies, a
   streamed 4-line reply where `isLastUpdate` stripped `[idx]:\n    ` while the re-sent delta kept it, and a
   tool-agent (`3PDeclarativeAgent`) `bash` tool call.
+
+## 78. Dec 25 2026 — Explicit registered-skill references in OpenCode prompts
+
+### H78a — skill-aware relay framing improves explicit skill selection (🟡 small sample)
+
+**Hypothesis:** For GPT-6.1 Sol behind OpenCode's fenced-tool proxy, a generic instruction to resolve explicit registered-skill references before other tools improves skill use for prose, `@skill-id`, and `$skill-id`, and respects already-attached skill instructions without a redundant reload.
+
+**Observed, OpenCode v2.5.1 / `m365/gpt-6.1-sol`:** With baseline `relay`, direct `$dev-deliver 1` and `@dev-deliver 1` each led to shell calls instead of loading the skill; prose naming the skill and an explicit instruction to call the skill tool passed. With experimental `relay_skill_explicit`, direct `$dev-deliver 1`, `@dev-deliver 1`, and prose naming the skill each called `skill` first, made no shell calls, and followed the skill's current input gate (one run per form). A T3 Code run with the skill already attached also followed its gate without tool calls (one run). `relay_skill`'s `$` arm was inconclusive after account-level `PerUserThrottled` retries. The later focused `relay_skill_explicit` tests passed after the throttle cleared.
+
+**Caveats:** This is a task/model-specific, n=1-per-form live result, not a general reliability estimate. The three framings alter prompt text only; no native skill semantics are added. The generic framing must defer workflow-specific rules to the invoked/attached skill. It must not encode `dev-deliver`'s issue-reference policy.
+
+**Falsification / next test:** On a rested account, repeat the three explicit-reference forms with at least two unrelated registered skills and fresh sessions; test attached instructions separately from tool loading. Include ordinary `$HOME`/`$PATH` requests and non-skill tasks. Falsify if explicit references still use unrelated tools before the skill, or if normal variable/task prompts spuriously select skills. Do not promote this to `prompt-engineering.md` or a model-wide default until repeated real-harness results show no regression.
