@@ -828,6 +828,8 @@ const TRANSCRIPT_STYLES: Record<string, TranscriptStyle> = {
   honest: USER_VOICE_STYLE,
   terse_user: USER_VOICE_STYLE,
   relay: USER_VOICE_STYLE,
+  relay_skill: USER_VOICE_STYLE,
+  relay_skill_explicit: USER_VOICE_STYLE,
   relay_batch: USER_VOICE_STYLE,
 };
 export function transcriptStyleForVariant(variant: string): TranscriptStyle {
@@ -1206,6 +1208,31 @@ Each time you want something run or looked at, ${blockRequest(`the command in a 
 ${toolsBlock(tools)}`;
   },
 
+  // `relay_skill` retains relay's tested sandbox routing but describes OpenCode's
+  // registered-skill path instead of asking the model to find skill files.
+  relay_skill(tools) {
+    const relay = FRAMING_VARIANTS.relay(tools);
+    if (!tools.some((tool) => tool.function.name === "skill")) return relay;
+    const definitions = toolsBlock(tools);
+    const skillNote = "When an <available_skills> list is included in the harness instructions and a listed skill clearly applies, use the provided `skill` tool with that skill's ID to load its instructions. Do not search the filesystem to rediscover registered skill files.";
+    return relay.replace(definitions, `${skillNote}\n\n${definitions}`);
+  },
+
+  // Experimental: explicit registered-skill references take precedence over other tools.
+  // Attached skill instructions take precedence without an unnecessary reload.
+  relay_skill_explicit(tools) {
+    const relay = FRAMING_VARIANTS.relay(tools);
+    const definitions = toolsBlock(tools);
+    const instruction = [
+      "Before using shell, filesystem, GitHub, or other tools, resolve explicit skill requests.",
+      "An explicit request includes a registered skill ID written in prose (for example, use the dev-deliver skill), @skill-id, or $skill-id.",
+      "Match the exact ID against <available_skills>; do not treat unrelated variable names such as $HOME or $PATH as skills.",
+      "If complete instructions for that skill are already present in a <skill_content> block, follow those instructions immediately without reloading.",
+      "Otherwise, if the registered skill tool is available, call skill with the exact ID as your first action.",
+      "Apply every required input gate before repository inspection or any other action. Missing or incomplete required input means stop and ask.",
+    ].join("\n");
+    return relay.replace(definitions, `${instruction}\n\n${definitions}`);
+  },
   // Turn-saving relay (issue #18). Opus 5.5's priority-access budget counts
   // TURNS (§24 F55). `relay_batch` — relay asking outright for as much as fits
   // in each block — is the default for Claude_Opus (2.30 turns per bench task
