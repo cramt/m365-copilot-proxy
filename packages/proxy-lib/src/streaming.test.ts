@@ -3187,6 +3187,10 @@ describe("Priority access (Opus 5.5, Sonnet 5.5): OutOfCredits, remembering it, 
     const res = await handleChatCompletion(body, pool);
     const text = await res.text();
     expect(text).toContain("Hello from 4.8");
+    const chunks = text.split("\n").filter(line => line.startsWith("data: {")).map(line => JSON.parse(line.slice(6)));
+    expect(chunks[0].model).toBe("claude-opus");
+    expect(chunks.find(c => c.choices[0]?.delta.content)?.model).toBe("claude-opus-4.8");
+    expect(chunks.at(-1).model).toBe("claude-opus-4.8");
     expect(text).not.toContain("priority access");
     expect(scripted.models).toEqual(["claude-opus", "claude-opus-4.8"]);
   });

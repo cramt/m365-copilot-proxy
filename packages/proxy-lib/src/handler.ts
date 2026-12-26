@@ -2459,7 +2459,8 @@ export async function handleChatCompletion(
     async start(controller) {
       const enc = new TextEncoder();
       const send = (obj: unknown) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
-      const base = { id: completionId, object: "chat.completion.chunk", created, model: responseModel() };
+      // A priority-access fallback can switch models after the initial role chunk.
+      const base = { id: completionId, object: "chat.completion.chunk", created, get model() { return responseModel(); } };
       send({ ...base, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
       // Keepalive: a REAL empty-delta chunk, not an SSE comment. Agents that track
       // stream liveness by data chunks (e.g. Hermes: comments don't reset its
