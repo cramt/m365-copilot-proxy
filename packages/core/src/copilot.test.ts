@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import {
   AGENT_CLAUDE_TONES,
   AGENTLESS_TOOL_TONES,
@@ -414,7 +414,6 @@ describe("GPT-6.2 (§71)", () => {
     expect(getScenarioForModel("gpt-6.2")).toEqual(PAID);
     expect(getScenarioForTone("Gpt_62_Chat")).toEqual(PAID);
     expect(meteredBudgetOf("gpt-6.2")).toBeNull();
-    expect(priorityAccessFallbackModel("gpt-6.2")).toBeNull();
     // The other GPT-6.2 tones (§72) and GPT-6.3 Astra (§73) also route on the paid scenario.
     expect(getScenarioForModel("gpt-6.2-sol")).toEqual(PAID);
     expect(getScenarioForModel("gpt-6.2-astra")).toEqual(PAID);
@@ -454,7 +453,6 @@ describe("MAI Flash (§76)", () => {
     expect(getScenarioForModel("mai-auto")).toEqual(INCLUDED);
     expect(getScenarioForTone("Mai_Auto")).toEqual(INCLUDED);
     expect(meteredBudgetOf("mai-flash")).toBeNull();
-    expect(priorityAccessFallbackModel("mai-flash")).toBeNull();
   });
 
   it("sends its tool requests with the agent on Chathub and agent-less on StreamHub", () => {
@@ -560,6 +558,15 @@ describe("Opus routing", () => {
     process.env.M365_SCENARIO = "OfficeWebPaidCopilot";
     expect(meteredBudgetOf("claude-sonnet")).toBe("sonnet-5.5");
     delete process.env.M365_SCENARIO;
+  });
+
+  it.each(["gpt-6.2", "mai-flash"])("accepts %s as the Opus fallback", (model) => {
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", model);
+    try {
+      expect(priorityAccessFallbackModel("opus")).toBe(model);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reads each budget's fallback env var, and refuses a metered model as the fallback", () => {
