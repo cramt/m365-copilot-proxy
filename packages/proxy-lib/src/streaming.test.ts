@@ -2132,7 +2132,7 @@ describe("M365_AVOID_THROTTLING holds a turn it would have to wait too long for"
 
   it("hands run() the same wait for its reconnect's turn (#77)", async () => {
     scripted.result = null;
-    scripted.queue = [];
+    scripted.queue = [{ fullText: "Hello" }];
     scripted.awaitTurnBudgetCalls = [];
     scripted.budgetWaits = [];
     const ac = new AbortController();
@@ -3610,6 +3610,8 @@ describe("Claude Code and Codex behind copilot-api", () => {
 
   it("keeps the error chunk for other clients", async () => {
     scripted.queue = [];
+    scripted.deltas = [];
+    scripted.fullText = "";
     scripted.result = { value: "Throttled", errorCode: "PerUserThrottled", message: "Try again later." };
     const { content, errors } = await streamAs("OpenAI/JS 5.1.0", "throttled for pi");
     scripted.result = null;
