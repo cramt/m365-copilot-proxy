@@ -344,6 +344,14 @@ describe("a tool call the proxy can't read", () => {
     expect(msg.content).toBe("Let me look at the files.");
   });
 
+  it("keeps the lead-in to the damaged call after an example block (#198)", async () => {
+    const first = "The script prints this:\n```python\nprint(1)\n```\nRunning it:\n```bash\npython demo.py";
+    const msg = await ask([first, "Here it is again.\n```bash\npython demo.py\n```"]);
+    expect(scripted.texts).toHaveLength(2);
+    expect(msg.content).toBe("Running it:");
+    expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "python demo.py" });
+  });
+
   it("asks once: when the answer can't be read either, the first reply goes out as text", async () => {
     const msg = await ask([UNCLOSED, "Sorry, here it is:\n```bash\nls -la", "```bash\nls\n```"]);
     expect(msg.tool_calls).toBeUndefined();
@@ -1420,6 +1428,15 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe('echo "Hello, world!"');
       // The text beside the call is the first reply's, up to its first fence: the answer to the note talks to the proxy.
       expect(msg.content).toBe("To write a fenced code block in Markdown, wrap your code with triple backticks:");
+    });
+
+    it(`uses the prose before the edit missing its markers after an example (#198), stream=${stream}`, async () => {
+      const edit = { type: "function" as const, function: { name: "str_replace", parameters: { type: "object", properties: { path: { type: "string" }, old_str: { type: "string" }, new_str: { type: "string" } } } } };
+      const first = "Here is the file:\n```text\nold\n```\nI'll edit it.\n```str_replace\npath: a.ts\nold\nnew\n```";
+      const again = "```str_replace\npath: a.ts\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```";
+      const msg = await ask([first, again], stream, [edit]);
+      expect(msg.content).toBe("I'll edit it.");
+      expect(msg.tool_calls[0].function.name).toBe("str_replace");
     });
 
     it(`asks about such an example when the answer's block never closed, and when the answer quotes a <tool_response>, stream=${stream}`, async () => {
