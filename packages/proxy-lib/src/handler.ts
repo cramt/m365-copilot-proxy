@@ -2143,7 +2143,9 @@ export async function handleChatCompletion(
       // the first reply had beside the block in question is then not passed on: its
       // result would go to a conversation that never made that call. The fresh
       // conversation's reply is the model's reply to the request (§69 F194).
-      const moved = parsed.hasToolCalls && session.conversationId !== askedIn;
+      // Even if the first reply had no readable call, its text belongs to
+      // the old conversation and must not replace or introduce the new reply.
+      const moved = session.conversationId !== askedIn;
       releaseReasoning(reread.parsed.hasToolCalls || moved);
       if (reread.parsed.hasToolCalls && !moved) {
         // The call is the answer's. For a block that read two ways, the text
@@ -2166,7 +2168,7 @@ export async function handleChatCompletion(
         ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = reread);
         if (agreed.length > 0) parsed = { ...parsed, toolCalls: [...agreed, ...parsed.toolCalls.filter((again) => !agreed.some((call) => sameCall(call, again)))] };
       } else if (moved) {
-        log.info("The question's turn was re-sent in a fresh conversation — passing on that conversation's reply, and not the first reply's call");
+        log.info("The question's turn was re-sent in a fresh conversation — passing on that conversation's reply");
         saidIn = reread.raw;
         saidAhead = reread.ahead;
         ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = reread);
