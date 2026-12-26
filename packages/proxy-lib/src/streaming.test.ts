@@ -471,6 +471,18 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
   }
 
   for (const stream of [false, true]) {
+    it(`uses the fresh conversation's text after a failed re-ask for an unclosed call (#194), stream=${stream}`, async () => {
+      const first = "I'll list the files.\n\n```bash\nls";
+      const failed = { fullText: "", messageType: "Disengaged" };
+      const prose = await ask([first, failed, "No files found."], stream);
+      expect(prose.content).toBe("No files found.");
+      expect(prose.tool_calls ?? []).toHaveLength(0);
+
+      const call = await ask([first, failed, "Checking the directory.\n\n```bash\npwd\n```"], stream);
+      expect(call.content).toBe("Checking the directory.");
+      expect(JSON.parse(call.tool_calls[0].function.arguments)).toEqual({ command: "pwd" });
+    });
+
     for (const setting of ["flag", "variant"]) {
       it(`handles reply-only and mixed fences with ${setting}, stream=${stream}`, async () => {
         vi.stubEnv(setting === "flag" ? "M365_INJECT_REPLY_TOOL" : "M365_FRAMING_VARIANT", setting === "flag" ? "1" : "reply_tool");
