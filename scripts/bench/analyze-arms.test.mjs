@@ -96,6 +96,25 @@ describe("analyze-arms", () => {
     expect(convs.map((c) => [...c.cids])).toEqual([["code-0a"], ["code-0b"]]);
   });
 
+  it("counts Code retries and Cowork turns as agent-less and keeps the new session", () => {
+    const log = [
+      "[handler] Chat completion: model=opus (code), mode=full, chars=6345, cid=code-0a",
+      '[aether] run: code model=opus-5.5 effort=max, turn=0, session=code-0a, text="…" (6345 chars)',
+      "[aether] Agent runtime run failed: stream_closed",
+      "[handler] Upstream InternalError — re-sending the whole request in a fresh conversation",
+      '[aether] run: code model=opus-5.5 effort=max, turn=0, session=code-0b, text="…" (6345 chars)',
+      "[handler] Chat completion: model=opus (cowork), mode=full, chars=400000, cid=cc03",
+      '[aether] run: cowork model=opus-5.5, turn=0, session=cc03, text="…" (400000 chars)',
+      "[aether] Agent runtime run failed: engine.v2_refusal (too long)",
+    ].join("\n");
+    const [code, cowork] = conversations(log);
+    expect(code.runs).toEqual([false, false]);
+    expect([...code.cids]).toEqual(["code-0a", "code-0b"]);
+    expect(code.internalError).toBe(1);
+    expect(cowork.runs).toEqual([false]);
+    expect(cowork.internalError).toBe(0);
+  });
+
   it("links a StreamHub turn's frame file through the cid in its subscribe frame", () => {
     const dir = mkdtempSync(join(tmpdir(), "arm-"));
     const cid = "0f3c2a1b-1111-4222-8333-944455556666";

@@ -153,6 +153,7 @@ export function conversations(log) {
   const convs = [];
   let cur = null;
   let resend = false;
+  let runtimeChars = 0;
   for (const line of log.split("\n")) {
     // The handler logs `chars=` (a full request) and `parts=` (a request sent
     // in parts) between `mode=` and `cid=`. A Code-backend cid is `code-<uuid>`,
@@ -170,6 +171,15 @@ export function conversations(log) {
     if ((m = line.match(/\[model\] run: model=\S+, agent=(\S+?), turn=\d+, sid=\S+, cid=([0-9a-f-]+)/))) {
       cur.runs.push(m[1] !== "none");
       cur.cids.add(m[2]);
+    } else if ((m = line.match(/\[aether\] run: (?:code|cowork) model=[^,]+, turn=\d+, session=([^,\s]+)/))) {
+      // Neither runtime sends the tool agent. A retry can change the session
+      // without another Chat completion line from the handler.
+      cur.runs.push(false);
+      cur.cids.add(m[1]);
+      runtimeChars = Number(line.match(/\((\d+) chars\)\s*$/)?.[1] ?? 0);
+    } else if ((m = line.match(/\[aether\] Agent runtime run failed: (\S+)/))) {
+      // As in aether.ts runtimeFailure, a long-prompt refusal is InvalidRequest.
+      if (m[1] !== "engine.v2_refusal" || runtimeChars < 400_000) cur.internalError++;
     } else if ((m = line.match(/WS send: .*"clientCorrelationId":"([0-9a-f-]+)"/))) {
       cur.corr.push(m[1]);
     } else if (line.includes("Agent route dead")) cur.fallback++;
