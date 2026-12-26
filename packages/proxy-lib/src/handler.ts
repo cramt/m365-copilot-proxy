@@ -2119,7 +2119,12 @@ export async function handleChatCompletion(
     // the text ahead of the block that it names is what the model wrote ahead of that block. The
     // reply as written is one JSON object, which would go out whole as the text beside the call.
     const unread = twoWays || parsed.hasToolCalls || envFlag("M365_NO_FENCE_RETRY") ? null : unreadableToolCall(outside, body.tools, raw);
-    const unreadable: Asked | null = twoWays ?? (unread && first.jsonAnswer ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) } : unread);
+    // Use the damaged block's position, since an earlier fence may just be
+    // an example. Only slice where the offsets refer to the user's text:
+    // removing synthetic reply blocks can leave the visible prose elsewhere.
+    const unreadable: Asked | null = twoWays ?? (unread && (first.jsonAnswer || outside === raw)
+      ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) }
+      : unread);
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
       text = unreadableCallPrompt(unreadable);
@@ -2147,8 +2152,8 @@ export async function handleChatCompletion(
       releaseReasoning(reread.parsed.hasToolCalls || moved);
       if (reread.parsed.hasToolCalls && !moved) {
         // The call is the answer's. For a block that read two ways, the text
-        // ahead of that block in the first reply is known (parseReply). For a
-        // block that couldn't be read it is looked for there (toolTurnNarration).
+        // ahead of that block in the first reply is known (parseReply). Otherwise
+        // toolTurnNarration uses the known prefix or looks for the block itself.
         // When the answer sends the call that the first reply itself had beside
         // the block in question, the text ahead of that call stays.
         const sameCall = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
