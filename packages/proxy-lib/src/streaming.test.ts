@@ -3216,6 +3216,7 @@ describe("Priority access (Opus 5.5, Sonnet 5.5): OutOfCredits, remembering it, 
     expect(usage.x_m365_gpt61sol_weekly_remaining).toBe(69);
     expect(usage.x_m365_gpt62sol_daily_remaining).toBe(39);
     expect(usage.x_m365_gpt62sol_weekly_remaining).toBe(71);
+    expect(Object.keys(usage).filter((k) => k.includes("word"))).toEqual([]); // the map's `…Word` keys are Word's agent's
     expect(usage.x_m365_opus_daily_remaining).toBeUndefined();
     expect(usage.x_m365_gpt63astra_daily_remaining).toBeUndefined();
   });

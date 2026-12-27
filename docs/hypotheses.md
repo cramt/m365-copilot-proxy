@@ -7996,6 +7996,7 @@ PowerShell…"), and all 5 calls came through, as in every arm.
 `Magic` (the web client's "Auto", §63 F179), and prints the turn's `throttling.metering` map: the budgets
 in `METERED_BUDGETS` as a table, every other key as a list. Its numbers equal the allowances before its
 own turn only if a `Magic` turn lowers no key; for the same reason §62 F173 read it with `Gpt_5_5_Chat` turns.
+(It now sends `Grok_Auto` in place of `Magic`: §78 F237.)
 
 `scripts/metering-probe.mjs`, the probe F173 ran, is removed. `docs/experiments.md` E-METER now takes its
 readings with `metering.mjs` and sends its StreamHub turns through the proxy.

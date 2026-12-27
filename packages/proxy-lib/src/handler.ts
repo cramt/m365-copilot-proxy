@@ -2612,7 +2612,10 @@ function buildUsage(
   // `x_m365_opus_*` for Opus 5.5, `x_m365_sonnet55_*` for Sonnet 5.5,
   // `x_m365_gpt61sol_*` for GPT-6.1 Sol, `x_m365_gpt62sol_*` for GPT-6.2 Sol,
   // `x_m365_gpt63astra_*` for GPT-6.3 Astra (a non-premium account's map, §70).
-  for (const [budget, { usageKey }] of Object.entries(METERED_BUDGETS)) {
+  // The allowances of Word's Copilot agent are in Chathub's maps too, and a
+  // response of the `chat` backend names that backend's only.
+  for (const [budget, { usageKey, app }] of Object.entries(METERED_BUDGETS)) {
+    if (app) continue;
     const left = meteredAllowance(metering, budget as MeteredBudget);
     if (left?.daily !== undefined) base[`x_m365_${usageKey}_daily_remaining`] = left.daily;
     if (left?.weekly !== undefined) base[`x_m365_${usageKey}_weekly_remaining`] = left.weekly;

@@ -1273,10 +1273,14 @@ export class CopilotSession {
       const noteThrottling = (t: any) => {
         throttleInfo = { current: t.numUserMessagesInConversation, max: t.maxNumUserMessagesInConversation };
         metering = parseMetering(t.metering);
-        for (const [budget, { label }] of Object.entries(METERED_BUDGETS)) {
+        const ofApps: string[] = [];
+        for (const [budget, { label, app }] of Object.entries(METERED_BUDGETS)) {
           const left = meteredAllowance(metering, budget as MeteredBudget);
-          if (left) log.info(`${label} priority access left: ${left.daily ?? "?"} today, ${left.weekly ?? "?"} this week`);
+          if (!left) continue;
+          if (app) ofApps.push(`${label}: ${left.daily ?? "?"}, ${left.weekly ?? "?"}`);
+          else log.info(`${label} priority access left: ${left.daily ?? "?"} today, ${left.weekly ?? "?"} this week`);
         }
+        if (ofApps.length) log.info(`Left of the Office apps' allowances, today and this week: ${ofApps.join("; ")}`);
       };
 
       // A chain-of-thought snapshot (an update's, or the final item's restatement).

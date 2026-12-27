@@ -76,7 +76,9 @@ export {
   PAID_SCENARIO_TONES,
   PAID_SCENARIO_MODELS,
   INCLUDED_SCENARIO_MODELS,
+  METERING_ROUTE,
   type ScenarioRouting,
+  type TurnRoute,
   type CopilotStream,
   type CapturedImage,
 } from "./copilot.js";
@@ -94,6 +96,7 @@ export {
   resetPriorityAccessState,
   DAILY_TURN_LIMIT_KEY,
   type MeteredBudget,
+  type MeteredBudgetKeys,
   type PriorityAccessExhaustion,
   type PriorityAccessWindow,
 } from "./priority-access.js";

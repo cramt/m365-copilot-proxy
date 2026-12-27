@@ -716,9 +716,12 @@ ran into; a shorter prompt doesn't help. Both budgets reset at **midnight UTC**,
 What the proxy does about it:
 - **Shows the budget:** every `claude-opus` response carries `usage.x_m365_opus_daily_remaining` and
   `usage.x_m365_opus_weekly_remaining`. To read them without a `claude-opus` request, run
-  `node scripts/metering.mjs` inside `nix develop`: it prints the Opus, Sonnet 5.5, GPT-6.1 Sol and
-  GPT-6.2 Sol budgets, and every other allowance M365 reports for the account, from one Chathub turn on
-  the `Magic` tone, which lowers none of them.
+  `node scripts/metering.mjs` inside `nix develop`: it prints the budgets that the account has (Opus,
+  Sonnet 5.5, GPT-6.1 Sol, GPT-6.2 Sol and those of Word's Copilot agent) and every other allowance M365
+  reports for it. It sends one Chathub turn, on the `Grok_Auto` tone. No model answers that turn and it
+  lowers none of them, but it counts towards the account's throttle as any turn does: with
+  `M365_AVOID_THROTTLING=1` the script waits for the turn budget first, and sends no turn when it would
+  have to wait longer than 15 minutes.
 - **Says when it's used up:** M365 ends the turn with a refusal (*"You've used your available priority
   access to the Opus model for today…"*), which the proxy turns into **HTTP 429**
   (`code: priority_access_exhausted`, `param: day|week`) with a `Retry-After` to the reset — on the

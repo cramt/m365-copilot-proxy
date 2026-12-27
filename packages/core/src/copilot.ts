@@ -729,6 +729,21 @@ export function workIqEnabled(): boolean {
 /** The included scenario: the one a non-premium account is served under. */
 export const INCLUDED_SCENARIO = DEFAULT_SCENARIO;
 
+/** A tone and the connection a turn on it goes out on. */
+export interface TurnRoute extends ScenarioRouting {
+  tone: string;
+  transport: Transport;
+}
+
+/**
+ * The route of a turn sent for its metering map alone (scripts/metering.mjs):
+ * the paid scenario, whose maps have every key of the account, over Chathub, since
+ * StreamHub's turns carry no map, on a tone that no model answers there. M365
+ * refuses the turn itself (`contentOrigin: "BotConnection"`) in about 2 s, and it
+ * lowers no key (2026-12-22, docs/hypotheses.md §78 F237).
+ */
+export const METERING_ROUTE: TurnRoute = { tone: "Grok_Auto", transport: "chathub", scenario: PAID_SCENARIO, licenseType: PAID_LICENSE_TYPE };
+
 /**
  * The transport and `scenario`/`licenseType` pair a turn for this model goes
  * out under: StreamHub's pair (`getStreamHubScenario`) under
