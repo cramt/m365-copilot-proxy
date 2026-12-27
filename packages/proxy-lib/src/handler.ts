@@ -2601,10 +2601,12 @@ export async function handleChatCompletion(
   // and the reply.
   let promptTokens: number | undefined;
   // The output limit the client asked for. An answer at the output ceiling ends as
-  // "length" and reports this limit as reached: pi reads a "length" stop below its
-  // limit as a context overflow, drops the answer and compacts, and with nothing to
-  // compact it ends with no answer at all (exit 0, empty output, under `pi -p`).
-  // M365_REPORT_USAGE=0 keeps its zeros: pi then still drops such answers.
+  // "length" and reports this limit as reached: pi reads a "length" stop below the
+  // model's `maxTokens` as a context overflow, drops the answer and compacts, and with
+  // nothing to compact it ends with no answer at all (exit 0, empty output, under
+  // `pi -p`). pi asks for less than `maxTokens` when its context is nearly full, and the
+  // proxy doesn't know `maxTokens`: pi still drops the answer then, and also under
+  // M365_REPORT_USAGE=0, which keeps its zeros.
   const requestedMax = body.max_completion_tokens ?? body.max_tokens;
   const usage = (reply: string, finish?: "stop" | "length") => {
     const tokens = reportsUsage()
@@ -2613,7 +2615,7 @@ export async function handleChatCompletion(
         completion: estimateTokens(reply),
       }
       : undefined;
-    if (tokens && finish === "length" && requestedMax !== undefined && requestedMax > 0) {
+    if (tokens && finish === "length" && requestedMax && requestedMax > 0) {
       tokens.completion = Math.max(tokens.completion, requestedMax);
     }
     return buildUsage(lastThrottle, lastContentOrigin, lastMessageType, lastScores, lastTurnCount, lastMetering, tokens, requestCredits, officeApp?.backend);

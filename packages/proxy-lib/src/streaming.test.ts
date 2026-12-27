@@ -642,10 +642,11 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       expect((await send(answer(ceiling))).finish).toBe("length");
     });
 
-    // pi reads a "length" stop below its own output limit as a context overflow: it drops the
+    // pi reads a "length" stop below the model's `maxTokens` as a context overflow: it drops the
     // answer, and under `pi -p` it prints nothing (Dec 14 2026, a 12,151-char review lost).
     it.skipIf(!(ceiling >= 100))(`reports the client's output limit as reached on a "length" answer, stream=${stream}`, async () => {
-      const send = async (reply: string, limits: { max_completion_tokens?: number; max_tokens?: number }, askUsage = true) => {
+      vi.stubEnv("M365_REPORT_USAGE", "");
+      const send = async (reply: string, limits: { max_completion_tokens?: number | null; max_tokens?: number }, askUsage = true) => {
         scripted.queue = [{ fullText: reply }];
         const response = await handleChatCompletion(ChatCompletionRequest.parse({
           model: "gpt-5.6-think-deeper", stream, ...limits,
@@ -677,6 +678,11 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       if (stream) expect((await send("A short answer.", { max_completion_tokens: 16384 }, false)).completion).toBeUndefined();
       // No limit asked: the estimate stands.
       expect((await send(long, {})).completion).toBeLessThan(16384);
+      // A limit under the reply's estimate: the estimate is reported.
+      expect((await send(long, { max_tokens: 100 })).completion).toBe(Math.ceil(long.length / 4));
+      // null is no limit; the older name counts then.
+      expect((await send(long, { max_completion_tokens: null })).completion).toBe(Math.ceil(long.length / 4));
+      expect((await send(long, { max_completion_tokens: null, max_tokens: 9000 })).completion).toBe(9000);
       // An answer under the ceiling keeps its estimate.
       const short = await send("A short answer.", { max_completion_tokens: 16384 });
       expect(short.finish).toBe("stop");

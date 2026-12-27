@@ -1432,22 +1432,29 @@ clean-looking truncation. (3) Large inputs are forwarded as-is (no client-side
 chunking added). See "Probe → proxy actions" below.
 
 **Correction (Dec 14 2026): pi does not continue a "length" stop, it drops it.** pi 1.10
-reads a `length` stop whose `usage.output` is under the limit it asked for
-(`max_completion_tokens`, 16384 by default) as a context overflow
-(`isRecoverableLength`): it omits the answer, compacts and retries once. With nothing
-to compact (a one-message `pi -p` run) it ends with **no output, nothing on stderr,
-exit 0**. Seen live: a 12,151-char GPT-6.3 Astra review vanished while 11,653 chars
-the same morning came through; reproduced offline against a fake OpenAI server (0 M365
-turns): `length` + estimated usage → empty; `length` + usage at the asked limit →
-the whole answer, "Response was truncated" on stderr, exit 1, one call. **Fix:** a
-`length` answer reports `completion_tokens` = the client's `max_completion_tokens`
-(or `max_tokens`), the schema keeps `max_completion_tokens`
-(test: "reports the client's output limit as reached"). **Second half (same day, live):** the fix alone still lost a
-39,939-char and a 93,513-char Astra answer, because the user's pi config sets
-`compat.supportsUsageInStreaming: false`: pi sends no `include_usage`, the stream carried no
-usage, and pi recorded 0 output (session file: `stopReason: length`, `usage.output: 0`,
-then a `context_edit` dropping it). A streamed `length` answer now carries its usage even
-unasked.
+reads a `length` stop whose `usage.output` is under the model's `maxTokens` (16384 by
+default) as a context overflow (`isRecoverableLength`): it omits the answer, compacts and
+retries once. With nothing to compact it ends with **no output, nothing on stderr,
+exit 0**. This is not limited to a one-message `pi -p` run: in the review of #213, two
+short prompts with the long answer to the second ended the same way, and a session with
+something to compact spent two more M365 turns, each in a new conversation. Seen live: a
+12,151-char GPT-6.3 Astra review vanished while 11,653 chars the same morning came through;
+reproduced offline against a fake OpenAI server (0 M365 turns): `length` + estimated usage →
+empty; `length` + usage at the asked limit → the whole answer, "Response was truncated" on
+stderr, exit 1, one call. **Fix:** a `length` answer reports `completion_tokens` = the
+request's `max_completion_tokens` (or `max_tokens`) when that is above the estimate, and the
+schema keeps `max_completion_tokens` (test: "reports the client's output limit as reached").
+**Second half (same day, live):** the fix alone still lost a 39,939-char and a 93,513-char
+Astra answer, because `compat.supportsUsageInStreaming: false`, which the README's
+`models.json` and the repo's pi scripts set, makes pi send no `include_usage`: the stream
+carried no usage, and pi recorded 0 output (session file: `stopReason: length`,
+`usage.output: 0`, then a `context_edit` dropping it). A streamed `length` answer now carries
+its usage even unasked. **pi still drops the answer in two cases** (review of #213): when its
+context is nearly full, because it then asks for less than `maxTokens`, which the proxy
+doesn't know (a 383,000-char prompt: `max_completion_tokens` 13,979); and under
+`M365_REPORT_USAGE=0`, unless `M365_OUTPUT_CHAR_CEILING=0` is set too. The Astra answers came
+from `gpt-6.3-astra` on a premium account; their scenario, and whether the tool agent was on,
+were not recorded. See H69e for complete answers above the ceiling.
 
 **Raw data.** `scripts/input-size-out/<ts>/`, `scripts/output-ceiling-out/<ts>/`.
 
@@ -9103,9 +9110,11 @@ scenario): the prediction is falsified. With the option on, the 3 answers are on
 and 18,374 from `claude-opus-4.8` (with the tool agent; 3,085 words; 93 s). On the build of `82177f0`, with
 the option off, the answers to the same request are complete too: 17,128 characters from `claude-sonnet`,
 37,314 from `gpt-5.5-think-deeper` (`Gpt_5_5_Reasoning`, with the tool agent) and 56,249 from `m365-copilot`
-(`magic`, with the tool agent, F9's own tone). The proxy ended each of the 6 as `length`. **Open:** the same
-request on other tones and on the paid scenario, and what a client does with `length` on an answer that is
-complete.
+(`magic`, with the tool agent, F9's own tone). The proxy ended each of the 6 as `length`. Three `gpt-6.3-astra`
+answers of 36,177, 39,939 and 93,513 characters (Dec 14, a premium account, route not recorded) also ended
+above F9's range; whether they were complete was not checked. What pi 1.10 does with `length`: F9's
+correction. **Open:** the same request on other tones and on the paid scenario, and what other clients do
+with `length` on an answer that is complete.
 
 ## 70. Dec 14 2026 — GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`): premium accounts only, no metering key there, and its framing
 
