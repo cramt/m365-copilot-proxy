@@ -326,6 +326,34 @@ describe("fence shapes the models write", () => {
     expect(cmds("```bash\ncat <<<'x' > a\n```Then I will check the file contents.")).toEqual([{ command: "cat <<<'x' > a" }]);
   });
 
+  // #196: a bare fence inside an open heredoc belongs to the heredoc text, not
+  // to the outer tool fence.
+  it("keeps a bare fence inside an open heredoc from cutting off the tool call (#196)", () => {
+    for (const innerFence of ["```", "````"]) {
+      const command = [
+        "cat > SAMPLE.md <<'EOF'",
+        "# Sample",
+        innerFence,
+        "wordcount notes.txt",
+        innerFence,
+        "After the block.",
+        "EOF",
+        "head -3 SAMPLE.md",
+      ].join("\n");
+      const text = `I will create the file.\n\n\`\`\`bash\n${command}\n\`\`\``;
+      expect(cmds(text)).toEqual([{ command }]);
+    }
+    // Truncated heredoc with no closing delimiter must stay unclosed and ask again.
+    const truncated = "```bash\ncat > README.md <<'EOF'\n# Title\n```\nwordcount notes.txt";
+    expect(cmds(truncated)).toEqual([]);
+    expect(unreadableToolFence(truncated, specs)?.name).toBe("bash");
+    // Indented <<-EOF heredoc with a bare fence inside closes cleanly after \tEOF.
+    const dashed = "cat > a.md <<-EOF\n\t# Title\n\t```\n\tline\n\t```\n\tEOF\necho done";
+    expect(cmds(`\`\`\`bash\n${dashed}\n\`\`\``)).toEqual([{ command: dashed }]);
+    // Non-tool blocks still close at a bare fence even if their text contains <<EOF.
+    expect(cmds("```markdown\n<<'EOF'\n```\n```bash\nls\n```")).toEqual([{ command: "ls" }]);
+  });
+
   it("doesn't take a line that reads as prose for an opener, unless it names a tool", () => {
     expect(cmds("```Here is the plan for you\n1. List the files\n```bash\nls -la\n```")).toEqual([{ command: "ls -la" }]);
     expect(cmds("```bash run this one first\nls -la\n```")).toEqual([{ command: "ls -la" }]);
