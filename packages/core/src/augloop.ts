@@ -139,7 +139,7 @@ export interface AugLoopOpenOptions {
 
 async function defaultToken(): Promise<string> {
   const token = await getTokenForScope([AUGLOOP_SCOPE]);
-  if (!token) throw new Error("No token for AugLoop, the service behind the Office apps' Copilot agents. Sign in again.");
+  if (!token) throw new Error("No token for AugLoop, the service behind the Office apps' Copilot agents. Sign in again, or take the app's backend (word) out of M365_BACKENDS.");
   return token;
 }
 

@@ -219,17 +219,30 @@ export {
 } from "./office-agent.js";
 
 export {
+  WORD_AGENT,
+  WORD_CLIENT,
+  WORD_EMPTY_DOCUMENT_HTML,
+  WORD_FLIGHTS,
+  WORD_MODELS,
+} from "./word-agent.js";
+
+export {
   BACKENDS,
   defaultBackend,
   enabledBackends,
+  enabledOfficeAgents,
   formatModelId,
   formatWindow,
+  isRuntimeBackend,
   listModelEntries,
+  officeAgentFor,
   resolveModelRoute,
   runtimeModelFor,
   type Backend,
   type ModelEntry,
   type ModelRoute,
+  type OfficeBackend,
+  type RuntimeBackend,
 } from "./backends.js";
 
 export {

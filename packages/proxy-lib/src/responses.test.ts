@@ -257,6 +257,35 @@ describe("Codex catalog", () => {
     expect(models.map((m) => m.input_modalities)).toEqual([["text", "image"], ["text"], ["text"], ["text", "image"]]);
   });
 
+  it("gives a Word model a window at which Codex compacts before Word's agent puts a summary in the conversation's place, at most the one measured for one turn (§78 F234)", () => {
+    delete process.env.M365_CODEX_CONTEXT_WINDOW;
+    const word = (id: string, model: string, measured?: number) => ({ id, x_m365_backend: "word", x_m365_model: model, ...(measured ? { x_m365_measured_window: measured } : {}) });
+    const { models } = codexCatalog([
+      word("auto(word)", "auto", 620_000),
+      word("claude-opus-5.5(word)", "claude-opus-5.5", 620_000),
+      word("claude-fable-5.2(word)_credit", "claude-fable-5.2"),
+      word("gpt-6.1-sol(word)", "gpt-6.1-sol", 850_000),
+      word("gpt-6.2-sol(word)", "gpt-6.2-sol", 388_000), // no longer turn was tried on it
+    ]);
+    expect(models.map((m) => m.context_window)).toEqual([375_000, 375_000, 375_000, 650_000, 388_000]);
+    // An ID without a backend that M365_DEFAULT_BACKEND sends to Word's agent gets the same one.
+    process.env.M365_DEFAULT_BACKEND = "word";
+    expect(codexCatalog([{ id: "gpt-6.1-sol" }, { id: "gpt-6.2-sol" }]).models.map((m) => m.context_window)).toEqual([650_000, 388_000]);
+    process.env.M365_CODEX_CONTEXT_WINDOW = "300000";
+    expect(codexCatalog([word("auto(word)", "auto", 620_000)]).models[0].context_window).toBe(300_000);
+  });
+
+  it("gives a Word model the levels Word's agent takes, whatever levels the `chat` backend's model of that name has", () => {
+    const [word, chat] = codexCatalog([
+      { id: "claude-sonnet-5(word)", x_m365_backend: "word", x_m365_model: "claude-sonnet-5" },
+      { id: "claude-sonnet-5(chat)_640k", x_m365_backend: "chat", x_m365_model: "claude-sonnet-5", input_modalities: ["text", "image"] },
+    ]).models;
+    const efforts = (m: Record<string, unknown>) => (m.supported_reasoning_levels as { effort: string }[]).map((l) => l.effort);
+    expect(efforts(word)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(efforts(chat)).toEqual(["low", "medium", "high"]);
+    expect(word.input_modalities).toEqual(["text"]);
+  });
+
   it("treats an ID without a backend as M365_DEFAULT_BACKEND sends it", () => {
     process.env.M365_DEFAULT_BACKEND = "cowork";
     const [sonnet, chatOnly] = codexCatalog([{ id: "claude-sonnet-5.5" }, { id: "claude-sonnet-5" }]).models;
