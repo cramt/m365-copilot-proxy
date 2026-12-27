@@ -1113,9 +1113,11 @@ export function textAfterFirstToolCall(
   text: string,
   tools?: ToolDef[],
   from?: { written: string; lineOf: readonly number[]; leftOut: readonly LeftOutBlock[] },
+  // For batches, skip the passed calls and exclude any dropped call blocks.
+  passedCalls?: number,
 ): string {
   if (!tools || tools.length === 0) return "";
-  return (textAfterFirstToolFence(text, buildSpecMap(tools), from?.leftOut, from?.written, from?.lineOf) ?? "").trim();
+  return (textAfterFirstToolFence(text, buildSpecMap(tools), from?.leftOut, from?.written, from?.lineOf, passedCalls) ?? "").trim();
 }
 
 /** Where a reply's first tool call starts and ends, by the parser's own rule

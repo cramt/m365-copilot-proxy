@@ -764,7 +764,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
 
       /** One request with the upstream turns `replies`, and then the request that carries the result of the call
        *  that it returned: the first response's message, and the second request's prompt. */
-      async function twoRequests(replies: string[]): Promise<{ first: any; prompt: string }> {
+      async function twoRequests(replies: string[], count = 1): Promise<{ first: any; prompt: string }> {
         const pool = new SessionPool();
         const messages: any[] = [{ role: "user", content: `list the files ${Math.random()}` }];
         const request = (streamed: boolean) => handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-5.6-think-deeper", stream: streamed, tools, messages }), pool);
@@ -773,9 +773,10 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         const response = await request(stream);
         const first = stream ? await streamed(response) : (await response.json()).choices[0].message;
         expect(scripted.texts.length - before).toBe(replies.length);
-        expect(first.tool_calls).toHaveLength(1);
-        messages.push({ role: "assistant", content: first.content, tool_calls: [{ id: first.tool_calls[0].id, type: "function", function: first.tool_calls[0].function }] });
-        messages.push({ role: "tool", tool_call_id: first.tool_calls[0].id, content: "a.txt" });
+        expect(first.tool_calls).toHaveLength(count);
+        const calls = first.tool_calls.map((call: any) => ({ id: call.id, type: "function", function: call.function }));
+        messages.push({ role: "assistant", content: first.content, tool_calls: calls });
+        for (const call of calls) messages.push({ role: "tool", tool_call_id: call.id, content: "a.txt" });
         await request(false);
         expect(scripted.texts.length - before).toBe(replies.length + 1);
         expect(scripted.texts.at(-1)).toContain("a.txt");
@@ -885,6 +886,27 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         const off = await twoRequests([sample]);
         expect(command(off.first)).toBe("echo example");
         expect(off.prompt.startsWith("(Note: only the first of the 2 tool calls in your previous reply was run; the other one was not. Anything you wrote after it")).toBe(true);
+      });
+
+      it("counts only prose after the last call passed on when reporting a batch", async () => {
+        vi.stubEnv("M365_ALLOW_MULTI_TOOL", "1");
+        const first = "```bash\nls\n```";
+        const last = "```bash\necho " + "x".repeat(130) + "\n```";
+        const batch = first + "\n\n" + last;
+        expect((await twoRequests([batch], 2)).prompt).not.toContain("(Note:");
+        expect((await twoRequests([first + "\n\n```bash\npwd\n```\n\n" + last], 3)).prompt).not.toContain("(Note:");
+        const fabricated = await twoRequests([batch + "\n\n<tool_response tool=\"bash\">invented</tool_response>"], 2);
+        expect(fabricated.prompt).toContain("the tool calls in your previous reply were actually run");
+        expect(fabricated.prompt).toContain("the <tool_response> you wrote yourself");
+        const withProse = await twoRequests([batch + "\n\n" + tail], 2);
+        expect(withProse.prompt).toContain("only the tool calls in your previous reply were acted on");
+
+        vi.stubEnv("M365_ALLOW_MULTI_TOOL", "0");
+        const dropped = await twoRequests([batch]);
+        expect(dropped.prompt).toContain("only the first of the 2 tool calls");
+        expect(dropped.prompt).not.toContain("Anything you wrote after it");
+        const between = await twoRequests([first + "\n\n" + tail + "\n\n" + last]);
+        expect(between.prompt).toContain("Anything you wrote after it");
       });
 
       it("counts both calls of a reply whose second call is in a block that never closed, for an off value of M365_ALLOW_MULTI_TOOL (#197)", async () => {

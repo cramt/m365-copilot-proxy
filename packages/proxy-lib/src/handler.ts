@@ -278,12 +278,15 @@ function replyKey(m: ParsedMessage | undefined): string | null {
  * also when the whole of that reply ran (hypotheses §69 F194).
  */
 const TRAILING_NOTE_CHARS = 120;
-export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number, trailingChars = 0, afterQuestion = false): string | null {
+export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number, trailingChars = 0, afterQuestion = false, passedCalls = 1): string | null {
   const reply = afterQuestion ? "your reply before that note" : "your previous reply";
   // Each note starts with "only": after a question it follows the sentence about the block that was asked about.
   const only = (rest: string): string =>
     afterQuestion ? `(Note: the tool block that the last note asked about was not run. Only ${rest}` : `(Note: only ${rest}`;
   if (fabricated) {
+    if (passedCalls > 1) {
+      return only(`the tool calls in ${reply} were actually run. Disregard the <tool_response> you wrote yourself. Here are the real outputs:)`);
+    }
     return only(`the first tool call in ${reply} was actually run. Everything you wrote after it, including the <tool_response> you wrote yourself, did not happen. Here is the real output of that first call:)`);
   }
   const speculated = trailingChars >= TRAILING_NOTE_CHARS;
@@ -291,6 +294,12 @@ export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number,
     const rest = droppedCalls === 1 ? "the other one was not" : `the other ${droppedCalls} were not`;
     const tail = speculated ? " Anything you wrote after it was written before its result existed." : "";
     return only(`the first of the ${droppedCalls + 1} tool calls in ${reply} was run; ${rest}.${tail} Here is the real output of the first one:)`);
+  }
+  if (passedCalls > 1) {
+    if (speculated) {
+      return only(`the tool calls in ${reply} were acted on. Anything you wrote after the last call was written before the results existed. Here are the real outputs:)`);
+    }
+    return afterQuestion ? `(Note: the tool block that the last note asked about was not run. The tool calls in ${reply} were run. Here are their real outputs:)` : null;
   }
   if (speculated) {
     return only(`the tool call in ${reply} was acted on; anything you wrote after it was written before its result existed. Here is the real output of that call:)`);
@@ -2336,13 +2345,14 @@ export async function handleChatCompletion(
       // The model's server-side history holds more than what runs; say so on
       // the turn that carries the real result (executedOnlyFirstNote). The text
       // after the call is what follows, in the reply as the model wrote it, the
-      // call that was read: the first one of `acted`. Looked for in the reply as
+      // last call passed on, excluding any dropped calls. Looked for in the reply as
       // written, the first tool block is the fence scanner's: an example in a
       // ```reply block's sample, after which the note would say that text followed
       // a call that had none, or no block at all when words follow `reply` on a
       // block's opening line, and the note would be left out (hypotheses §69 F193).
-      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut });
-      const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, after.length, afterQuestion)].filter(Boolean);
+      const passedCalls = parsed.toolCalls.length;
+      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut }, passedCalls + droppedCalls > 1 ? passedCalls : undefined);
+      const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, after.length, afterQuestion, passedCalls)].filter(Boolean);
       conv.pendingNote = notes.length ? notes.join("\n") : null;
       const fixed = parsed.toolCalls.map((c) => millisecondArgsFixed(c, body.tools));
       if (fixed.some((c, i) => c !== parsed.toolCalls[i])) log.info("A millisecond argument under 1000 read as seconds (e.g. Bash timeout: 30)");
