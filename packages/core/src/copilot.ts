@@ -833,6 +833,12 @@ export function priorityAccessFallbackModel(budget: MeteredBudget): string | nul
     log.info(`${name} ignored: priority-access fallback requires Chat, got ${route.backend}`);
     return null;
   }
+  // Known tags were stripped by resolveModelRoute. A typo left on a GPT
+  // model would silently select the default tone instead.
+  if (/\([^()]+\)(?:_[a-z0-9.]+)*$/i.test(route.model)) {
+    log.info(`${name} ignored: unrecognized fallback backend`);
+    return null;
+  }
   return meteredBudgetOf(route.model) ? null : route.model;
 }
 

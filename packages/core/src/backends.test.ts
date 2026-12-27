@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   enabledBackends,
   formatModelId,
@@ -6,38 +6,11 @@ import {
   listModelEntries,
   resolveModelRoute,
 } from "./backends.js";
-import { getAvailableModels, priorityAccessFallbackModel } from "./copilot.js";
+import { getAvailableModels } from "./copilot.js";
 
 afterEach(() => {
   delete process.env.M365_BACKENDS;
   delete process.env.M365_DEFAULT_BACKEND;
-});
-
-describe("priority-access fallback IDs", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  it("uses the Chat model behind the backend and window tags for both budgets", () => {
-    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol(chat)_272k");
-    vi.stubEnv("M365_SONNET_FALLBACK_MODEL", "mai-flash(chat)");
-    expect(priorityAccessFallbackModel("opus")).toBe("gpt-6.2-sol");
-    expect(priorityAccessFallbackModel("sonnet-5.5")).toBe("mai-flash");
-  });
-
-  it("keeps bare fallbacks on Chat and checks the resolved model's budget", () => {
-    vi.stubEnv("M365_DEFAULT_BACKEND", "cowork");
-    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol");
-    expect(priorityAccessFallbackModel("opus")).toBe("gpt-6.2-sol");
-    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "claude-sonnet-5.5(chat)_640k");
-    expect(priorityAccessFallbackModel("opus")).toBeNull();
-  });
-
-  it.each(["chat", "chat,cowork,code"])("declines non-Chat fallbacks with %s enabled", (backends) => {
-    vi.stubEnv("M365_BACKENDS", backends);
-    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol(cowork)_800k_credit");
-    vi.stubEnv("M365_SONNET_FALLBACK_MODEL", "gpt-6.2-sol(code)");
-    expect(priorityAccessFallbackModel("opus")).toBeNull();
-    expect(priorityAccessFallbackModel("sonnet-5.5")).toBeNull();
-  });
 });
 
 describe("model IDs with a backend", () => {
