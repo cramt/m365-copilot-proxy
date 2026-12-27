@@ -1052,7 +1052,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
 | `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals (§15) |
-| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: a turn's annotations (§15) |
+| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: a turn's annotations, the chats in Copilot history (§15) |
 | `packages/core/src/agent.ts` | Copilot Studio agent create/publish, BAP env discovery |
 | `packages/core/src/schemas.ts` | Zod schemas for SignalR frames & JWT claims |
 | `packages/proxy-lib/src/handler.ts` | OpenAI ↔ M365 translation, `SessionPool`, delta mode, tool-call parsing, one-call-per-turn, empty-response fail-fast |
@@ -1586,3 +1586,31 @@ between 1.71M and 1.79M characters of source code and docs (423,000 and 443,000 
 1.24M and 1.50M of dense logs (482,000 and 582,000). In text of the first kind it came on Word's Sonnet 5.5
 between 1.63M and 2.04M characters, and on its GPT-6.1 Sol between 3.06M and 3.14M (2026-12-22, hypotheses
 §78 F234).
+
+**History.** The server saves every chat with the agent in the user's Copilot history, and the workflow
+has no temporary mode: `persistenceMode: "none"` in the signal changed nothing (2026-12-21). The app's
+history pane lists and deletes its chats with Chathub's token, and the proxy deletes the chat of each
+conversation that it opened, 5 s after the conversation's last turn (kept under `M365_SAVE_HISTORY=1`):
+
+- `GET https://substrate.office.com/m365Copilot/GetChats?request=<JSON>`, the JSON `{source: "word",
+  traceId: "", productThreadType: "Word", mergeWorkWebChats: true, threadType: "appchat"}`: `{chats:
+  [{conversationId, chatName, createTimeUtc, copilotReferenceId: "WordAgentV2", …}]}`.
+- `POST https://substrate.office.com/m365Copilot/DeleteConversation`
+  `{conversationIdsToDelete, source: "word", traceId}`:
+  `{conversationIdsDeleted, result: {value: "Success", message: "1 conversation(s) and their chat data deleted."}}`.
+  It answers `Success` with an empty `conversationIdsDeleted` for an ID its history doesn't have, and names
+  an ID again whose chat it has deleted before. The agent goes on with a conversation whose chat was deleted,
+  and the turns after the deletion don't put the chat back (5 turns, 2026-12-23).
+- Both carry `Authorization: Bearer <Chathub's token>`, `X-Scenario: WordSidepaneWorkCopilot`,
+  `X-AnchorMailbox: Oid:<oid>@<tid>`, `X-RoutingParameter-SessionKey: <oid>` and `X-ClientRequestId`.
+
+A proxy that stops before a deletion leaves the chat. A request that fails goes three times in all, 5 s
+apart, and then again only after another turn in the conversation. `trackOfficeAgentChats` has a process list
+the conversations it has still to delete in `~/.config/opencode-m365/office-agent-chats/<pid>-<uuid>.json`,
+and deletes the chats of the last 7 days that processes no longer running left: at once, or in a container,
+or after a Linux computer has restarted, after five minutes (`runtime-ledger.ts`). A process that stops in
+the first seconds of a conversation's first turn can leave a chat that is never deleted: it learns the
+conversation's ID with the turn's first annotation, and a chat that the history doesn't list yet when the
+next one asks for it isn't asked for again. When a conversation's first turn is sent again before anything of
+it has come, the proxy doesn't learn the ID of the conversation that the first one may have begun. Whether
+the server saves a chat for that isn't known.

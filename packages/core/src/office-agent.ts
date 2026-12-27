@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { untilAborted } from "./abort.js";
 import { APOLOGY, AugLoopConnection, SESSION_PROTOCOL, apologyReason, typeHeader, type AugLoopClient, type Json } from "./augloop.js";
-import type { CapturedImage, CopilotStream } from "./copilot.js";
+import { getToken } from "./auth.js";
+import { decodeJwt, type CapturedImage, type CopilotStream } from "./copilot.js";
+import { envFlag } from "./env-flags.js";
 import { createLogger, trunc } from "./log.js";
 import type { TurnOptions, TurnSession } from "./model.js";
+import { RuntimeLedger, type LedgerEntry } from "./runtime-ledger.js";
 import { awaitTurnBudget, recordThrottle, recordTurn } from "./turn-budget.js";
 
 const log = createLogger("office-agent");
@@ -101,6 +106,8 @@ export interface OfficeAgentApp {
   };
   /** What each function the agent asks the client to run is answered with, by `<namespace>.<functionName>`. */
   functions: Readonly<Record<string, string>>;
+  /** What the app's history pane sends to list and delete its chats. */
+  history: { source: string; productThreadType: string; scenario: string };
 }
 
 /** The picker's first entry: the server chooses the model, and the model contract has no entry for it. */
@@ -549,11 +556,301 @@ class OfficeAgentTurn implements CopilotStream {
   }
 }
 
+// --- History ------------------------------------------------------------------------------
+
+// The server saves every chat with an app's agent in the user's Copilot history,
+// and the OfficeAgent workflow has nothing like Chathub's temporary chats. The
+// app's history pane lists and deletes its chats here, with Chathub's token, and
+// the proxy deletes the ones it opened.
+const HISTORY_URL = "https://substrate.office.com/m365Copilot/";
+/** How long a request to the history may take: a conversation's next turn waits for a deletion that is running. */
+const HISTORY_TIMEOUT_MS = 15_000;
+
+function historyRequest(app: OfficeAgentApp, token: string, signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)): RequestInit {
+  const { oid, tid } = decodeJwt(token);
+  return {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "X-ClientRequestId": randomUUID(),
+      "X-Scenario": app.history.scenario,
+      "X-AnchorMailbox": `Oid:${oid}@${tid}`,
+      "X-RoutingParameter-SessionKey": oid,
+    },
+    signal,
+  };
+}
+
+/** The chats of an app's agent in the user's Copilot history, as the app's history pane lists them. `token` is Chathub's (getToken). */
+export async function listOfficeAgentChats(app: OfficeAgentApp, token: string): Promise<Json[]> {
+  const request = { source: app.history.source, traceId: "", productThreadType: app.history.productThreadType, mergeWorkWebChats: true, threadType: "appchat" };
+  const res = await fetch(`${HISTORY_URL}GetChats?request=${encodeURIComponent(JSON.stringify(request))}`, historyRequest(app, token));
+  if (!res.ok) throw new Error(`GetChats answered HTTP ${res.status}`);
+  const body = (await res.json()) as { chats?: Json[] };
+  return Array.isArray(body.chats) ? body.chats : [];
+}
+
+/**
+ * Delete chats of an app's agent from the user's Copilot history, as the
+ * history pane's Delete does. Resolves to the IDs the server says it deleted:
+ * it answers `Success` and names none for a conversation its history doesn't
+ * have, and names one again whose chat it has deleted before. `signal` ends the
+ * request, and once it has aborted none is sent.
+ */
+export async function deleteOfficeAgentChats(app: OfficeAgentApp, token: string, conversationIds: string[], signal?: AbortSignal): Promise<string[]> {
+  const res = await fetch(`${HISTORY_URL}DeleteConversation`, {
+    ...historyRequest(app, token, signal),
+    method: "POST",
+    body: JSON.stringify({ conversationIdsToDelete: conversationIds, source: app.history.source, traceId: randomUUID() }),
+  });
+  if (!res.ok) throw new Error(`DeleteConversation answered HTTP ${res.status}`);
+  const body = (await res.json()) as { conversationIdsDeleted?: unknown[]; result?: { value?: string } } | null;
+  const deleted = body?.conversationIdsDeleted;
+  if (!Array.isArray(deleted) || (body?.result?.value ?? "Success") !== "Success") throw new Error(`DeleteConversation answered ${body?.result?.value ?? "without conversationIdsDeleted"}`);
+  return conversationIds.filter((id) => deleted.includes(id));
+}
+
+/** How long after a turn, with no next turn started, a conversation's chat is deleted from history. */
+const HISTORY_DELETE_DELAY_MS = 5_000;
+/** A chat the history didn't have is asked for this many times in all, one delay apart: the server lists one 6 to 12 s
+ *  into its first turn (docs/hypotheses.md §78 F232). The request without a delay at a conversation's end (`flush`) can
+ *  come before that, and isn't one of them. */
+const HISTORY_DELETE_ATTEMPTS = 2;
+/**
+ * A chat whose deletion fails (an HTTP error, no token, no network) is asked
+ * for this many times in all, one delay apart. After that it stays in this
+ * process's list, if trackOfficeAgentChats has it keep one, for a later process.
+ */
+const HISTORY_DELETE_FAILURES = 3;
+
+/** Every deletion that is scheduled or running, until it has run or a next turn has put it off. */
+const scheduledDeletions = new Set<Promise<void>>();
+
+/**
+ * Resolves once every chat deletion that is due has run: at most
+ * HISTORY_DELETE_DELAY_MS and a request after the last turn, twice for a chat
+ * the history didn't have yet, and three times when the request fails. For a
+ * process that is about to exit: the chats that one leaves are deleted by a later
+ * process only where both called trackOfficeAgentChats.
+ */
+export async function officeAgentChatDeletionsSettled(): Promise<void> {
+  while (scheduledDeletions.size > 0) await Promise.all([...scheduledDeletions]);
+}
+
+/**
+ * Deletes a conversation's chat from history once a turn has ended and no next
+ * one has started for `delayMs`, so that the server has saved the turn first.
+ * The conversation itself stays on the server: a later turn finds it by its ID.
+ * No later turn has been seen to put a deleted chat back (docs/hypotheses.md §78
+ * F232), and the deletion is asked for again after each one all the same.
+ * `deleteChats` resolves to the IDs deleted; one it doesn't name is asked for
+ * once more, and `onGone` is told of each ID that needs no more deleting. After
+ * its `limit` it sends nothing: the next turn can go on then.
+ */
+export class ChatDeleter {
+  /** The conversations whose chats are still to delete, and how often each was asked for. */
+  private readonly due = new Map<string, number>();
+  /** How often the request for each one's deletion has failed. */
+  private readonly failed = new Map<string, number>();
+  private pending: { timer: ReturnType<typeof setTimeout>; settle: () => void } | null = null;
+  private running: Promise<void> = Promise.resolve();
+  /** A turn is about to go or goes on: its end schedules the next request (turnEnded). */
+  private inTurn = false;
+
+  constructor(
+    private readonly deleteChats: (conversationIds: string[], limit: AbortSignal) => Promise<string[]>,
+    private readonly delayMs = HISTORY_DELETE_DELAY_MS,
+    private readonly onGone: (conversationId: string) => void = () => {},
+  ) {}
+
+  /** Before a turn: put off the pending deletion and wait for one that is running. Rejects when `signal` aborts meanwhile. */
+  async turnStarting(signal?: AbortSignal): Promise<void> {
+    this.inTurn = true;
+    this.cancel();
+    try {
+      await untilAborted(this.running, signal);
+    } catch (err) {
+      this.turnEnded(""); // the turn doesn't go
+      throw err;
+    }
+  }
+
+  /**
+   * After a turn: delete its chat once `delayMs` pass without another turn. The
+   * turn can have saved a chat that the history didn't have yet, so the requests
+   * made before it don't count. Without an ID, only what was due before is.
+   */
+  turnEnded(conversationId: string): void {
+    this.inTurn = false;
+    this.cancel();
+    if (conversationId) {
+      this.due.set(conversationId, 0);
+      this.failed.delete(conversationId);
+    }
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.inTurn || this.due.size === 0 || this.pending) return;
+    let settle!: () => void;
+    const done = new Promise<void>((resolve) => { settle = resolve; });
+    scheduledDeletions.add(done);
+    void done.then(() => scheduledDeletions.delete(done));
+    const timer = setTimeout(() => {
+      this.pending = null;
+      this.running = this.deleteDue();
+      void this.running.then(() => {
+        // A chat the history didn't have yet: once more, a delay later.
+        this.schedule();
+        settle();
+      });
+    }, this.delayMs);
+    this.pending = { timer, settle };
+  }
+
+  /** Ask for the deletion of every chat that is due, with `early` before its delay has passed. Never rejects. */
+  private async deleteDue(early = false): Promise<void> {
+    const ids = [...this.due.keys()];
+    if (ids.length === 0) return;
+    let gone: string[];
+    try {
+      // The time limit is for the token too: the conversation's next turn waits for all of this.
+      const limit = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
+      gone = await untilAborted(this.deleteChats(ids, limit), limit);
+    } catch (err: any) {
+      // Asked for again a delay later, a few times; after that the chat isn't reported as gone (onGone).
+      const left: string[] = [];
+      for (const id of ids) {
+        const failures = (this.failed.get(id) ?? 0) + 1;
+        if (failures < HISTORY_DELETE_FAILURES) {
+          this.failed.set(id, failures);
+          continue;
+        }
+        this.failed.delete(id);
+        this.due.delete(id);
+        left.push(id);
+      }
+      log.info(`Couldn't delete chat ${ids.join(", ")} from Copilot history: ${err?.message ?? err}${left.length ? ` — not asking again for ${left.join(", ")}` : ""}`);
+      return;
+    }
+    for (const id of ids) {
+      const attempts = (this.due.get(id) ?? 0) + (early ? 0 : 1);
+      if (!gone.includes(id) && attempts < HISTORY_DELETE_ATTEMPTS) {
+        this.due.set(id, attempts);
+        continue;
+      }
+      this.due.delete(id);
+      this.failed.delete(id);
+      try { this.onGone(id); } catch {}
+    }
+    const missing = ids.filter((id) => !gone.includes(id));
+    if (gone.length) log.info(`Deleted chat ${gone.join(", ")} from Copilot history`);
+    if (missing.length) log.info(`Copilot history has no chat ${missing.join(", ")}${missing.some((id) => this.due.has(id)) ? " yet" : ""}`);
+  }
+
+  /** Delete what is due now, without the wait: the conversation is over. */
+  flush(): void {
+    if (this.due.size === 0) return;
+    this.cancel();
+    const done = this.running.then(() => this.deleteDue(true));
+    this.running = done;
+    scheduledDeletions.add(done);
+    void done.then(() => {
+      scheduledDeletions.delete(done);
+      this.schedule();
+    });
+  }
+
+  private cancel(): void {
+    if (!this.pending) return;
+    clearTimeout(this.pending.timer);
+    this.pending.settle();
+    this.pending = null;
+  }
+}
+
+// --- The chats a proxy that stopped left ----------------------------------------------
+//
+// A proxy deletes a conversation's chat a few seconds after its last turn, and
+// one that is stopped first can't. So trackOfficeAgentChats has a process list
+// the conversations whose chats it has still to delete in a file of its own
+// (runtime-ledger.ts), and deletes the ones that processes no longer running left.
+
+/** Where a process that called trackOfficeAgentChats lists the conversations with the apps' agents whose chats it has still to delete. */
+export const DEFAULT_OFFICE_AGENT_LEDGER_DIR = join(homedir(), ".config", "opencode-m365", "office-agent-chats");
+/** Older leftovers aren't tried again. */
+const LEFTOVER_MAX_AGE_MS = 7 * 24 * 3_600_000;
+
+/** The conversations whose chats this process has still to delete, by app, once trackOfficeAgentChats is on. */
+let ledger: RuntimeLedger<string> | null = null;
+let leftoversSwept: Promise<number> | null = null;
+
+/**
+ * List the conversations whose chats this process has still to delete in a
+ * file, and delete the chats that proxies no longer running left in the user's
+ * Copilot history, for the apps given. A deletion that fails is tried again by
+ * the next process; a chat that the history doesn't have yet, since its proxy
+ * stopped in the first seconds of its first turn, isn't, and stays there. To be
+ * called once per process, at its startup.
+ * Resolves to how many it deleted, in a container after five minutes
+ * (RuntimeLedger.takeLeftovers). Not under M365_SAVE_HISTORY=1, which keeps them
+ * all.
+ */
+export function trackOfficeAgentChats(apps: readonly OfficeAgentApp[], options: { dir?: string; getChatToken?: () => Promise<string> } = {}): Promise<number> {
+  if (envFlag("M365_SAVE_HISTORY") || apps.length === 0) return Promise.resolve(0);
+  if (leftoversSwept) return leftoversSwept;
+  const own = new RuntimeLedger<string>(options.dir ?? DEFAULT_OFFICE_AGENT_LEDGER_DIR, process.pid, apps.map((a) => a.backend), "conversations with the Office apps' agents");
+  ledger = own;
+  leftoversSwept = (async () => {
+    const seen = new Set<string>();
+    const sweep = async (entries: LedgerEntry<string>[]): Promise<number> => {
+      const leftovers = entries.filter((e) => {
+        if (Date.now() - e.at >= LEFTOVER_MAX_AGE_MS || seen.has(e.session)) return false;
+        seen.add(e.session);
+        return true;
+      });
+      let deleted = 0;
+      for (const app of apps) {
+        const mine = leftovers.filter((e) => e.mode === app.backend);
+        if (mine.length === 0) continue;
+        // In this process's list until the history has answered, for the next process should this one stop first.
+        for (const entry of mine) own.add(entry);
+        try {
+          const gone = await deleteOfficeAgentChats(app, await (options.getChatToken ?? getToken)(), mine.map((e) => e.session));
+          for (const entry of mine) own.remove(entry.session);
+          deleted += gone.length;
+          log.info(`Deleted ${gone.length} chat(s) of ${app.name}'s agent that proxies no longer running left in Copilot history (of ${mine.length} listed)`);
+        } catch (err: any) {
+          log.info(`The chats of ${app.name}'s agent that proxies no longer running left weren't deleted: ${err?.message ?? err}`);
+        }
+      }
+      return deleted;
+    };
+    const immediate = await sweep(own.takeImmediateLeftovers());
+    const delayed = await sweep(await own.takeLeftovers());
+    return immediate + delayed;
+  })();
+  return leftoversSwept;
+}
+
+/** Stop listing conversations (tests). */
+export function resetOfficeAgentChatTracking(): void {
+  ledger?.stop();
+  ledger = null;
+  leftoversSwept = null;
+}
+
 // --- The session --------------------------------------------------------------------------
 
 export interface OfficeAgentSessionOptions {
   /** A token for AugLoop (AUGLOOP_SCOPE). Defaults to getTokenForScope. */
   getToken?: () => Promise<string>;
+  /** Chathub's token, for deleting the conversation's chat from history. Defaults to auth.ts's getToken. */
+  getChatToken?: () => Promise<string>;
+  /** Keep the chats in the user's Copilot history. Default: M365_SAVE_HISTORY. */
+  saveHistory?: boolean;
+  /** How long after a turn its chat is deleted (default 5 s). */
+  deleteDelayMs?: number;
   /** How long a turn waits for the agent's first annotation before it is sent again on a new session (default 60 s). */
   firstAnswerMs?: number;
   /** After how long without a frame a turn that was answered is given up (default 3 hours). */
@@ -564,7 +861,7 @@ export interface OfficeAgentSessionOptions {
   webSearch?: boolean;
   /** Fields to add to each chat signal's body: for a probe of what the server reads there. */
   signalFields?: Json;
-  /** The server's ID of a conversation to go on with, in place of a new one: for a probe. */
+  /** The server's ID of a conversation to go on with, in place of a new one: for a probe. Its chat may be the user's own, so it is never deleted. */
   conversationId?: string;
   /** Every frame of the session's connections, without its tokens: for probes that keep them. */
   onFrame?: (dir: "send" | "recv", frame: string) => void;
@@ -577,6 +874,10 @@ export interface OfficeAgentSessionOptions {
 export class OfficeAgentSession implements TurnSession {
   readonly sessionId: string = randomUUID();
   private readonly opts: OfficeAgentSessionOptions;
+  /** Deletes the current conversation's chat; null when the chats are kept. Each conversation
+   *  has a deleter of its own, so that no turn waits for another conversation's chat. */
+  private deleter: ChatDeleter | null;
+  private readonly newDeleter: () => ChatDeleter | null;
   /** The proxy's own ID for the conversation: the signal's `clientConversationId`. */
   private clientId: string = randomUUID();
   /** The server's ID for it, from its first answer on. */
@@ -591,6 +892,10 @@ export class OfficeAgentSession implements TurnSession {
     options: OfficeAgentSessionOptions = {},
   ) {
     this.opts = options;
+    const keep = options.saveHistory ?? envFlag("M365_SAVE_HISTORY");
+    const chatToken = options.getChatToken ?? getToken;
+    this.newDeleter = () => (keep ? null : new ChatDeleter(async (ids, limit) => deleteOfficeAgentChats(app, await chatToken(), ids, limit), options.deleteDelayMs, (id) => ledger?.remove(id)));
+    this.deleter = this.newDeleter();
     if (options.conversationId) this.serverId = options.conversationId;
   }
 
@@ -609,8 +914,15 @@ export class OfficeAgentSession implements TurnSession {
     return this.turns;
   }
 
+  /** Whether a conversation is the one the session was given: the session didn't open it, and leaves its chat in the history. */
+  private wasGiven(id: string): boolean {
+    return [this.opts.conversationId, this.opts.signalFields?.conversationId].some((given) => typeof given === "string" && given.toLowerCase() === id.toLowerCase());
+  }
+
   /** Begin another conversation. For between turns: a turn that is going on would set its own conversation's ID again (follow). */
   newConversation(): void {
+    this.deleter?.flush();
+    this.deleter = this.newDeleter();
     this.clientId = randomUUID();
     this.serverId = "";
     this.turns = 0;
@@ -624,6 +936,7 @@ export class OfficeAgentSession implements TurnSession {
 
   /** The pool is removing this conversation. */
   close(): void {
+    this.deleter?.flush();
     const c = this.connection;
     this.connection = null; // first: a turn that hasn't begun is sent again when its connection closes by itself
     c?.close();
@@ -696,8 +1009,16 @@ export class OfficeAgentSession implements TurnSession {
     const app = this.app;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const effort = turnEffort(app, model, turn.reasoningEffort);
-    let c = await this.connect(signal);
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const { deleter } = this; // the turn's own conversation's, also when another one begins before the turn has ended
+    await deleter?.turnStarting(signal);
+    let c: AugLoopConnection;
+    try {
+      c = await this.connect(signal);
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    } catch (err) {
+      deleter?.turnEnded(""); // no turn went out: the deletion that this one put off is due again
+      throw err;
+    }
 
     const n = this.turns++;
     log.info(`${app.name} turn ${n}: selectedModel=${model.selectedModel}${effort ? `, reasoningEffort=${effort}` : ""}, cid=${this.serverId || "new"}, text=${JSON.stringify(trunc(text, 200))} (${text.length} chars)`);
@@ -741,6 +1062,7 @@ export class OfficeAgentSession implements TurnSession {
       if (!out.turnState) out.turnState = out.result?.value === "Success" ? "Completed" : "Failed";
       const status = out.result?.value ?? (err ? `error: ${err.message}` : stopped ? "stopped" : "no result");
       log.info(`${app.name} turn ${n} ended: ${status}${out.result?.errorCode ? ` (${out.result.errorCode})` : ""}, ${out.fullText.length} chars${out.reasoning ? `, reasoning ${out.reasoning.length} chars` : ""}`);
+      deleter?.turnEnded(this.wasGiven(this.serverId) ? "" : this.serverId);
       out.finish(err);
       // A stopped turn's conversation takes the next turn once the agent says it is ready.
       if (stopped && !ready && c.alive) {
@@ -802,6 +1124,9 @@ export class OfficeAgentSession implements TurnSession {
      */
     const follow = (id: unknown) => {
       if (typeof id !== "string" || !id) return;
+      // Its chat is in the user's history from now until the proxy deletes it, which
+      // it does again after each later turn. The list takes an ID once.
+      if (deleter && !this.wasGiven(id)) ledger?.add({ session: id, mode: app.backend, at: Date.now() });
       if (id === this.serverId) return;
       const lost = !!this.serverId;
       if (lost) log.info(`${app.name}'s agent answered turn ${n} in conversation ${id}, not in ${this.serverId}: it no longer has that one`);
