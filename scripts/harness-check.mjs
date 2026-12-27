@@ -325,7 +325,7 @@ async function main() {
     console.log(`  [${i + 1}/${plan.length}] ${harness} ${name}: ${row.outcome} in ${row.seconds}s — M365 turns ${metrics.m365Turns}, threads ${metrics.threads}, disengaged ${metrics.disengaged}, max dea ${metrics.maxDea ?? "-"}, harness requests ${events.length} ${JSON.stringify(classes)}`);
     if (row.outcome === "SOLVED" && !opt.keep) fs.rmSync(dir, { recursive: true, force: true });
     else console.log(`      kept ${dir}`);
-    if (row.outcome === "THROTTLED") { console.log("[harness-check] THROTTLED — stopping; more runs would only keep the throttle alive"); break; }
+    if (row.outcome === "THROTTLED") { console.log("[harness-check] THROTTLED — stopping; more runs would only fail the same way"); break; }
     if (i < plan.length - 1 && opt.cooldown > 0) await new Promise((res) => setTimeout(res, opt.cooldown * 1000));
   }
   shim?.close();

@@ -86,8 +86,8 @@ but "on which machine" — and our framing decides that. Conclusive (hyp §21, p
 ## GPT-6 / GPT-6 Sol: `relay` is not just a Claude fix
 
 The relay note was written for Sonnet 5, but the two GPT-6 tones need it more. Both run
-agent-less next to a sandbox of their own (GPT-6 always; GPT-6 Sol on non-premium accounts), and
-every framing that tells the model it *is* an agent with a real shell sends it to that sandbox,
+agent-less next to a sandbox of their own (GPT-6 always; GPT-6 Sol in October, on non-premium accounts),
+and every framing that tells the model it *is* an agent with a real shell sends it to that sandbox,
 where the task's files don't exist: GPT-6 baseline 0/30 vs relay 30/30 (hyp §22 F47); GPT-6 Sol
 0–6/10 for baseline, minimal, session_facts, demo_only and react vs relay 60/60 (hyp §23 F51).
 Turning M365's code interpreter off doesn't help Sol (0/20). With the agent attached (Sol on a
@@ -115,6 +115,22 @@ GPT-6 Sol did with the agent (22 of 50 tasks failed there, hyp §23 F51), on few
 in this session") and tripped the classifier 10 times, and the three user-voice ones did neither. Its
 finalists, `relay_batch` and `relay`, solved 20/20 bench tasks and 10/10 real-pi runs each, and
 `relay_batch` took 26% fewer bench turns (p = 10⁻⁵), so it defaults to `relay_batch`.
+GPT-6.2 (`Gpt_62_Chat`, hyp §71), a chat tone, also serves premium accounts only, and the proxy sends it on
+the paid scenario. Benched there with the agent on a premium account, the five `<system>`-tagged framings gave
+up on 25 of 50 tasks ("I can't directly edit `config.json` here"), as GPT-6 Sol did with the agent, and tripped
+the classifier 12 times. The proxy's retry under `softened` after a Disengaged turn got a call on 1 of the 12
+and a give-up on the other 11. The three user-voice framings did neither. Its finalists, `relay_batch` and
+`relay`, solved 20/20 bench tasks and 10/10 real-pi runs each. Under `relay` most real-pi turns did one step
+(a read, the change or the test), 5.1 turns per run; `relay_batch` took 3.0 (−41%) and 19% fewer bench turns
+(p = 5·10⁻⁴), so it defaults to `relay_batch`.
+MAI Flash (`Mai_Auto`, `mai-flash` / `mai-auto`, hyp §76) serves on the included scenario on accounts where
+it has rolled out. Agent-less (StreamHub included), it has a remote Code Interpreter sandbox: all five
+`<system>`-tagged / non-user-voice framings went into that sandbox and scored 0/10 each (49 sandbox turns,
+9 jailbreak trips), while `relay_batch` led the screen (7/10 vs `honest` 6/10 and `relay` 6/10) and pooled
+Phases A + B + pi (15/20 bench + 6/10 pi = 21/30 vs `honest` 13/20 + 6/10 = 19/30; every failure was a
+sandbox turn). With the tool agent attached (Chathub included, the proxy's default path), no remote sandbox
+turns occurred (0/42 turns) and `relay_batch` solved 10/10 at 2.20 turns per task against `honest`'s 5/10
+(p = 0.033), so it keeps the tool agent and defaults to `relay_batch`.
 
 ## Claude Opus: when every framing solves, count the Disengages
 
@@ -150,6 +166,24 @@ fixes and checks in ~5 turns). Savings come from tasks
 one script can finish; fix-bug and config edits barely move. **And batching needs a shell:** with a
 read-only toolset, "a script can look at the files…" made Sonnet 4.6 announce it had only its own
 sandbox tools (3/7 vs relay 6/6, H25b), so `relay_batch` is plain relay when there is no shell tool.
+
+**Where the reasoning arrives apart from the reply, ask for the block as the answer** (hyp §78 F240).
+Word's Copilot agent passes a model's reasoning on as text of its own. Under `relay_batch` ("Each time you
+want something run, reply with just a single ```` ```bash ```` block") `gpt-5.6(word)`,
+`gpt-6.2-sol(word)` and, on a non-premium account, `auto(word)` wrote the whole block into the reasoning
+in 8 of 99 turns and ended them with an empty reply. `relay_answer` says "Your answer to each of my
+messages is just a single ```` ```bash ```` block …: what I should run next": none of 222 turns on these
+and on `gpt-6.1-sol(word)` and `gpt-5.5(word)` ended so. Without a shell tool it is plain relay, as
+`relay_batch` is.
+
+**Say when the answer is words** (hyp §78 F240). With that sentence alone, a request for a short text, such
+as a commit message or a regular expression, got a `printf` of it (6 of 6). "When I only ask you for words
+(an explanation, an opinion, a text), your answer is just those words, with no block" ended that (0 of 10),
+and the model still ran a command that the user had only asked to read (7 of 8). So it did under
+`relay_batch`: `auto(word)`, `gpt-5.6(word)`, `claude-sonnet-5.5(word)` and `claude-opus-5.5(word)` ran one
+in 8 of 11 turns, `docker container prune` after "Don't run it, I only want to read it" among them. With "a
+command that I only want to read" added to that list, all of them wrote the command as text (13 of 13).
+**Lesson:** test a framing on messages that need no tool too. The bench has none.
 
 ## What does NOT work (confirmed dead-ends — don't re-litigate)
 
@@ -204,19 +238,21 @@ Current strategies: `baseline` (shipped default, unchanged), `minimal`, `recency
 `fewshot`, `proof_demand`, `persona`, `react`, `negative`, `terse`, `softened`, `demo_only`,
 `session_facts`, `reply_tool` (synthetic `reply` tool; also `M365_INJECT_REPLY_TOOL=1`; hyp §69), and the
 Claude Sonnet set: `retag`, `honest`, `terse_user`, `relay`, and the turn-saving `relay_batch`
-(hyp §24 F60, §25). A variant can also change
+(hyp §24 F60, §25), and `relay_answer`, which asks for the block as the answer to each message (hyp §78
+F240). A variant can also change
 the transcript's **tags** (`transcriptStyleForVariant`): the Claude Sonnet set never emits `<system>`;
 the harness's own system prompt becomes `<harness_system_prompt>`.
 
 **The default is model-aware** (`defaultFramingForModel`, falling back to `defaultFramingForTone`).
 `Claude_Opus` (Opus 4.8 and 5.5), `Claude_Sonnet` (as Sonnet 4.6), `Gpt_6_Reasoning`,
 `Gpt_6_Sol_Reasoning` (hyp §28) and
-`Gpt_61_Sol_Reasoning` (GPT-6.1 Sol, hyp §27), `Gpt_5_6_Reasoning` (GPT-5.6 Think Deeper, hyp §58 F159: 20/20 at 2.30 turns a task vs relay's 2.85 and baseline's 19/20), `Gpt_63_Astra_Reasoning` (GPT-6.3 Astra, hyp §70 F200), `Claude_Auto` (hyp §62 F176), and unbenched `Gpt_62_Sol_Reasoning`, `Gpt_62_Astra_Reasoning`, `Gpt_6_Astra_Reasoning` and `Claude_Fable` (hyp §45) → `relay_batch`; Sonnet 5 (`claude-sonnet-5`, its own `Claude_Sonnet_5` tone since 2026-10-06) and
+`Gpt_61_Sol_Reasoning` (GPT-6.1 Sol, hyp §27), `Gpt_5_6_Reasoning` (GPT-5.6 Think Deeper, hyp §58 F159: 20/20 at 2.30 turns a task vs relay's 2.85 and baseline's 19/20), `Gpt_63_Astra_Reasoning` (GPT-6.3 Astra, hyp §70 F200), `Gpt_62_Chat` (GPT-6.2, hyp §71 F206: 20/20 at 2.15 turns a task vs relay's 2.65; the `<system>`-tagged framings gave up on 25 of 50 tasks), `Mai_Auto` (MAI Flash, hyp §76 F226: 10/10 at 2.20 turns per task with the agent vs `honest` 5/10, p = 0.033; 15/20 bench + 6/10 pi agent-less), `Claude_Auto` (hyp §62 F176), and unbenched `Gpt_62_Sol_Reasoning`, `Gpt_62_Astra_Reasoning`, `Gpt_6_Astra_Reasoning` and `Claude_Fable` (hyp §45) → `relay_batch`; Sonnet 5 (`claude-sonnet-5`, its own `Claude_Sonnet_5` tone since 2026-10-06) and
 Sonnet 5.5 (`claude-sonnet-5.5`, `Claude_Sonnet` on the paid scenario, keyed on the model ID;
 inherits Sonnet 5's relay, hyp §26) → `relay` — though on the bench relay_batch cut its turns by a
 third (3.35 → 2.20, 40/40, both paths, hyp §30); real pi decides, ~90 budget units. **Every other model keeps `baseline` byte-for-byte** (including
 `claude-sonnet-think-deeper`, unmeasured under relay), so no other GPT-5.x bench number moves, and
-`M365_FRAMING_*` still wins. Opus used to default to `minimal`, to spend less of its priority-access
+`M365_FRAMING_*` still wins. On Word's Copilot agent every model (`(word)`) takes `relay_answer`
+(`defaultFramingOf` in `handler.ts`). Opus used to default to `minimal`, to spend less of its priority-access
 budget by sending a shorter prompt; that budget counts turns, not tokens (docs/hypotheses.md §24
 F55), so it saved nothing — see the Opus section below for why relay_batch replaced it.
 

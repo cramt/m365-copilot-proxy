@@ -5,8 +5,8 @@
 // attached (threadLevelGptId + gpts[], exactly what session.ts sends on a tool
 // request), does the tone still reach the model it names? June 2026 said no for
 // Claude — agent + Claude_Sonnet self-identified as GPT-5 (API doc §5). On
-// 2026-10-01 the answer depended on the ACCOUNT: a premium account gets Claude
-// through the agent, a non-premium one gets a dead route (hypotheses §22). So
+// 2026-10-01 the answer depended on the ACCOUNT: a premium account got Claude
+// through the agent, a non-premium one got a dead route (hypotheses §22). So
 // say which account a result came from.
 //
 // Attaching the agent adds failure modes tone-probe never sees, so a reply is
@@ -94,23 +94,39 @@ export const DEFAULT_CELLS = [
   { tone: "Gpt_5_6_Chat", note: "gpt-5.6", ...INCLUDED },
   { tone: "Gpt_5_6_Chat", note: "gpt-5.6 — paid scenario", ...PAID },
   { tone: "Gpt_5_6_Reasoning", note: "gpt-5.6-think-deeper" },
-  { tone: "Gpt_6_Reasoning", note: "gpt-6-think-deeper (paid — the only scenario it serves on)" },
-  // Serves with the agent on a premium account, dead route on a non-premium
-  // one (#23) — the proxy learns which at runtime (PREMIUM_ONLY_AGENT_TONES).
+  { tone: "Gpt_6_Reasoning", note: "gpt-6-think-deeper (was dead with agent; on 2026-12-15 served GPT 5.5 2024-06 with agent on both scenarios on premium, §72)" },
+  // GPT-6 Sol and GPT-6.1 Sol serve with the agent on a premium account. On a
+  // non-premium one they were a dead route in October (§23 F49, §27 F68), which the
+  // proxy learns at runtime (PREMIUM_ONLY_AGENT_TONES); M365 now refuses them there
+  // by licence, with the agent too (§49 F146, #237).
   { tone: "Gpt_6_Sol_Reasoning", note: "gpt-6-sol — agent only on a premium account" },
   { tone: "Gpt_61_Sol_Reasoning", note: "gpt-6.1-sol — agent only on a premium account", ...INCLUDED },
+  // Paid-scenario GPT-6/6.2 tones that serve with the agent on a premium
+  // account and return PremiumModelUnavailableForLicense on a non-premium one (§72 F209).
+  { tone: "Gpt_6_Astra_Reasoning", note: "gpt-6-astra — paid scenario, agent supported on premium (§72)", ...PAID },
+  { tone: "Gpt_62_Sol_Reasoning", note: "gpt-6.2-sol — paid scenario (2026-06), agent supported on premium (§72)", ...PAID },
+  { tone: "Gpt_62_Astra_Reasoning", note: "gpt-6.2-astra — paid scenario (2026-05), agent supported on premium (§72)", ...PAID },
   // Serves with the agent on a premium account; a non-premium account is
-  // refused the model by licence, with the agent too (§70 F197).
-  { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — premium accounts only, the agent on both scenarios", ...INCLUDED },
-  // One tone, two models agent-less: Sonnet 4.6 included, Sonnet 5.5 paid
-  // (§26). Sonnet 5 has its own tone now, paid only (included is Sonnet 4.6).
+  // refused the model by licence, with the agent too (§70 F197). The proxy
+  // sends it on the paid scenario (§73).
+  { tone: "Gpt_63_Astra_Reasoning", note: "gpt-6.3-astra — premium accounts only, the agent on both scenarios", ...PAID },
+  // The same on both counts (§71 F203); the proxy sends it on the paid scenario.
+  { tone: "Gpt_62_Chat", note: "gpt-6.2 — premium accounts only, the agent on both scenarios", ...PAID },
+  // MAI Flash (`Mai_Auto`, §76): serves with the agent on rolled-out non-premium
+  // accounts too (2026-03 cutoff preserved, removes remote Code Interpreter sandbox).
+  { tone: "Mai_Auto", note: "mai-flash / mai-auto — included scenario, agent supported", ...INCLUDED },
+  // One tone, two models agent-less: Sonnet 4.6 included (2025-08), Sonnet 5.5
+  // paid (2026-06 as of 2026-12-15, §26/§72). Sonnet 5 has its own tone now,
+  // paid only (2026-01; included is Sonnet 4.6). On a premium account all serve
+  // with the agent too; a non-premium account gets ClaudeUnavailableForLicense
+  // with or without the agent (§72 F209).
   { tone: "Claude_Sonnet", note: "claude-sonnet (Sonnet 4.6 agent-less)", ...INCLUDED },
-  { tone: "Claude_Sonnet", note: "claude-sonnet-5.5 (Sonnet 5.5 agent-less) — spends priority access", ...PAID },
-  { tone: "Claude_Sonnet_5", note: "claude-sonnet-5 (Sonnet 5 agent-less)", ...PAID },
-  // One tone, two models with the agent: Opus 4.8 included (premium only),
-  // Opus 5.5 paid (§24, §36).
-  { tone: "Claude_Opus", note: "claude-opus-4.8 (Opus 4.8, premium only)", ...INCLUDED },
-  { tone: "Claude_Opus", note: "claude-opus (Opus 5.5, paid) — spends priority access", ...PAID },
+  { tone: "Claude_Sonnet", note: "claude-sonnet-5.5 (Sonnet 5.5, 2026-06, agent-less) — spends priority access", ...PAID },
+  { tone: "Claude_Sonnet_5", note: "claude-sonnet-5 (Sonnet 5, 2026-01, agent-less)", ...PAID },
+  // One tone, two models with the agent: Opus 4.8 included (2026-01, premium
+  // only), Opus 5.5 paid (2026-06; §24, §36, §72).
+  { tone: "Claude_Opus", note: "claude-opus-4.8 (Opus 4.8, 2026-01, premium only)", ...INCLUDED },
+  { tone: "Claude_Opus", note: "claude-opus (Opus 5.5, 2026-06, paid) — spends priority access", ...PAID },
   { tone: CONTROL_TONE, note: "CONTROL: invalid tone" },
 ];
 

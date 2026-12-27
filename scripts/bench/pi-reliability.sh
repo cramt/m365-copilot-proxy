@@ -15,7 +15,7 @@
 # needs M365_DEBUG=1). A proxy started with the same variable also waits before
 # each turn inside a run.
 # A run that comes back throttled is recorded as THROTTLED and ends the
-# loop ("[pi-rel] THROTTLED", exit 3): every later run would only keep it alive.
+# loop ("[pi-rel] THROTTLED", exit 3): later runs would fail until the throttle ends.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 
@@ -89,7 +89,7 @@ EOF
   # keep the dir on FAIL for diagnosis; clean on success
   [ "$outcome" = SOLVED ] && rm -rf "$D" || echo "    (kept $D for diagnosis: pi.out)"
   if [ "$outcome" = THROTTLED ]; then
-    echo "[pi-rel] THROTTLED — stopping after run $i; the rest would only fail the same way and keep the throttle alive"
+    echo "[pi-rel] THROTTLED — stopping after run $i; the rest would only fail the same way"
     echo "[pi-rel] === $(tail -n+2 "$CSV" | awk -F, '$3=="SOLVED"{s++}END{print s+0"/"NR" SOLVED"}') ==="
     exit 3
   fi

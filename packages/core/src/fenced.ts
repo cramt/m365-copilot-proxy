@@ -260,7 +260,25 @@ export function strippedTypeMember(
 /** Explicitly recognized executors only; unlike routing, capability claims must not
  *  infer a shell from an otherwise arbitrary tool's argument name. */
 export function findRecognizedShellTool(tools: ToolDef[]): ToolDef | undefined {
-  return tools.find((t) => SHELL_TOOL_NAME.test(t.function.name) || isCodeModeExecTool(t));
+  return tools.find((t) => SHELL_TOOL_NAME.test(t.function.name) || isCodeModeExecTool(t)) ?? tools.find(isNamespacedShellTool);
+}
+
+/** A shell's name inside a namespace, as Codex 0.173 declares every tool (`functions__exec_command`
+ *  through /v1/responses or copilot-api, `functions.shell_command`). It needs a command param too:
+ *  other namespaces, such as Claude Code's `mcp__<server>__<tool>`, can hold a tool called anything. */
+function isNamespacedShellTool(tool: ToolDef): boolean {
+  const base = tool.function.name.replace(/^.*(?:__|\.)/, "");
+  if (base === tool.function.name || !SHELL_TOOL_NAME.test(base)) return false;
+  return Object.keys(tool.function.parameters?.properties ?? {}).some((p) => /^(command|cmd)$/i.test(p));
+}
+
+// A one-param tool whose param names a command. `input` is any freeform tool's one param (Codex's
+// `apply_patch` and REPL tools through /v1/responses), so it counts only on a tool named like a shell.
+const COMMAND_PARAM = /^(command|cmd|script)$/i;
+const SHELL_LIKE_NAME = /(?:^|[_\W])(?:sh|bash|zsh|shell|terminal|console|cmd|command)(?:$|[_\W])/i;
+function takesOnlyACommand(tool: ToolDef): boolean {
+  const props = Object.keys(tool.function.parameters?.properties ?? {});
+  return props.length === 1 && (COMMAND_PARAM.test(props[0]) || (/^input$/i.test(props[0]) && SHELL_LIKE_NAME.test(tool.function.name)));
 }
 
 /** The harness tool (if any) that runs a shell command — the target for ```bash routing.
@@ -269,11 +287,8 @@ export function findRecognizedShellTool(tools: ToolDef[]): ToolDef | undefined {
 export function findShellTool(tools: ToolDef[]): ToolDef | undefined {
   const shells = tools.filter((t) => !isCodeModeExecTool(t));
   return shells.find((t) => SHELL_TOOL_NAME.test(t.function.name)) ??
-    // fallback: a single-string-param tool whose param is command-ish
-    shells.find((t) => {
-      const props = Object.keys(t.function.parameters?.properties ?? {});
-      return props.length === 1 && /^(command|cmd|script|input)$/i.test(props[0]);
-    }) ??
+    shells.find(isNamespacedShellTool) ??
+    shells.find(takesOnlyACommand) ??
     tools.find(isCodeModeExecTool);
 }
 
@@ -672,8 +687,8 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  sandbox turns either way), 3 turns per real-pi run, 10/10 (docs §25 F61, F63).
  *
  *  `Gpt_6_Sol_Reasoning` (gpt-6-sol) defaults to `relay_batch` on BOTH of its
- *  paths (#23, docs §23, §28). Agent-less (any non-premium account) it has a
- *  sandbox of its own (`bash -lc …` in /mnt/data, /home/oai) that
+ *  paths (#23, docs §23, §28). Agent-less (any non-premium account in October)
+ *  it has a sandbox of its own (`bash -lc …` in /mnt/data, /home/oai) that
  *  M365_NO_CODE_INTERPRETER doesn't remove; the `<system>`-tagged framings sent it
  *  there on ~every first turn and scored 0–6/10, relay 60/60. With the agent
  *  (premium) there's no sandbox, but those framings confabulate "I can't access
@@ -724,11 +739,31 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  pi each; relay_batch took 26% fewer bench turns (2.10 vs 2.85 per task,
  *  p = 10⁻⁵) and 14% fewer in real pi (3.0 vs 3.5, p = 0.008).
  *
+ *  `Gpt_62_Chat` (gpt-6.2) defaults to `relay_batch`, benched the same way: with
+ *  the agent on a premium account, the only kind served, on the paid scenario,
+ *  where the proxy routes it (docs §71). Of eight framings, the `<system>`-tagged
+ *  ones gave up on 25 of 50 tasks ("I can't directly edit `config.json` here")
+ *  and tripped the JailBreak Classifier 12 times; the user-voice ones did
+ *  neither. The finalists, relay_batch and relay, solved 20/20 on the bench and
+ *  10/10 in real pi each; relay_batch took 19% fewer bench turns (2.15 vs 2.65
+ *  per task, p = 5·10⁻⁴) and 41% fewer in real pi (3.0 vs 5.1, p = 4·10⁻⁵).
+ *
  *  `Claude_Auto` (`claude-auto`, Opus 5.5 by self-ID, over StreamHub) defaults to
  *  `relay_batch`, Opus's own default: it runs agent-less, next to M365's code
  *  interpreter, which the user-voice note tells it not to use. 10/10 on the
  *  bench at 2.1 turns per task and 5/5 in real pi, with no sandbox turn in 37
  *  (docs §62 F176).
+ *
+ *  `Mai_Auto` (`mai-flash` / `mai-auto`, "MAI Flash" in the web selector on
+ *  accounts where it has rolled out) defaults to `relay_batch` (docs §76).
+ *  Agent-less (StreamHub included), all five `<system>`-tagged / non-user-voice
+ *  framings went into M365's remote sandbox and scored 0/10 each (49 sandbox
+ *  turns, 9 jailbreak trips), while `relay_batch` led the screen (7/10 vs
+ *  `honest` 6/10 and `relay` 6/10) and pooled Phases A + B + pi (15/20 bench +
+ *  6/10 pi = 21/30 vs `honest` 13/20 + 6/10 = 19/30; every failure was a
+ *  sandbox turn). With the tool agent attached (Chathub included, the proxy's
+ *  default path), no remote sandbox turns occurred (0/42 turns) and `relay_batch`
+ *  solved 10/10 at 2.20 turns per task against `honest`'s 5/10 (Fisher p = 0.033).
  *
  *  Every other tone keeps the bench-tuned `baseline` byte-for-byte. */
 export function defaultFramingForTone(tone?: string): string | undefined {
@@ -744,7 +779,9 @@ export function defaultFramingForTone(tone?: string): string | undefined {
   if (tone === "Gpt_62_Astra_Reasoning") return "relay_batch";
   if (tone === "Gpt_6_Astra_Reasoning") return "relay_batch";
   if (tone === "Gpt_63_Astra_Reasoning") return "relay_batch";
+  if (tone === "Gpt_62_Chat") return "relay_batch";
   if (tone === "Claude_Fable") return "relay_batch";
+  if (tone === "Mai_Auto") return "relay_batch";
   return undefined;
 }
 
@@ -792,6 +829,7 @@ const TRANSCRIPT_STYLES: Record<string, TranscriptStyle> = {
   terse_user: USER_VOICE_STYLE,
   relay: USER_VOICE_STYLE,
   relay_batch: USER_VOICE_STYLE,
+  relay_answer: USER_VOICE_STYLE,
 };
 export function transcriptStyleForVariant(variant: string): TranscriptStyle {
   return TRANSCRIPT_STYLES[variant] ?? SYSTEM_STYLE;
@@ -814,21 +852,34 @@ function narrationAsk(): "sentence" | "comment" | null {
   return mode === "sentence" || mode === "comment" ? mode : null;
 }
 
-/** The relays' request for a block: `what` names it ("a single ```bash block"), and
- *  M365_NARRATE adds the sentence or comment to say beside it — only for a shell block
- *  (`shell`), the one a comment can open. The sentence is asked for in the first
- *  person: asked what it was "about to do", after a failed run the model told the
- *  user to run the block in their own PowerShell window (3 of 3, §64 F183). */
+/** What `relay`, `relay_batch` and `relay_answer` ask a reply to be: `what` names the
+ *  block ("a single ```bash block"), and M365_NARRATE adds the sentence or comment to
+ *  say beside it — only for a shell block (`shell`), the one a comment can open. The
+ *  sentence is asked for in the first person: asked what it was "about to do", after a
+ *  failed run the model told the user to run the block in their own PowerShell window
+ *  (3 of 3, §64 F183). */
 function blockRequest(what: string, shell: boolean): string {
   const others = "(or one of the other tool blocks below)";
   switch (shell ? narrationAsk() : null) {
     case "sentence":
-      return `reply with one short sentence in the first person about your next step ("I'll …"), then ${what} ${others}`;
+      return `one short sentence in the first person about your next step ("I'll …"), then ${what} ${others}`;
     case "comment":
-      return `reply with just ${what} ${others}, opening it with a one-line # comment that says what it does`;
+      return `just ${what} ${others}, opening it with a one-line # comment that says what it does`;
     default:
-      return `reply with just ${what} ${others}`;
+      return `just ${what} ${others}`;
   }
+}
+
+/** The note of `relay_batch` and `relay_answer`: `ask` is how it asks for a block, and
+ *  `end` how a reply without one is asked for. It asks for a script, so without a shell
+ *  tool it is `relay`'s note. */
+function batchNote(tools: ToolDef[], ask: string, end: string): string {
+  if (!findShellTool(tools)) return FRAMING_VARIANTS.relay(tools);
+  return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
+
+${ask} I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. Each round trip takes me a while, so put as much as you can into one block: a script can look at the files, make the change and check the result all at once. The files the task mentions are already there. ${end}
+
+${toolsBlock(tools)}`;
 }
 
 /** Shared `<tools>` definition block — identical across every framing variant so
@@ -1164,7 +1215,7 @@ ${toolsBlock(tools)}`;
     const lang = findShellTool(tools) ? "bash" : "<tool_name>";
     return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal, one command at a time. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
 
-Each time you want something run or looked at, ${blockRequest(`the command in a single \`\`\`${lang} block`, lang === "bash")}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. The files the task mentions are already there, so it's best to start by looking at them. When the task is complete, tell me in a sentence instead of sending a block.
+Each time you want something run or looked at, reply with ${blockRequest(`the command in a single \`\`\`${lang} block`, lang === "bash")}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. The files the task mentions are already there, so it's best to start by looking at them. When the task is complete, tell me in a sentence instead of sending a block.
 
 ${toolsBlock(tools)}`;
   },
@@ -1179,12 +1230,21 @@ ${toolsBlock(tools)}`;
   // had no tools but its own sandbox ones — 3/7 shell-less checks, relay 6/6
   // (§25 H25b).
   relay_batch(tools) {
-    if (!findShellTool(tools)) return FRAMING_VARIANTS.relay(tools);
-    return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
+    return batchNote(tools, `Each time you want something run, reply with ${blockRequest("a single ```bash block", true)}.`,
+      "When the task is complete, tell me in a sentence instead of sending a block.");
+  },
 
-Each time you want something run, ${blockRequest("a single ```bash block", true)}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. Each round trip takes me a while, so put as much as you can into one block: a script can look at the files, make the change and check the result all at once. The files the task mentions are already there. When the task is complete, tell me in a sentence instead of sending a block.
-
-${toolsBlock(tools)}`;
+  // relay_batch with the block as the answer to each of the user's messages, and
+  // not as what to reply with when a command is wanted. The default on Word's
+  // Copilot agent (defaultFramingOf in the handler). Under relay_batch its GPT-5.6,
+  // GPT-6.2 Sol and, on a non-premium account, Auto wrote the whole block into their
+  // reasoning in 8 of 99 turns and ended them with an empty reply, and 8 replies of
+  // 11 on its Auto, GPT-5.6, Sonnet 5.5 and Opus 5.5 were a call that runs a command
+  // which the user had only asked to read (docs §78 F240). Without the last
+  // sentence, a request for a commit message got a `printf` of one.
+  relay_answer(tools) {
+    return batchNote(tools, `Your answer to each of my messages is ${blockRequest("a single ```bash block", true)}: what I should run next.`,
+      "Once the output shows that the task is complete, your answer is one sentence that says so, with no block. And when I only ask you for words (an explanation, an opinion, a text, a command that I only want to read), your answer is just those words, with no block.");
   },
 };
 
@@ -1272,11 +1332,25 @@ interface OpenFence extends FenceLine {
   bodyStart: number;
 }
 
+interface GluedCloser {
+  bodyStart: number;
+  bodyEnd: number;
+  end: number;
+  indent: number;
+  proseLineEnd?: number;
+}
+
 interface FenceBlock {
   info: string;
   inner: string;
   start: number;
   end: number;
+  /** True when closed by a fallback glued closer (EOF `open && glued`). */
+  closedByGlued?: boolean;
+  /** When closed by a prose-glued closer (FENCE_RUN_THEN_TEXT), where that line ends. */
+  proseCloserLineEnd?: number;
+  /** First fallback closer seen at depth 1 inside a normally closed block. */
+  internalGlued?: GluedCloser;
 }
 
 interface FenceScan {
@@ -1294,6 +1368,8 @@ interface FenceScan {
     toolInside: string | null;
     /** Where that line starts, or -1. */
     toolInsideAt: number;
+    /** Outermost nested tool fences that opened and closed inside this unclosed block. */
+    nestedTools: Array<{ info: string; start: number; end: number }>;
   } | null;
 }
 
@@ -1349,9 +1425,10 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
   let toolInside: string | null = null;
   let toolInsideAt = -1;
+  let nestedTools: Array<{ info: string; start: number; end: number }> = [];
   // Where a glued closer, or a closer with prose glued on, could end the open
   // top-level block if nothing else does: the first such line.
-  let glued: { bodyEnd: number; end: number; next: number } | null = null;
+  let glued: { bodyEnd: number; end: number; next: number; proseLineEnd?: number } | null = null;
   const body = (start: number, end: number, indent: number): string => {
     let inner = text.slice(start, Math.max(start, end));
     if (inner.endsWith("\r")) inner = inner.slice(0, -1);
@@ -1377,13 +1454,22 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
     } else {
       const top = stack[stack.length - 1];
       if (f && f.char === top.char && f.bare && f.len >= top.len) {
-        stack.pop();
+        const popped = stack.pop()!;
         if (stack.length === 0) {
-          blocks.push({ info: open.info, inner: body(open.bodyStart, offset - 1, open.indent), start: open.start, end: lineEnd });
+          blocks.push({
+            info: open.info,
+            inner: body(open.bodyStart, offset - 1, open.indent),
+            start: open.start,
+            end: lineEnd,
+            ...(glued ? { internalGlued: { bodyStart: open.bodyStart, bodyEnd: glued.bodyEnd, end: glued.end, indent: open.indent, proseLineEnd: glued.proseLineEnd } } : {}),
+          });
           open = null;
           glued = null;
           toolInside = null;
           toolInsideAt = -1;
+          nestedTools = [];
+        } else if (isTool(popped.info) && !stack.slice(1).some((s) => isTool(s.info))) {
+          nestedTools.push({ info: popped.info, start: popped.start, end: lineEnd });
         }
       } else {
         // The fallback closers, at the outermost level. The prose one is checked
@@ -1394,7 +1480,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
           const g = top.char === "`" ? FENCE_CLOSE_GLUED.exec(line) : null;
           if (t && t[2][0] === top.char && t[2].length === top.len && looksLikeProse(t[3])) {
             const runEnd = offset + t[1].length + t[2].length;
-            glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd };
+            glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd, proseLineEnd: lineEnd };
           } else if (g && g[1].length >= top.len) {
             glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
           }
@@ -1428,7 +1514,14 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   }
   if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]), rescans + 1);
   if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
-    blocks.push({ info: open.info, inner: body(open.bodyStart, glued.bodyEnd, open.indent), start: open.start, end: glued.end });
+    blocks.push({
+      info: open.info,
+      inner: body(open.bodyStart, glued.bodyEnd, open.indent),
+      start: open.start,
+      end: glued.end,
+      closedByGlued: true,
+      ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
+    });
     const rest = scanFences(text, isTool, glued.next, asBody, rescans);
     return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
   }
@@ -1444,6 +1537,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       nested: nested ? { info: nested.info, start: nested.start, inner: body(nested.bodyStart, text.length, nested.indent) } : null,
       toolInside,
       toolInsideAt,
+      nestedTools,
     },
   };
 }
@@ -1994,6 +2088,294 @@ export function fencedCallNames(text: string, specs: Map<string, FencedToolSpec>
   if (fences.length > 0) return fences.map((fence) => fence.info);
   const open = unclosedToolCall(scan, specs, text.length);
   return open && parseFencedInner(open.spec, open.inner) ? [open.info] : [];
+}
+
+/** Whether cutting `text` at `index` keeps a prose-glued closer (FENCE_RUN_THEN_TEXT)
+ *  at `runEnd` valid: either past the closer's line, bare after the backticks, or still
+ *  carrying enough words to satisfy `looksLikeProse`. */
+function proseCloserValidAt(text: string, runEnd: number, lineEnd: number | undefined, index: number): boolean {
+  if (lineEnd === undefined || index >= lineEnd) return true;
+  const after = text.slice(runEnd, index);
+  return after.trim() === "" || looksLikeProse(after);
+}
+
+/** Backward line check that `source.slice(minOffset, index)` (dedented by `indent`)
+ *  ends with a native closer tag for `spec`/`info` followed only by whitespace
+ *  and NATIVE_TRAILER_LINE lines. */
+function hasCloserEndingBefore(
+  source: string,
+  index: number,
+  minOffset: number,
+  indent: number,
+  spec: FencedToolSpec,
+  info: string,
+  closerEndRe: RegExp,
+  trailerLineRe: RegExp,
+  allowFirstLine = false,
+): boolean {
+  const specName = typeof spec.name === "string" ? spec.name.toLowerCase() : "";
+  const infoLower = info.toLowerCase();
+  const dent = indent ? new RegExp(`^[ \\t]{0,${indent}}`) : null;
+  let pos = index;
+  while (pos > minOffset && /\s/.test(source[pos - 1])) pos--;
+  while (pos > minOffset) {
+    const lineStart = Math.max(minOffset, source.lastIndexOf("\n", pos - 1) + 1);
+    let line = source.slice(lineStart, pos).replace(/\r$/, "");
+    if (dent) line = line.replace(dent, "");
+    const m = closerEndRe.exec(line);
+    if (m) {
+      const tag = m[1].toLowerCase();
+      const matchesFence = tag === "invoke" || tag === "function_calls" || tag === "parameter"
+        || tag === specName || tag === infoLower;
+      if (matchesFence) {
+        const before = line.slice(0, m.index);
+        if (m.index === 0) {
+          if (allowFirstLine || lineStart > minOffset) return true;
+        } else if (/\S/.test(before) && !new RegExp(String.raw`<${escapeRegExp(m[1])}\b`, "i").test(before)) {
+          return true;
+        }
+      }
+    }
+    if (!trailerLineRe.test(line)) return false;
+    pos = lineStart - 1;
+  }
+  return false;
+}
+
+function buildCloserRegexes(specs: Map<string, FencedToolSpec>): { closerEndRe: RegExp; trailerLineRe: RegExp } {
+  const closerNames = [
+    ...new Set(["invoke", "function_calls", "parameter", ...specs.keys(), ...[...specs.values()].map((s) => s.name)]),
+  ]
+    .filter((s): s is string => typeof s === "string" && s.length > 0)
+    .map(escapeRegExp)
+    .join("|");
+  return {
+    closerEndRe: new RegExp(String.raw`<\/(${closerNames})>[ \t]*$`, "iu"),
+    trailerLineRe: new RegExp(String.raw`^(?:${NATIVE_TRAILER_LINE})?$`, "iu"),
+  };
+}
+
+function searchReplaceEndIn(source: string, from: number, to: number, indent: number): number {
+  const bodySlice = source.slice(from, to);
+  const re = indent
+    ? new RegExp(
+        String.raw`<{5,}\s*SEARCH\s*\r?\n[\s\S]*?\r?\n[ \t]{0,${indent}}={5,}\s*\r?\n[\s\S]*?\r?\n[ \t]{0,${indent}}>{5,}\s*REPLACE`,
+      )
+    : SEARCH_REPLACE_REGEX;
+  const m = re.exec(bodySlice);
+  return m ? from + m.index + m[0].length : Infinity;
+}
+
+/** Index of fenced tool calls in `text`, built in one scan of `text` so callers
+ *  testing multiple stop-tag positions do not re-scan from offset 0 per tag.
+ *  - `unconditionalClosedEnd`: end offset after which a closed fenced tool call
+ *    is always valid (including any prose-glued closer line), or Infinity.
+ *  - `closedCallAt`: tests whether a closed fenced tool call is valid in
+ *    `text.slice(0, index)` (rejecting cuts that break a prose-glued closer).
+ *  - `unclosedCallAt`: tests whether `text.slice(0, index)` ends an unclosed
+ *    fenced tool call via a native closer (</invoke>, </parameter>, </<tool>>),
+ *    ignoring tags inside closed non-tool blocks; null when no such call is
+ *    possible in `text`.
+ *  - `openToolCloserAt`: when `text` ends with an unclosed tool fence, checks
+ *    whether a native closer for that fence stands immediately before `cut` in
+ *    a longer `source` whose suffix since `minOffset` contains no fences. */
+export function indexFencedToolCalls(
+  text: string,
+  specs: Map<string, FencedToolSpec>,
+): {
+  unconditionalClosedEnd: number;
+  closedCallAt: (index: number) => boolean;
+  unclosedCallAt: ((index: number) => boolean) | null;
+  openToolCloserAt: ((source: string, cut: number, minOffset: number) => boolean) | null;
+} {
+  const isTool = (info: string): boolean => resolveSpec(specs, info) !== undefined;
+  const scan = scanFences(text, isTool);
+  let firstClosedEnd = Infinity;
+  let firstClosedProseLineEnd: number | undefined;
+  interface ToolSpan {
+    start: number;
+    end: number;
+    info: string;
+    spec: FencedToolSpec;
+    internalGlued?: GluedCloser;
+    gluedResult?: boolean | null;
+    minSearchReplaceEnd?: number;
+  }
+  const toolBlocks: ToolSpan[] = [];
+  let hadEarlierGlued = false;
+  for (const block of scan.blocks) {
+    const spec = resolveSpec(specs, block.info);
+    if (!spec) {
+      if (block.closedByGlued) hadEarlierGlued = true;
+      continue;
+    }
+    toolBlocks.push({
+      start: block.start,
+      end: block.end,
+      info: block.info,
+      spec,
+      internalGlued: block.internalGlued,
+    });
+    const stripped = stripNativeCloser(block.inner, spec.name, block.info);
+    if (parseFencedInner(spec, stripped ?? block.inner)) {
+      firstClosedEnd = block.end;
+      firstClosedProseLineEnd = block.proseCloserLineEnd;
+      break;
+    }
+    if (block.closedByGlued) hadEarlierGlued = true;
+  }
+  const unconditionalClosedEnd = firstClosedProseLineEnd ?? firstClosedEnd;
+  const closedCallAt = (index: number): boolean => {
+    if (index < firstClosedEnd || !proseCloserValidAt(text, firstClosedEnd, firstClosedProseLineEnd, index)) return false;
+    if (hadEarlierGlued) {
+      // Cutting `<tool_response>` off a line like "```<tool_response>..." leaves a bare
+      // fence that can close an earlier block instead of letting it fall back to its glued closer.
+      const cutLineStart = text.lastIndexOf("\n", index - 1) + 1;
+      const cf = fenceLine(text.slice(cutLineStart, index).replace(/\r$/, ""));
+      if (cf?.bare) return parseFencedToolCalls(text.slice(0, index), specs).calls.length > 0;
+    }
+    return true;
+  };
+
+  const u = scan.unclosed;
+  const unclosedTop = u ? resolveSpec(specs, u.info) : undefined;
+  const openFence = u && unclosedTop
+    ? { start: u.start, info: u.info, spec: unclosedTop }
+    : u?.nested && resolveSpec(specs, u.nested.info)
+      ? { start: u.nested.start, info: u.nested.info, spec: resolveSpec(specs, u.nested.info)! }
+      : null;
+
+  let cachedRegexes: { closerEndRe: RegExp; trailerLineRe: RegExp } | null = null;
+  const regexes = () => (cachedRegexes ??= buildCloserRegexes(specs));
+
+  let openToolCloserAt: ((source: string, cut: number, minOffset: number) => boolean) | null = null;
+  if (openFence) {
+    const nl = text.indexOf("\n", openFence.start);
+    const openLine = (nl < 0 ? text.slice(openFence.start) : text.slice(openFence.start, nl)).replace(/\r$/, "");
+    const openIndent = fenceLine(openLine)?.indent ?? 0;
+    const hasSearchReplaceInHead = openFence.spec.editPair
+      ? nl >= 0 && searchReplaceEndIn(text, nl + 1, text.length, openIndent) < Infinity
+      : false;
+    const openBodyHasSearchStart = openFence.spec.editPair && !hasSearchReplaceInHead && nl >= 0
+      && /<{5,}\s*SEARCH/.test(text.slice(nl + 1));
+    let cachedSource: string | null = null;
+    let cachedSourceSearchReplaceEnd = Infinity;
+    openToolCloserAt = (source: string, cut: number, minOffset: number): boolean => {
+      if (openFence.spec.editPair && !hasSearchReplaceInHead) {
+        if (cachedSource !== source) {
+          cachedSource = source;
+          if (openBodyHasSearchStart) {
+            const replaceRe = openIndent
+              ? new RegExp(String.raw`(?:^|\r?\n)[ \t]{0,${openIndent}}>{5,}\s*REPLACE`)
+              : /(?:^|\r?\n)>{5,}\s*REPLACE/;
+            const m = replaceRe.exec(source.slice(minOffset));
+            cachedSourceSearchReplaceEnd = m ? minOffset + m.index + m[0].length : Infinity;
+          } else {
+            cachedSourceSearchReplaceEnd = searchReplaceEndIn(source, minOffset, source.length, openIndent);
+          }
+        }
+        if (cut < cachedSourceSearchReplaceEnd) return false;
+      }
+      const { closerEndRe, trailerLineRe } = regexes();
+      return hasCloserEndingBefore(
+        source, cut, minOffset, openIndent, openFence.spec, openFence.info, closerEndRe, trailerLineRe, true,
+      );
+    };
+  }
+
+  const hasUnclosedCandidate = u !== null && u.start < unconditionalClosedEnd && (unclosedTop !== undefined || u.toolInside !== null);
+  const nestedSpans: ToolSpan[] = [];
+  if (hasUnclosedCandidate && u && !unclosedTop) {
+    for (const span of u.nestedTools) {
+      const spec = resolveSpec(specs, span.info);
+      if (spec) nestedSpans.push({ start: span.start, end: span.end, info: span.info, spec });
+    }
+    if (u.nested) {
+      const spec = resolveSpec(specs, u.nested.info);
+      if (spec) nestedSpans.push({ start: u.nested.start, end: text.length, info: u.nested.info, spec });
+    }
+  }
+  const unclosedTopSpan: ToolSpan | null = hasUnclosedCandidate && u && unclosedTop
+    ? { start: u.start, end: text.length, info: u.info, spec: unclosedTop }
+    : null;
+
+  if ((!toolBlocks.length && !unclosedTopSpan && !nestedSpans.length) || !text.includes("</")) {
+    return { unconditionalClosedEnd, closedCallAt, unclosedCallAt: null, openToolCloserAt };
+  }
+
+  const { closerEndRe, trailerLineRe } = regexes();
+
+  /** Validate one open tool fence span against `text.slice(0, index)`. */
+  const checkOpenFence = (span: ToolSpan, index: number, nested = false): boolean => {
+    const { start, spec, info, internalGlued } = span;
+    const nl = text.indexOf("\n", start);
+    if (nl < 0 || nl + 1 >= index) return false;
+    const openLine = text.slice(start, nl).replace(/\r$/, "");
+    const openFenceLine = fenceLine(openLine);
+    const indent = openFenceLine?.indent ?? 0;
+    if (nested && openFenceLine) {
+      // Cutting `<tool_response>` off a line like "```<tool_response>..." leaves a bare
+      // fence that closes this nested tool block inside the unclosed outer non-tool block.
+      const cutLineStart = text.lastIndexOf("\n", index - 1) + 1;
+      const cutLine = text.slice(cutLineStart, index).replace(/\r$/, "");
+      const cf = fenceLine(cutLine);
+      if (cf && cf.bare && cf.char === openFenceLine.char && cf.len >= openFenceLine.len) return false;
+    }
+    if (spec.editPair) {
+      span.minSearchReplaceEnd ??= searchReplaceEndIn(text, nl + 1, span.end, indent);
+      if (index < span.minSearchReplaceEnd) return false;
+    }
+    if (!hasCloserEndingBefore(text, index, nl + 1, indent, spec, info, closerEndRe, trailerLineRe)) return false;
+    if (
+      internalGlued
+      && index >= internalGlued.end
+      && proseCloserValidAt(text, internalGlued.end, internalGlued.proseLineEnd, index)
+    ) {
+      if (span.gluedResult === undefined) {
+        const raw = text.slice(internalGlued.bodyStart, Math.max(internalGlued.bodyStart, internalGlued.bodyEnd));
+        if (openHeredoc(raw)) {
+          span.gluedResult = null;
+        } else {
+          let gluedInner = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+          if (internalGlued.indent) {
+            const dent = new RegExp(`^[ \\t]{0,${internalGlued.indent}}`);
+            gluedInner = gluedInner.split("\n").map((l) => l.replace(dent, "")).join("\n");
+          }
+          const strippedGlued = stripNativeCloser(gluedInner, spec.name, info);
+          span.gluedResult = parseFencedInner(spec, strippedGlued ?? gluedInner) !== null;
+        }
+      }
+      if (span.gluedResult !== null) return span.gluedResult;
+    }
+    let inner = text.slice(nl + 1, index);
+    if (inner.endsWith("\r")) inner = inner.slice(0, -1);
+    if (indent) {
+      const dent = new RegExp(`^[ \\t]{0,${indent}}`);
+      inner = inner.split("\n").map((l) => l.replace(dent, "")).join("\n");
+    }
+    const stripped = stripNativeCloser(inner, spec.name, info);
+    return stripped !== null && parseFencedInner(spec, stripped) !== null;
+  };
+
+  const unclosedCallAt = (index: number): boolean => {
+    for (const b of toolBlocks) {
+      if (index > b.start && index < b.end) {
+        return checkOpenFence(b, index);
+      }
+    }
+    if (!hasUnclosedCandidate || !u || index <= u.start) return false;
+    if (unclosedTopSpan) {
+      return checkOpenFence(unclosedTopSpan, index);
+    }
+    for (const span of nestedSpans) {
+      if (index > span.start && index < span.end) {
+        return checkOpenFence(span, index, true);
+      }
+    }
+    return false;
+  };
+
+  return { unconditionalClosedEnd, closedCallAt, unclosedCallAt, openToolCloserAt };
 }
 
 /** Where the first fence that parses as a real tool call starts and ends —

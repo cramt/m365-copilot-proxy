@@ -1,13 +1,28 @@
 import {
   ModelSession,
   AetherSession,
+  OfficeAgentSession,
+  OFFICE_AGENT_LONG_TURN_CHARS,
+  OFFICE_AGENT_USER_THROTTLED,
   type ModelSessionOptions,
   type TurnSession,
   type CopilotStream,
   type Backend,
+  type ModelRoute,
   resolveModelRoute,
+  BACKENDS,
+  isRuntimeBackend,
+  enabledOfficeAgents,
+  officeAgentFor,
+  type OfficeAgentApp,
+  noteOfficeAgentUsedUp,
+  officeAgentRefuses,
+  officeAgentUsedUp,
+  refreshOfficeAgentAllowance,
   createLogger,
   trunc,
+  envFlag,
+  optionalEnvFlag,
   getToneForModel,
   getTurnRouting,
   INCLUDED_SCENARIO,
@@ -242,6 +257,11 @@ interface ConversationState {
   /** M365 lost this conversation's history after a reply had already streamed:
    *  the next request replays the whole history in a fresh conversation. */
   replayNext: boolean;
+  /** Since this conversation's last turn began, another backend has had a request with its fingerprint and more messages
+   *  than it was sent: its client's, or one of another session that opened with the same message. */
+  askedElsewhere: boolean;
+  /** Every reply this conversation has given (the hash of its replyKey), also before it started anew. */
+  given: Set<string>;
   /** On the agent runtime (Cowork or Code), whose conversations show in the user's sidebar. */
   runtime: boolean;
   /** Requests running in it now: the pool doesn't drop it for idleness meanwhile. */
@@ -321,7 +341,7 @@ const DEFAULT_RUNTIME_CONVERSATION_TTL_MINUTES = 30;
 export function runtimeConversationTtlMs(): number {
   const minutes = Number(process.env.M365_RUNTIME_CONVERSATION_TTL_MINUTES);
   if (Number.isFinite(minutes) && minutes > 0) return minutes * 60_000;
-  return process.env.M365_SAVE_HISTORY === "1" ? conversationTtlMs() : DEFAULT_RUNTIME_CONVERSATION_TTL_MINUTES * 60_000;
+  return envFlag("M365_SAVE_HISTORY") ? conversationTtlMs() : DEFAULT_RUNTIME_CONVERSATION_TTL_MINUTES * 60_000;
 }
 /** How often the pool looks for idle runtime conversations while it holds any. */
 const RUNTIME_SWEEP_MS = 60_000;
@@ -390,15 +410,33 @@ export class SessionPool {
    * falls back only when the fingerprint has a single conversation, so a client
    * that rewrites old replies still continues; with several, guessing would put
    * one session's turn into another's thread.
+   *
+   * A client that names a model of another backend goes on with the same history
+   * in a conversation of that backend's. The conversations that the other
+   * backends have under its fingerprint are marked (askedElsewhere), since a
+   * delta would leave out what this backend replies. A history whose last reply
+   * another backend gave comes from there, and a conversation here that it
+   * doesn't match can be another session's: it falls back only to one with
+   * nothing in it, as a failed request leaves it. That is known only while the
+   * pool has the conversation that gave the reply.
    */
   resolve(messages: ParsedMessage[], tools?: ChatBody["tools"], sessionKey?: string, backend: Backend = "chat"): ConversationState {
     this.evictStale();
 
+    const lastReply = replyKey(messages.filter((m) => m.role === "assistant").at(-1));
+    let fromElsewhere = false;
+    for (const other of BACKENDS) {
+      if (other === backend) continue;
+      for (const s of this.conversations.get(this.fingerprint(messages, tools, sessionKey, other)) ?? []) {
+        if (messages.length > s.sentMessageCount) s.askedElsewhere = true;
+        if (lastReply !== null && s.given.has(simpleHash(lastReply))) fromElsewhere = true;
+      }
+    }
     const fingerprint = this.fingerprint(messages, tools, sessionKey, backend);
     const bucket = this.conversations.get(fingerprint) ?? [];
     const candidates = bucket.filter((s) => s.activeRequests === 0 && messages.length > s.sentMessageCount);
     const own = candidates.find((s) => s.lastReply !== null && s.lastReply === replyKey(messages[s.sentMessageCount]))
-      ?? (bucket.length === 1 ? candidates[0] : undefined);
+      ?? (fromElsewhere ? candidates.find((s) => s.sentMessageCount === 0) : bucket.length === 1 ? candidates[0] : undefined);
     if (own) {
       own.lastAccessedAt = Date.now();
       return own;
@@ -420,9 +458,10 @@ export class SessionPool {
     const current = this.conversations.get(fingerprint) ?? [];
     if (current.length) log.info(`Conversation ${fingerprint}: not a continuation of the ${current.length} on this first message, starting a fresh M365 conversation`);
     else log.info(`New conversation ${fingerprint}, ${this.size} active`);
-    const runtime = backend !== "chat";
+    const app = officeAgentFor(backend);
+    const runtime = isRuntimeBackend(backend);
     const state: ConversationState = {
-      session: runtime ? new AetherSession({ mode: backend }) : new ModelSession(this.sessionOptions),
+      session: app ? new OfficeAgentSession(app) : runtime ? new AetherSession({ mode: backend }) : new ModelSession(this.sessionOptions),
       sentMessageCount: 0,
       pendingNote: null,
       chain: null,
@@ -431,6 +470,8 @@ export class SessionPool {
       openingChars: 0,
       openingAnswered: false,
       replayNext: false,
+      askedElsewhere: false,
+      given: new Set(),
       runtime,
       activeRequests: 0,
     };
@@ -537,14 +578,17 @@ function simpleHash(str: string): string {
 
 /** M365 counts this turn's message as its conversation's first
  *  (`numUserMessagesInConversation` 1). On a follow-up turn that means the
- *  history the proxy sent before is gone (§46 F125). */
-function conversationLost(stream: { throttle: { current: number; max: number } | null }): boolean {
-  return stream.throttle?.current === 1;
+ *  history the proxy sent before is gone (§46 F125). An Office app's agent would
+ *  say the same by answering in another conversation than the one the turn was
+ *  sent into; it hasn't been seen to (§78 F232). */
+function conversationLost(stream: { throttle: { current: number; max: number } | null; conversationLost?: boolean }): boolean {
+  return stream.throttle?.current === 1 || stream.conversationLost === true;
 }
 
 /** The longest turn sent whole (replay.ts): M365_TURN_CHUNK_BYTES, or less once
  *  M365 has failed to keep a shorter opening of this model's (`unkeptOpeningChars`).
- *  The agent runtime takes a turn whole: it read 2M characters in one (§48). */
+ *  The agent runtime takes a turn whole (it read 2M characters in one, §48), and so
+ *  does an Office app's agent (§78 F234). */
 function turnLimit(pool: SessionPool, model: string, chat = true): number {
   if (!chat) return 0;
   const configured = turnChunkBytes();
@@ -770,7 +814,7 @@ function parseReply(text: string, tools: RequestTools, canAsk = false, upstream 
   const acted = withoutReplyBlocks(text, tools.own, tools.shown, leftOut, lineOf, opened);
   const read = parseToolCalls(acted, tools.own, leftOut);
   const answer = replyToolAnswer(text, read, tools.own, tools.shown);
-  const longAnswers = process.env.M365_LONG_ANSWER_GUARD === "1";
+  const longAnswers = envFlag("M365_LONG_ANSWER_GUARD");
   const whole = unwrapReplyBlocks(text, tools.own, tools.shown);
   // The other reading, for a reply that holds a ```reply block of the synthetic tool, or
   // that is an answer in the tool's JSON form. It has its own cut at a <tool_response>
@@ -837,7 +881,7 @@ function parseReply(text: string, tools: RequestTools, canAsk = false, upstream 
   // Whether two readings pass on the same calls: the first one, or every one with M365_ALLOW_MULTI_TOOL.
   const passSame = (a: ParsedToolCall[], b: ParsedToolCall[]): boolean => {
     const same = (x: ParsedToolCall, y: ParsedToolCall): boolean => x.function.name === y.function.name && x.function.arguments === y.function.arguments;
-    if (!process.env.M365_ALLOW_MULTI_TOOL) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
+    if (!envFlag("M365_ALLOW_MULTI_TOOL")) return a.length === 0 ? b.length === 0 : b.length > 0 && same(a[0], b[0]);
     return a.length === b.length && a.every((call, i) => same(call, b[i]));
   };
   // Whether the handler passes on a call from the lines of a block that never closed, or from the lines after
@@ -1002,7 +1046,7 @@ function readsTwoWays(
   firstAhead: boolean | null = null,
   alone: () => ReturnType<typeof readWithoutReplyTool> | null = () => null,
 ): Asked | "plain" | null {
-  const multi = !!process.env.M365_ALLOW_MULTI_TOOL;
+  const multi = envFlag("M365_ALLOW_MULTI_TOOL");
   const same = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
   // Whether the handler's first call is the first of a reading's tool blocks, the block `asked` not counted.
   const firstWithout = (blocks: ParsedToolCall[], asked: ParsedToolCall): boolean => {
@@ -1123,6 +1167,40 @@ export function formatDeltaMessages(messages: ParsedMessage[], history: ParsedMe
   return parts.join("\n\n");
 }
 
+// --- Office apps' agents ---
+
+/** The generic failure of an Office app's agent: `Disengaged` with the status `AgentDisengaged` ("Something went wrong…"). */
+function isOfficeAgentFailure(result: { value: string; errorCode?: string } | null | undefined): boolean {
+  return result?.value === "InternalError" && result.errorCode === "AgentDisengaged";
+}
+
+/**
+ * The framing a model's turns take when M365_FRAMING_VARIANT names none. On the
+ * `chat` backend and the agent runtime the model's own default (core fenced.ts),
+ * and relay_batch on the runtime for a model without one.
+ *
+ * On an Office app's agent it is relay_answer. In the app's chat mode the model
+ * is told that it can only read the open document: on Word's `Auto`, 10 bench
+ * tasks each, relay_batch solved 10 in 21 turns, relay 10 in 33, honest 9, and
+ * the `<system>`-tagged baseline 3, the other 7 answered "I can't run shell
+ * commands or change files here. Chat mode is read-only" (docs/hypotheses.md
+ * §78 F236). Under relay_batch, though, some replies of Word's GPT-5.6, GPT-6.2
+ * Sol and, on a non-premium account, `Auto` came without text, the block in their
+ * reasoning, and 8 of 11 replies to a request for a command to read were a call
+ * that runs it. relay_answer asks for the block as the answer itself, and for
+ * words where the user only asks for words (§78 F240).
+ */
+function defaultFramingOf(backend: Backend, model: string): string | undefined {
+  if (officeAgentFor(backend)) return "relay_answer";
+  return defaultFramingForModel(model) ?? (backend === "chat" ? undefined : "relay_batch");
+}
+
+/** A backend as an error message names it. */
+function backendName(backend: Backend): string {
+  const app = officeAgentFor(backend);
+  return app ? `${app.name}'s Copilot agent` : backend === "chat" ? "M365 Copilot" : `M365 Copilot's agent runtime (${backend})`;
+}
+
 // --- Main handler ---
 
 /**
@@ -1132,7 +1210,14 @@ export function formatDeltaMessages(messages: ParsedMessage[], history: ParsedMe
 export async function handleChatCompletion(
   request: ChatBody,
   pool: SessionPool,
-  opts: { signal?: AbortSignal; userAgent?: string | null } = {},
+  opts: {
+    signal?: AbortSignal;
+    userAgent?: string | null;
+    /** How a stream that fails after its 200 ends: an error chunk, or assistant text for a client
+     *  behind a gateway that can't read one. Default: M365_STREAM_ERROR_MODE, then the user-agent.
+     *  The native /v1/responses and /v1/messages endpoints read the chunk themselves. */
+    streamErrors?: "chunk" | "text";
+  } = {},
 ): Promise<Response> {
   // copilot-api's Codex tool tips contradict the shell routing; Claude Code's and
   // Codex's identity lines and reminders read as injections (M365_HARNESS_PROMPT,
@@ -1146,15 +1231,22 @@ export async function handleChatCompletion(
   };
   if (promptMode !== "off") log.debug(`Harness prompt: ${promptMode}`);
   const tools: RequestTools = { own: body.tools, shown: effectiveToolDefinitions(body.tools) };
-  // The model ID names a backend: Chat, or the agent runtime's Cowork / Code (core backends.ts).
+  // The model ID names a backend: Chat, the agent runtime's Cowork / Code, or an Office app's agent (core backends.ts).
   const route = resolveModelRoute(request.model);
   if (route.error) {
     log.info(`Model ${request.model}: ${route.error}`);
     return jsonResponse(400, { error: { message: route.error, type: "invalid_request_error", code: "model_backend_not_enabled", param: "model" } });
   }
-  // Chat's throttle, priority-access budgets, tool agent and Bing plugin don't apply to the agent runtime.
+  // Chat's priority-access budgets, tool agent and Bing plugin don't apply to the agent runtime or an Office app's agent.
   const chat = route.backend === "chat";
+  const officeApp = officeAgentFor(route.backend);
+  // What the degradation backoff counts (core auth-recovery.ts). An empty reply is the sign of the `chat`
+  // backend's thread-rate throttle only. A turn refused by the account's throttle counts from that backend
+  // and from an Office app's agent alike, since the two are under one (§78 F238), and an answer on either
+  // ends the count. The agent's other throttles are a scenario's or a model's.
   const noteOutcome = (throttled: boolean, cid: string) => { if (chat) noteRequestOutcome(throttled, cid); };
+  const noteThrottled = (result: { errorCode?: string }, cid: string) => { if (chat || (officeApp && result.errorCode === OFFICE_AGENT_USER_THROTTLED)) noteRequestOutcome(true, cid); };
+  const noteAnswered = (cid: string) => { if (chat || officeApp) noteRequestOutcome(false, cid); };
   const conv = pool.resolve(body.messages, body.tools, body.prompt_cache_key ?? body.user, route.backend);
   const { session } = conv;
   // The harness saved a long command to a script (longCommandAsScript); run it.
@@ -1165,6 +1257,19 @@ export async function handleChatCompletion(
   const hasTools = body.tools && body.tools.length > 0 && body.tool_choice !== "none";
   const requestedModel = route.model;
   const turnOptions = { reasoningEffort: body.reasoning_effort };
+
+  // An Office app's agent counts turns on allowances of its own (§78), and what is
+  // left of the model's is read apart from its turns (core metering.ts). This
+  // request acts on what is known of it now, and has it read again for a later one.
+  // One that is used up is answered here without a turn, unless the request takes
+  // none (`run`). No other model serves in its place: the fallback variables below
+  // apply to the `chat` backend only.
+  if (officeApp) refreshOfficeAgentAllowance(officeApp, route.model);
+  const officeUsedUp = officeApp && !run ? officeAgentUsedUp(officeApp, route.model) : null;
+  if (officeApp && officeUsedUp) {
+    log.info(`${officeApp.name}'s allowance for ${route.model} is used up (${officeUsedUp.window}) until ${officeUsedUp.resetsAt.toISOString()} — 429 without a turn`);
+    return officeAllowanceResponse(officeApp, officeUsedUp, route.model);
+  }
 
   // Priority access (§15, §24 F55, §26, issue #18). Once a budget is used up
   // every turn on it is refused until the reset, so don't start one: serve the
@@ -1197,11 +1302,17 @@ export async function handleChatCompletion(
   // streamed before the proxy saw M365 had lost the history (replayNext), or the
   // conversation opened with a history at least as long as one M365 has already
   // failed to keep (§46 F125). A delta would land in an empty conversation, so
-  // replay the whole history in a fresh one.
-  const unkeptOpeningChars = pool.unkeptOpeningChars(model);
-  if (!run && conv.sentMessageCount > 0 && (conv.replayNext || conv.openingChars >= unkeptOpeningChars)) {
+  // replay the whole history in a fresh one. So too when another backend has
+  // answered meanwhile: a delta leaves replies out (formatDeltaMessages), and of
+  // those after what was sent, only the first is this conversation's.
+  const unkeptOpeningChars = chat ? pool.unkeptOpeningChars(model) : Infinity;
+  const answeredElsewhere = conv.askedElsewhere && body.messages.some((m, i) => i > conv.sentMessageCount && m.role === "assistant");
+  if (!run) conv.askedElsewhere = false;
+  if (!run && conv.sentMessageCount > 0 && (conv.replayNext || answeredElsewhere || conv.openingChars >= unkeptOpeningChars)) {
     log.info(conv.replayNext
       ? "M365 lost this conversation's history last turn: replaying the whole history in a fresh conversation"
+      : answeredElsewhere
+      ? "Another backend has answered in this conversation meanwhile: replaying the whole history in a fresh one"
       : `This conversation opened with ${conv.openingChars} chars, too long for M365 to keep (${unkeptOpeningChars} wasn't kept): replaying the whole history in a fresh conversation`);
     session.newConversation();
     conv.sentMessageCount = 0;
@@ -1214,10 +1325,12 @@ export async function handleChatCompletion(
   // AGENT-LESS via shell-routing (F23), and on a non-premium account the agent
   // path doesn't serve Claude at all (§22 F44) — except Claude Opus, which takes
   // it: agent-less, Opus 4.8 works in its own code interpreter unless the
-  // framing steers it out (§36). `Gpt_6_Reasoning` doesn't serve
+  // framing steers it out (§36). In October `Gpt_6_Reasoning` didn't serve
   // with the agent on any account (§22 F45, #41), and `Gpt_6_Sol_Reasoning` /
-  // `Gpt_61_Sol_Reasoning` only on a premium one (learned at runtime, see the
-  // dead-route fallback in runBuffered). The rule lives in core (`requestUsesAgent`);
+  // `Gpt_61_Sol_Reasoning` did only on a premium one (learned at runtime, see the
+  // dead-route fallback in runBuffered). M365 now refuses a non-premium account all
+  // of these tones by licence, Claude's included, with the agent or without it (§49
+  // F146, §72 F209, #237). The rule lives in core (`requestUsesAgent`);
   // M365_FORCE_AGENT=1 / =0 forces the agent on / off for tool requests.
   // Derive it from the RESOLVED tone, not the raw model string: getToneForModel
   // routes any unmapped `claude-*` (e.g. the `claude-opus-5[1m]` a Claude Code
@@ -1235,8 +1348,9 @@ export async function handleChatCompletion(
   // Keyed on the model, not the tone, because one tone can serve two models.
   // M365_FRAMING_* still wins. Every agent-runtime turn is agent-less, so a model
   // with no default of its own there gets relay_batch, the user-voice framing
-  // agent-less GPT models need (not the `<system>`-tagged baseline).
-  let framingVariant = currentFramingVariant(defaultFramingForModel(model) ?? (chat ? undefined : "relay_batch"));
+  // agent-less GPT models need (not the `<system>`-tagged baseline). An Office
+  // app's agent gets relay_answer (defaultFramingOf).
+  let framingVariant = currentFramingVariant(defaultFramingOf(route.backend, model));
   let useToolAgent = chat && requestUsesAgent(model, !!hasTools);
 
   // A turn too long for M365 to keep goes up in parts (replay.ts): these are
@@ -1299,6 +1413,7 @@ export async function handleChatCompletion(
       log.info(`Chat completion: model=${model}${chat ? "" : ` (${route.backend})`}, stream=${body.stream}, messages=${body.messages.length}, turn=${session.turnCount}, mode=retry, cid=${convId}`);
     }
   }
+  const noteBefore = conv.pendingNote;
   if (!run) conv.pendingNote = null; // one turn only: consumed above, or stale (kept past the script run)
 
   log.debug("Formatted prompt:", trunc(text, 1000));
@@ -1324,6 +1439,8 @@ export async function handleChatCompletion(
   // The lost-history re-send in runBuffered, at most once per request: produce()'s
   // forcing and repair turns run it again, into the same conversation.
   let historyResent = false;
+  /** An Office app's agent has been asked once in this request for a reply that came without text. */
+  let replyAskedAgain = false;
   // Parts went up in this request that the conversation keeps but the request
   // won't record as sent: a history's, or a refused part (see failedRequest in produce()).
   let partsWentUp = false;
@@ -1350,7 +1467,7 @@ export async function handleChatCompletion(
     liveReasoning?.(delta);
   };
   const reasoningSink = (): ((delta: string) => void) | undefined => {
-    if (process.env.M365_NO_REASONING) return undefined;
+    if (envFlag("M365_NO_REASONING")) return undefined;
     const held = heldReasoning;
     if (held) {
       const turn = held.push("") - 1;
@@ -1373,13 +1490,14 @@ export async function handleChatCompletion(
   // turn (turn-budget.ts, hypotheses §37). A pi session is one long thread, but
   // every turn in it draws on the same bucket as a bench sweep (F58), so a busy
   // enough session runs it dry and then sits out a throttle of about an hour.
+  // The turns of an Office app's agent take from it too (§78 F238).
   // Every upstream turn passes here, the forcing retries and a long turn's parts
   // included; run() calls the same wait before its reconnect. An unstreamed
   // request gets one allowance for all of them: its client gives up on headers
   // after 5 minutes.
   let budgetWaitedMs = 0;
   const waitForBudget = async (): Promise<{ waitedMs: number }> => {
-    if (!chat) return { waitedMs: 0 }; // the agent runtime isn't under Chat's throttle
+    if (!chat && !officeApp) return { waitedMs: 0 }; // the agent runtime isn't under that throttle
     const maxWaitMs = body.stream ? undefined : Math.max(0, UNSTREAMED_BUDGET_WAIT_LIMIT_MS - budgetWaitedMs);
     const waited = await awaitTurnBudget({ signal: opts.signal, maxWaitMs });
     budgetWaitedMs += waited?.waitedMs ?? 0;
@@ -1414,7 +1532,9 @@ export async function handleChatCompletion(
       let stream: TurnStream;
       try {
         // The final turn's agent-ness: a change of it would open another M365 session (ModelSession.run).
-        stream = await session.run(parts[i], model, opts.signal, useToolAgent, [], waitForBudget, turnOptions);
+        // No reasoning effort: the model only acknowledges a part, and a higher thinking level would
+        // make that slower and cost more credits for a reply nobody reads (§73).
+        stream = await session.run(parts[i], model, opts.signal, useToolAgent, [], waitForBudget, {});
         for await (const _ack of stream) { /* acknowledged, not forwarded */ }
       } catch (err: any) {
         session.newConversation();
@@ -1427,10 +1547,10 @@ export async function handleChatCompletion(
       }
       log.info(`Reply to ${label}: ${JSON.stringify(trunc(stream.fullText ?? "", 120))}`);
       if (stream.result?.value === "Throttled") {
-        noteOutcome(true, session.conversationId);
+        noteThrottled(stream.result, session.conversationId);
         drop(); // a throttled turn processed nothing
         log.info(`Upstream Throttled on ${label} (${stream.result.errorCode ?? "no errorCode"}) — 429, no retry`);
-        return { error: throttledResponse(stream.result) };
+        return { error: throttledResponse(stream.result, route.backend) };
       }
       if (
         (stream.result && stream.result.value !== "Success") || turnFailed(stream) ||
@@ -1469,10 +1589,10 @@ export async function handleChatCompletion(
     const forcingPrompt = forcing ? text : null;
     // Self-imposed pacing while the account is degraded (thread-rate throttle). A
     // no-op when healthy; during backoff it sleeps a jittered delay so we stop
-    // starting fresh turns into the throttle and let it self-heal (H-R1). This
-    // replaced the old auto-reauth, which didn't clear the throttle and raised our
+    // starting fresh turns into the throttle, which ends by itself (§24 F58). This
+    // replaced the old auto-reauth (H-R1), which didn't clear the throttle and raised our
     // detection profile. A single long pi thread never trips the trigger.
-    if (chat) await awaitDegradationBackoff();
+    if (chat || officeApp) await awaitDegradationBackoff();
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       // A <tool_response> the model writes after a real call is a stop sequence
       // (truncateAtFabricatedToolResponse), but the cut in produce() only runs
@@ -1486,7 +1606,7 @@ export async function handleChatCompletion(
       // stopping at the tag cost Sonnet 4.6 (`claude-sonnet`, agent-less) 10%
       // more turns (§35 F89).
       // M365_NO_EARLY_STOP=1 waits for the turn to end instead.
-      const earlyStop = hasTools && !process.env.M365_NO_EARLY_STOP ? new AbortController() : null;
+      const earlyStop = hasTools && !envFlag("M365_NO_EARLY_STOP") ? new AbortController() : null;
       const stopAfter = earlyStopAfter();
       // An attempt that sends the whole history, in this one turn or in parts
       // ahead of it, opens the M365 conversation (or re-opens it). Not
@@ -1542,6 +1662,11 @@ export async function handleChatCompletion(
       const lostStop = needsMemory && !historyResent ? new AbortController() : null;
       const signals = [opts.signal, earlyStop?.signal, lostStop?.signal].filter((s): s is AbortSignal => s !== undefined);
       const signal = signals.length <= 1 ? signals[0] : AbortSignal.any(signals);
+      let forwarded = false; // some of this attempt's text has reached the client
+      // An Office app's agent names the lost conversation with the turn's first
+      // annotation, and its Claude entries send their reply in one piece at the end:
+      // stopped here, the turn isn't answered without its history (and counted).
+      const onConversationLost = lostStop ? () => { if (!forwarded) lostStop.abort(); } : undefined;
       // A part M365 didn't acknowledge stands for this attempt's turn: the final
       // turn isn't sent, and the checks below judge the part instead.
       let copilotStream: TurnStream;
@@ -1549,12 +1674,14 @@ export async function handleChatCompletion(
         copilotStream = refused.refused;
       } else {
         try {
-          await waitForBudget();
+          // A turn on a model that an Office app's model contract refuses isn't sent, so it takes
+          // nothing from the turn budget.
+          if (!officeApp || !officeAgentRefuses(officeApp, model)) await waitForBudget();
           // Only attach the tool-calling agent when the request actually has tools.
           // The agent overrides `tone` (forces GPT-5), so tool-less requests must
           // skip it to reach the model the tone selects (e.g. Claude). See
           // ModelSession.run / docs H8.6.
-          copilotStream = await session.run(text, model, signal, useToolAgent, inputAttachments, waitForBudget, { ...turnOptions, onReasoning: reasoningSink() });
+          copilotStream = await session.run(text, model, signal, useToolAgent, inputAttachments, waitForBudget, { ...turnOptions, onReasoning: reasoningSink(), onConversationLost });
         } catch (err: any) {
           if (err instanceof TurnBudgetHold) return { error: turnBudgetHoldResponse(err) };
           return { error: jsonResponse(502, { error: { message: err.message, type: "upstream_error" } }) };
@@ -1584,7 +1711,6 @@ export async function handleChatCompletion(
         const plain = fabricatedToolResponseAt(sofar, tools.own, tools.own);
         return at < 0 ? plain : plain < 0 ? at : Math.min(at, plain);
       };
-      let forwarded = false; // some of this attempt's text has reached the client
       if (!refused) try {
         for await (const delta of copilotStream) {
           if (lostStop?.signal.aborted) continue;
@@ -1626,6 +1752,8 @@ export async function handleChatCompletion(
           fullText = copilotStream.fullText;
         }
       } catch (err: any) {
+        // An Office app's agent that sent nothing for the turn has it sent again, and that waits for the budget too.
+        if (err instanceof TurnBudgetHold) return { error: turnBudgetHoldResponse(err) };
         return { error: jsonResponse(502, { error: { message: err.message, type: "upstream_error" } }) };
       }
 
@@ -1669,12 +1797,16 @@ export async function handleChatCompletion(
       // A failed turn's canned apology is no answer: below it counts as an empty
       // `InternalError`, which is re-sent in a fresh conversation, and isn't
       // returned as the model's reply.
-      const failed = turnFailed(copilotStream);
+      // Nor is what an Office app's agent had sent of a reply that a policy then ended:
+      // the session removes that text (core office-agent.ts), and so does this.
+      const withdrawn = !!officeApp && copilotStream.result?.value === "Disengaged" && !empty;
+      const failed = turnFailed(copilotStream) || withdrawn;
       if (failed) {
-        log.info(`Turn failed (InternalError, turnState Failed): ${JSON.stringify(trunc(fullText, 120))} is not an answer`);
+        const how = officeApp ? [copilotStream.result?.value, copilotStream.result?.errorCode].filter(Boolean).join(", ") : "InternalError, turnState Failed";
+        log.info(`Turn failed (${how}): ${JSON.stringify(trunc(fullText, 120))} is not an answer`);
         // What already reached the client can't be taken back, and a retry would add to it.
         if (liveGate?.released()) {
-          return { error: jsonResponse(502, { error: { message: "M365 Copilot failed this turn after part of its reply had streamed (InternalError, turnState Failed).", type: "upstream_error" } }) };
+          return { error: jsonResponse(502, { error: { message: `${officeApp ? backendName(route.backend) : "M365 Copilot"} failed this turn after part of its reply had streamed (${how}).`, type: withdrawn ? "disengaged" : "upstream_error" } }) };
         }
         liveGate?.discard(); // so the retry's answer streams live
         fullText = "";
@@ -1689,9 +1821,17 @@ export async function handleChatCompletion(
       // straight back into the throttle, then a 502 blaming a content filter.
       // Fail fast with a 429 instead, and count it toward the degradation backoff.
       if (copilotStream.result?.value === "Throttled") {
-        noteOutcome(true, convId);
+        noteThrottled(copilotStream.result, convId);
         log.info(`Upstream Throttled (${copilotStream.result.errorCode ?? "no errorCode"}) — 429, no retry`);
-        return { error: throttledResponse(copilotStream.result) };
+        return { error: throttledResponse(copilotStream.result, route.backend) };
+      }
+
+      // An Office app's agent refused the turn, which M365 bills by Copilot credits
+      // that the account can't pay with or has used up (core office-agent.ts). Sent
+      // again, the turn is refused again: a 403.
+      if (officeApp && copilotStream.result?.value === "Forbidden") {
+        log.info(`${route.requested} refused (${copilotStream.result.errorCode ?? "Forbidden"}) — 403, no retry`);
+        return { error: forbiddenResponse(copilotStream.result, route) };
       }
 
       // An agent-less turn carries the Bing plugin, and on some accounts that
@@ -1747,7 +1887,8 @@ export async function handleChatCompletion(
       // it), the next request replays instead.
       if (needsMemory && !historyResent && conversationLost(copilotStream)) {
         historyResent = true;
-        if (conv.openingAnswered) pool.noteUnkeptOpening(model, conv.openingChars);
+        // Chathub keeps a turn up to a size; an Office app's agent hasn't been seen to lose a turn for its size.
+        if (chat && conv.openingAnswered) pool.noteUnkeptOpening(model, conv.openingChars);
         if (forwarded) {
           conv.replayNext = true;
           log.info(`M365 has lost this conversation's history (it opened with ${conv.openingChars} chars); the reply has already streamed, so the next request replays the whole history`);
@@ -1763,12 +1904,14 @@ export async function handleChatCompletion(
       }
 
       // A tone whose agent route serves only on a premium account came back as
-      // the dead route (`InternalError`, no content): this account isn't
+      // the dead route (`InternalError`, no content): assume the account isn't
       // premium. Remember that for the process, and re-send the WHOLE request
       // agent-less in a fresh conversation — the dead turn processed nothing, and
       // a delta would have no context. Free retry, at most once per request; the
       // next request on this tone goes agent-less from the start. Never under
       // M365_FORCE_AGENT=1, which asked for the agent regardless.
+      // A non-premium account got the dead route in October; M365 now refuses it
+      // these tones by licence (§49 F146, #237), which isn't read here (#155).
       // A premium account produces the identical wire state as a one-off
       // transient (§23), so once the agent has answered for this tone the
       // InternalError falls through to the ordinary empty-reply handling below
@@ -1777,7 +1920,7 @@ export async function handleChatCompletion(
         useToolAgent && !agentFallbackDone &&
         PREMIUM_ONLY_AGENT_TONES.has(tone) &&
         !isAgentRouteAlive(tone) &&
-        process.env.M365_FORCE_AGENT !== "1" &&
+        optionalEnvFlag("M365_FORCE_AGENT") !== true &&
         copilotStream.result?.value === "InternalError" &&
         empty
       ) {
@@ -1788,9 +1931,20 @@ export async function handleChatCompletion(
         text = formatWhole();
         inputAttachments = attachmentUrls(body.messages);
         originalText = text;
-        log.info(`Agent route dead for ${tone} (InternalError) — this account isn't premium; re-sending agent-less with '${framingVariant}' framing in a fresh conversation`);
+        log.info(`Agent route dead for ${tone} (InternalError) — re-sending agent-less with '${framingVariant}' framing in a fresh conversation`);
         attempt--;
         continue;
+      }
+
+      // An Office app's agent says that an allowance is used up in the turn's
+      // result alone (a model selection it adjusted, or its model contract: core
+      // office-agent.ts), so the reply's text isn't read for it. A 429, and
+      // remembered, so the next requests are answered without a turn until the reset.
+      const officeExhausted = officeApp ? priorityAccessExhaustionOf(copilotStream.result, null) : null;
+      if (officeApp && officeExhausted) {
+        noteOfficeAgentUsedUp(officeApp, model, officeExhausted);
+        log.info(`${officeApp.name}'s allowance for ${model} is used up (${officeExhausted.window}) — resets ${officeExhausted.resetsAt.toISOString()}`);
+        return { error: officeAllowanceResponse(officeApp, officeExhausted, model) };
       }
 
       // A priority-access cap (Opus 5.5, Sonnet 5.5) arrives as a turn whose
@@ -1840,7 +1994,7 @@ export async function handleChatCompletion(
       // has been streamed yet.
       if (
         (copilotStream.apology || copilotStream.contentOrigin === "Apology") &&
-        hasTools && !disengageRetried && !process.env.M365_NO_DISENGAGE_RETRY
+        hasTools && !disengageRetried && !envFlag("M365_NO_DISENGAGE_RETRY")
       ) {
         disengageRetried = true;
         session.newConversation();
@@ -1853,7 +2007,7 @@ export async function handleChatCompletion(
       }
 
       if (answered) {
-        noteOutcome(false, convId); // clean response → degradation has lifted
+        noteAnswered(convId); // clean response → degradation has lifted
         if (useToolAgent) noteAgentRouteAlive(tone); // the agent route answered on this account
         if (opening) conv.openingAnswered = true;
         conv.servedModel = model;
@@ -1873,7 +2027,7 @@ export async function handleChatCompletion(
         // `softened` framing in a FRESH conversation (a Disengaged conversation stays
         // Disengaged). Drops the worst-case disengage ~100%→~4%. Off via
         // M365_NO_DISENGAGE_RETRY.
-        if (hasTools && !disengageRetried && !process.env.M365_NO_DISENGAGE_RETRY) {
+        if (hasTools && !disengageRetried && !envFlag("M365_NO_DISENGAGE_RETRY")) {
           disengageRetried = true;
           session.newConversation();
           // `softened` is the low-override twin of the `<system>`-tagged framings.
@@ -1888,6 +2042,7 @@ export async function handleChatCompletion(
           continue;
         }
         log.info("Upstream Disengaged — failing fast (no retry) to preserve quota");
+        if (officeApp) return { error: officeAgentRefusedResponse(route.backend, copilotStream.result) };
         return {
           error: jsonResponse(502, {
             error: {
@@ -1896,6 +2051,17 @@ export async function handleChatCompletion(
             },
           }),
         };
+      }
+
+      // An Office app's agent ends a turn longer than its model reads with its
+      // one generic failure, and a turn sent again fails again: as the proxy sends
+      // them, Word's `Auto` answered 1.6M characters and failed 1.7M, and `GPT6-sol`,
+      // `GPT56` and `GPT55` answered 2.2M and failed 2.3M (docs/hypotheses.md §78 F234).
+      // For a turn long enough for its length to be the reason, a 400 that a
+      // client compacts on, in place of two failed turns and a 502 it sends again.
+      if (officeApp && isOfficeAgentFailure(copilotStream.result) && !answered && text.length >= OFFICE_AGENT_LONG_TURN_CHARS) {
+        log.info(`${backendName(route.backend)} failed a turn of ${text.length} chars (${copilotStream.result?.errorCode}) — 400 context_length_exceeded, no retry`);
+        return { error: officeAgentTooLongResponse(route, text.length, copilotStream.result) };
       }
 
       // A content-less `InternalError` is a turn M365 dropped, and the
@@ -1933,7 +2099,7 @@ export async function handleChatCompletion(
         log.info("Turn failed again after a fresh re-send — 502, no more retries");
         const failure = chat
           ? "M365 Copilot failed this turn twice (InternalError, turnState Failed). For GPT-6.x that is usually a prompt over its input limit (about 272k tokens): compact the conversation."
-          : `M365 Copilot's agent runtime (${route.backend}) failed this turn twice (${copilotStream.result?.errorCode ?? "no error code"}${copilotStream.result?.message ? `: ${copilotStream.result.message}` : ""}).`;
+          : `${backendName(route.backend)} failed this turn twice (${copilotStream.result?.errorCode ?? "no error code"}${copilotStream.result?.message ? `: ${copilotStream.result.message}` : ""}).`;
         return { error: jsonResponse(502, { error: { message: failure, type: "upstream_error" } }) };
       }
 
@@ -1967,6 +2133,27 @@ export async function handleChatCompletion(
       const t = copilotStream.throttle;
       if (t && t.current >= t.max) {
         return { error: rateLimitResponse(t) };
+      }
+      // An Office app's agent can end a turn `Success` without reply text, when the
+      // model wrote its reply into its reasoning: Word's GPT-5.6 and GPT-6.2 Sol did so
+      // with the tool block that a request asks for, and so did `Auto` on a non-premium
+      // account (docs/hypotheses.md §78 F240). The reasoning isn't used as the reply: the
+      // server replaces each run of spaces in it by one space, and a path by "internal
+      // artifact", so a script there isn't the one that the model wrote. The conversation
+      // has the turn, so the model is asked there to send its reply again, once a
+      // request. After a 502 the client's own retry would send the whole history in a
+      // new conversation.
+      if (officeApp) {
+        if (!replyAskedAgain && copilotStream.result?.value === "Success") {
+          replyAskedAgain = true;
+          log.info(`${backendName(route.backend)} ended the turn without reply text (${copilotStream.reasoning ? `${copilotStream.reasoning.length} chars of reasoning` : "no reasoning"}) — asking once for the reply`);
+          text = NO_REPLY_NOTE;
+          inputAttachments = []; // the turn before had them
+          attempt--;
+          continue;
+        }
+        log.info(`${backendName(route.backend)} ended the turn without reply text${replyAskedAgain ? " again" : ""} (${copilotStream.result?.value ?? "no result"}) — 502`);
+        return { error: officeAgentEmptyResponse(route.backend, copilotStream.result, replyAskedAgain) };
       }
       // On the agent runtime an empty reply isn't Chat's transient: its own agent
       // worked in its cloud workspace instead of answering (Code's does, Nov 19),
@@ -2002,8 +2189,9 @@ export async function handleChatCompletion(
       } else {
         // A model served only on a premium account, on a non-premium one (Opus
         // 4.8: BotConnection, `InternalError`, every time, with the agent and
-        // without — §24, §36). Not a throttle, so it doesn't feed the degradation
-        // backoff; say what it is instead of "empty response".
+        // without — §24, §36; M365 now sends a licence refusal instead, §72 F209,
+        // which isn't read here, #155). Not a throttle, so it doesn't feed the
+        // degradation backoff; say what it is instead of "empty response".
         if (chat && isPremiumOnlyModel(model) && copilotStream.result?.value === "InternalError") {
           log.info(`${model}: InternalError on every attempt — premium-only model on a non-premium account?`);
           return { error: premiumOnlyModelResponse(model) };
@@ -2011,7 +2199,7 @@ export async function handleChatCompletion(
         // Final empty after retries, and not an at-limit (per-conversation) cap:
         // this is the thread-rate throttle signature (F13). Feed the degradation-
         // backoff policy — once empties span enough distinct conversations it paces
-        // subsequent turns so the account can self-heal (H-R1). Never blocks this request.
+        // subsequent turns (H-R1). Never blocks this request.
         noteOutcome(true, convId);
         return { error: emptyResponseResponse(t) };
       }
@@ -2075,7 +2263,7 @@ export async function handleChatCompletion(
       else if (reply.tagAfterCall) cutFabricated = true;
       return { ...reply, raw };
     };
-    const first = readReply(result.fullText, !process.env.M365_NO_FENCE_RETRY);
+    const first = readReply(result.fullText, !envFlag("M365_NO_FENCE_RETRY"));
     const raw = first.raw;
     log.debug("Raw response (tool mode):", trunc(raw, 1000));
     let { parsed, judged, text: fullText, measured, outside, acted, leftOut, lineOf, twoWays } = first;
@@ -2102,7 +2290,7 @@ export async function handleChatCompletion(
     // For an answer in the JSON form of the synthetic tool the check reads the answer's text, and
     // the text ahead of the block that it names is what the model wrote ahead of that block. The
     // reply as written is one JSON object, which would go out whole as the text beside the call.
-    const unread = twoWays || parsed.hasToolCalls || process.env.M365_NO_FENCE_RETRY ? null : unreadableToolCall(outside, body.tools, raw);
+    const unread = twoWays || parsed.hasToolCalls || envFlag("M365_NO_FENCE_RETRY") ? null : unreadableToolCall(outside, body.tools, raw);
     const unreadable: Asked | null = twoWays ?? (unread && first.jsonAnswer ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) } : unread);
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
@@ -2185,7 +2373,7 @@ export async function handleChatCompletion(
     // them, WITHOUT calling a tool — even though the environment is real (the bench +
     // pi both reproduce this). Re-prompt forcefully in the SAME conversation (one
     // thread, cheap). Disable with M365_NO_CONFAB_RETRY; tune count with M365_CONFAB_RETRIES.
-    const maxConfabRetries = process.env.M365_NO_CONFAB_RETRY
+    const maxConfabRetries = envFlag("M365_NO_CONFAB_RETRY")
       ? 0
       : Number(process.env.M365_CONFAB_RETRIES ?? 1);
     // The model never actually acted if no assistant turn in the history carried a
@@ -2290,7 +2478,7 @@ export async function handleChatCompletion(
       // premature success claim ride along at the end. Keeping only the first
       // call forces a real step-by-step loop where each call reacts to the
       // previous tool_response. Set M365_ALLOW_MULTI_TOOL to restore batching.
-      if (!process.env.M365_ALLOW_MULTI_TOOL && parsed.toolCalls.length > 1) {
+      if (!envFlag("M365_ALLOW_MULTI_TOOL") && parsed.toolCalls.length > 1) {
         log.info(`One-call-per-turn: keeping ${parsed.toolCalls[0].function.name}, dropping ${parsed.toolCalls.length - 1} batched call(s)`);
         droppedCalls = parsed.toolCalls.length - 1;
         parsed.toolCalls = [parsed.toolCalls[0]];
@@ -2341,7 +2529,7 @@ export async function handleChatCompletion(
       // block after the call (parseReply). The usual rules still leave out what
       // follows the call, the answer to a re-ask, and text that tells the user
       // to run the block.
-      const narration = process.env.M365_NO_NARRATION
+      const narration = envFlag("M365_NO_NARRATION")
         ? null
         : toolTurnNarration(acted, body.tools, unwrapReplyBlocks(saidIn, tools.own, tools.shown), saidAhead);
       return { kind: "tools", toolCalls: fixed, narration };
@@ -2373,19 +2561,32 @@ export async function handleChatCompletion(
   // fresh conversation; the old one is deleted (AetherSession.discard), which
   // also ends a run still going there. Meanwhile the pool keeps the conversation
   // however long the request runs, and its idle time counts from the end.
+  //
+  // An Office app's conversation goes on after a request that failed before any
+  // turn of it was sent (the turn budget held it back, or the app's model contract
+  // refused the model): it is as its last answer left it, unless the request named
+  // another model, which starts a fresh one above. A fresh one gets the whole
+  // history as one turn, and once the agent has summarized a conversation, its
+  // history can be longer than a turn may be (§78 F234).
   async function produceTurn(onDelta?: (delta: string) => void): Promise<Produced> {
     conv.activeRequests++;
+    const { conversationId, turnCount } = session;
     let failed = true;
     try {
       const p = await produce(onDelta);
       failed = p.kind === "error";
-      if (p.kind !== "error") conv.lastReply = p.kind === "tools" ? p.toolCalls.map((c) => c.id).join(" ") : p.text.trim();
+      if (p.kind !== "error") {
+        conv.lastReply = p.kind === "tools" ? p.toolCalls.map((c) => c.id).join(" ") : p.text.trim();
+        conv.given.add(simpleHash(conv.lastReply));
+      }
       return p;
     } finally {
       conv.activeRequests--;
       conv.lastAccessedAt = Date.now();
-      if (failed && !chat && session.turnCount > 0) {
-        log.info(`Agent runtime (${route.backend}) request failed: the next one starts a fresh conversation`);
+      if (failed && officeApp && session.conversationId === conversationId && session.turnCount === turnCount) {
+        conv.pendingNote = noteBefore; // its turn wasn't sent
+      } else if (failed && !chat && session.turnCount > 0) {
+        log.info(`${backendName(route.backend)}: the request failed, so the next one starts a fresh conversation`);
         session.newConversation();
         conv.sentMessageCount = 0;
         conv.lastReply = null;
@@ -2395,7 +2596,7 @@ export async function handleChatCompletion(
 
   // --- Render: JSON (non-stream) or an early-flushed SSE stream (stream) ---
   const includeUsage = !!body.stream_options?.include_usage;
-  const errorsAsText = streamErrorsAsText(opts.userAgent);
+  const errorsAsText = opts.streamErrors ? opts.streamErrors === "text" : streamErrorsAsText(opts.userAgent);
   // Estimated token counts (usage.ts): the whole request as the model reads it,
   // and the reply.
   let promptTokens: number | undefined;
@@ -2415,7 +2616,7 @@ export async function handleChatCompletion(
     if (tokens && finish === "length" && requestedMax !== undefined && requestedMax > 0) {
       tokens.completion = Math.max(tokens.completion, requestedMax);
     }
-    return buildUsage(lastThrottle, lastContentOrigin, lastMessageType, lastScores, lastTurnCount, lastMetering, tokens, requestCredits);
+    return buildUsage(lastThrottle, lastContentOrigin, lastMessageType, lastScores, lastTurnCount, lastMetering, tokens, requestCredits, officeApp?.backend);
   };
   // The ID the client asked for (suffixes and all), unless a fallback model answered.
   const responseModel = () => (model === route.model ? request.model : model);
@@ -2577,6 +2778,7 @@ function buildUsage(
   metering?: Record<string, number> | null,
   tokens?: { prompt: number; completion: number },
   credits?: number | null,
+  app?: string,
 ): Record<string, unknown> {
   const base: Record<string, unknown> = {
     prompt_tokens: tokens?.prompt ?? 0,
@@ -2609,7 +2811,11 @@ function buildUsage(
   // `x_m365_opus_*` for Opus 5.5, `x_m365_sonnet55_*` for Sonnet 5.5,
   // `x_m365_gpt61sol_*` for GPT-6.1 Sol, `x_m365_gpt62sol_*` for GPT-6.2 Sol,
   // `x_m365_gpt63astra_*` for GPT-6.3 Astra (a non-premium account's map, §70).
-  for (const [budget, { usageKey }] of Object.entries(METERED_BUDGETS)) {
+  // An Office app's agent (`app`, its backend): what is known to be left of that
+  // app's allowances, `x_m365_word_opus55_*` and so on (§78). They are in Chathub's
+  // maps too, and a response of the `chat` backend names that backend's only.
+  for (const [budget, { usageKey, app: ofApp }] of Object.entries(METERED_BUDGETS)) {
+    if (ofApp !== app) continue;
     const left = meteredAllowance(metering, budget as MeteredBudget);
     if (left?.daily !== undefined) base[`x_m365_${usageKey}_daily_remaining`] = left.daily;
     if (left?.weekly !== undefined) base[`x_m365_${usageKey}_weekly_remaining`] = left.weekly;
@@ -2637,13 +2843,16 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
 function priorityAccessResponse(exhaustion: PriorityAccessExhaustion, model: string): Response {
   const retryAfter = secondsUntilReset(exhaustion);
   if (exhaustion.scope === "account") {
+    // An Office app's agent answers all the same, and its turns don't count on the limit (docs/hypotheses.md §78 F241).
+    const agents = enabledOfficeAgents().map((app) => `${app.name}'s Copilot agent (the \`(${app.backend})\` models)`);
     return jsonResponse(
       429,
       {
         error: {
           message:
-            `M365 Copilot's daily chat limit for this account is used up: every model is refused ` +
-            `until ${exhaustion.resetsAt.toISOString()} (midnight UTC). Image generation still works. ` +
+            `M365 Copilot's daily chat limit for this account is used up: every model of the \`chat\` backend is refused ` +
+            `until ${exhaustion.resetsAt.toISOString()} (midnight UTC). Image generation still works` +
+            `${agents.length > 0 ? `, and so does ${agents.join(" and ")}` : ""}. ` +
             `Upstream said: ${exhaustion.message}`,
           type: "rate_limit_error",
           code: "daily_turn_quota_exhausted",
@@ -2674,6 +2883,46 @@ function priorityAccessResponse(exhaustion: PriorityAccessExhaustion, model: str
   );
 }
 
+/** The 429 for a used-up allowance of an Office app's agent. Neither the counts nor
+ *  the agent's refusal say when it is reset. Word's daily counts were seen to start
+ *  again at 00:00 UTC and its weekly ones on Monday, as the `chat` backend's for
+ *  Opus do (docs/hypotheses.md §78 F229), and the proxy sends the model turns again
+ *  from then. A model with keys in Chathub's metering map also gets them once the
+ *  app's model contract or a map shows that some are left. */
+function officeAllowanceResponse(app: OfficeAgentApp, exhaustion: PriorityAccessExhaustion, model: string): Response {
+  const when = exhaustion.window === "week" ? "this week" : "today";
+  return jsonResponse(
+    429,
+    {
+      error: {
+        message:
+          `The allowance of ${app.name}'s Copilot agent for ${model} is used up for ${when}. ` +
+          `The proxy sends it no turn until ${exhaustion.resetsAt.toISOString()}, unless it learns before then that turns are left. ` +
+          `Switch to another model (GET /v1/models lists them) or wait. ` +
+          `Reason: ${exhaustion.message}`,
+        type: "rate_limit_error",
+        code: "priority_access_exhausted",
+        param: exhaustion.window,
+      },
+    },
+    { "Retry-After": String(secondsUntilReset(exhaustion)) },
+  );
+}
+
+/** A `Forbidden` result from an Office app's agent: M365 bills the turn by
+ *  Copilot credits, and the signed-in account can't pay with them or has used
+ *  them up (core office-agent.ts). A 403: the same request can't succeed. */
+function forbiddenResponse(result: { errorCode?: string; message?: string }, route: ModelRoute): Response {
+  return jsonResponse(403, {
+    error: {
+      message: result.message ?? `${backendName(route.backend)} doesn't serve ${route.model} to the signed-in account.`,
+      type: "permission_error",
+      code: "credits_unavailable",
+      ...(result.errorCode ? { param: result.errorCode } : {}),
+    },
+  });
+}
+
 function sseResponse(stream: ReadableStream): Response {
   return new Response(stream, {
     headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
@@ -2691,14 +2940,20 @@ function rateLimitResponse(throttle: { current: number; max: number } | null): R
 }
 
 /** M365 explicitly throttled the turn (`result.value: "Throttled"`). It names
- *  the scope (`PerUserThrottled`) but not the duration, so no Retry-After is
- *  invented. */
-function throttledResponse(result: { errorCode?: string; message?: string }): Response {
+ *  the scope (`PerUserThrottled`, an Office app's agent `error_user_throttled`)
+ *  but not the duration, so no Retry-After is invented. */
+function throttledResponse(result: { errorCode?: string; message?: string }, backend: Backend = "chat"): Response {
   const scope = result.errorCode ? ` (${result.errorCode})` : "";
+  const app = officeAgentFor(backend);
+  // An agent's `error_user_throttled` is the throttle that Chathub answers with `PerUserThrottled` (§78 F238).
+  // Its other throttles are a model's or a scenario's.
+  const ofAccount = !app || result.errorCode === OFFICE_AGENT_USER_THROTTLED;
+  const advice = !app ? " Retrying immediately does not help; it is triggered by starting many new conversations in a short time."
+    : ofAccount ? " Retrying immediately does not help: this is the account's throttle, which counts the turns of the `chat` backend and of the Office apps' agents together. M365_AVOID_THROTTLING=1 has the proxy pace its turns."
+    : "";
   return jsonResponse(429, {
     error: {
-      message: `M365 Copilot throttled this account${scope}: ${result.message ?? "too many requests"} ` +
-        `Retrying immediately does not help; it is triggered by starting many new conversations in a short time.`,
+      message: `${app ? `${app.name}'s Copilot agent` : "M365 Copilot"} throttled ${ofAccount ? "this account" : "the turn"}${scope}: ${result.message ?? "too many requests"}${advice}`,
       type: "rate_limit_error",
       code: "m365_throttled",
       ...(result.errorCode ? { param: result.errorCode } : {}),
@@ -2707,8 +2962,8 @@ function throttledResponse(result: { errorCode?: string; message?: string }): Re
 }
 
 /** M365_AVOID_THROTTLING would have had to wait longer than this request may
- *  (a throttle hold, usually), so the turn was never sent: sending it would only
- *  keep the throttle alive. Whatever retries the client makes are answered here
+ *  (a throttle hold, usually), so the turn was never sent: during a throttle M365
+ *  would refuse it. Whatever retries the client makes are answered here
  *  the same way, without reaching M365. */
 function turnBudgetHoldResponse(hold: TurnBudgetHold): Response {
   const retryAfter = Math.max(1, Math.ceil(hold.waitMs / 1000));
@@ -2773,6 +3028,50 @@ function runtimeEmptyResponse(backend: string, agentToolCalls: number): Response
   });
 }
 
+/** An Office app's agent failed a turn that is long enough for its length to be the reason. A 400
+ *  with `context_length_exceeded`, so the client compacts instead of sending the turn again. pi
+ *  goes by the message, in which it looks for "prompt is too long". */
+function officeAgentTooLongResponse(route: ModelRoute, promptChars: number, result: { errorCode?: string; message?: string } | null | undefined): Response {
+  return jsonResponse(400, {
+    error: {
+      message:
+        `${backendName(route.backend)} failed this turn (${result?.errorCode ?? "no error code"}${result?.message ? `: ${result.message}` : ""}), which carried ${promptChars} characters. ` +
+        `It fails this way when the prompt is too long for the model. Compact the conversation, or use a model that reads more.`,
+      type: "invalid_request_error",
+      code: "context_length_exceeded",
+      ...(result?.errorCode ? { param: result.errorCode } : {}),
+    },
+  });
+}
+
+/** A policy of the service's ended an Office app's turn: the result's error code says which. */
+function officeAgentRefusedResponse(backend: Backend, result: { errorCode?: string; message?: string } | null | undefined): Response {
+  return jsonResponse(502, {
+    error: {
+      message: `${backendName(backend)} refused this request (${result?.errorCode ?? "Disengaged"})${result?.message ? `: ${result.message}` : "."}`,
+      type: "disengaged",
+      ...(result?.errorCode ? { param: result.errorCode } : {}),
+    },
+  });
+}
+
+/** Sent to an Office app's agent whose turn ended without reply text. */
+const NO_REPLY_NOTE =
+  "Your last message reached me with no text in it. Only the message itself reaches me, and nothing that you write in your reasoning or as a note before it. " +
+  "Please send that reply again, as the message, with its whole block if it had one.";
+
+/** An Office app's agent ended a turn without any text, and `again` when it was asked for the reply. The code names the backend: `word_no_reply`. */
+function officeAgentEmptyResponse(backend: Backend, result: { value: string; errorCode?: string; message?: string } | null | undefined, again: boolean): Response {
+  const how = result ? `${result.value}${result.errorCode ? `, ${result.errorCode}` : ""}` : "no result";
+  return jsonResponse(502, {
+    error: {
+      message: `${backendName(backend)} ended the turn without any reply text (${how})${again ? ", also after it was asked for one" : ""}${result?.message ? `: ${result.message}` : "."}`,
+      type: "upstream_empty_response",
+      code: `${backend}_no_reply`,
+    },
+  });
+}
+
 /** Empty upstream reply that is NOT an at-limit throttle — a distinct failure
  *  (content filter, invalid agent/session, transient error) we surface clearly
  *  instead of hanging on a long retry loop. */
@@ -2806,7 +3105,7 @@ function scenarioNotServedResponse(model: string, routing: { scenario: string; t
 function premiumOnlyModelResponse(model: string): Response {
   return jsonResponse(502, {
     error: {
-      message: `M365 Copilot didn't serve ${model}: it returned InternalError on every attempt. ${model} is served only on a premium (paid Microsoft 365 Copilot) account; on any other account use claude-sonnet.`,
+      message: `M365 Copilot didn't serve ${model}: it returned InternalError on every attempt. ${model} is served only on a premium (paid Microsoft 365 Copilot) account; on any other account use gpt-5.5-think-deeper, since M365 refuses such an account every Claude model on the chat backend.`,
       type: "upstream_error",
       code: "model_route_unavailable",
     },

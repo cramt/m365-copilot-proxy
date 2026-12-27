@@ -8,6 +8,7 @@ import {
   buildSpecMap,
   formatFencedToolDefinitions,
   findShellTool,
+  findRecognizedShellTool,
   hostPlatformNote,
   shellDialect,
   findWriteTool,
@@ -887,6 +888,21 @@ describe("defaultFramingForTone", () => {
     expect(defaultFramingForModel("gpt-6.3-astra")).toBe("relay_batch");
   });
 
+  it("gives gpt-6.2 relay_batch: it tied relay on solves and took 19% fewer bench turns, 41% fewer in pi (§71 F206)", () => {
+    // The `<system>`-tagged framings, baseline among them, gave up on 25 of 50 tasks (F205).
+    expect(defaultFramingForTone("Gpt_62_Chat")).toBe("relay_batch");
+    expect(defaultFramingForModel("gpt-6.2")).toBe("relay_batch");
+    // The other chat tones keep baseline.
+    expect(defaultFramingForTone("Gpt_5_5_Chat")).toBeUndefined();
+    expect(defaultFramingForModel("gpt-5.5")).toBeUndefined();
+  });
+
+  it("gives mai-flash / mai-auto (Mai_Auto) relay_batch: won with the agent (10/10 vs 5/10, p = 0.033) and agent-less (§76)", () => {
+    expect(defaultFramingForTone("Mai_Auto")).toBe("relay_batch");
+    expect(defaultFramingForModel("mai-flash")).toBe("relay_batch");
+    expect(defaultFramingForModel("mai-auto")).toBe("relay_batch");
+  });
+
   it("gives both Opus models relay_batch — no jailbreak trips, and fewest turns (§24 F56, F60)", () => {
     // minimal 12/30 and baseline 8/30 tasks Disengaged, the user-voice relays 0.
     // relay_batch: 2.30 turns per bench task vs relay's 3.65 — and Opus 5.5's
@@ -908,6 +924,17 @@ describe("defaultFramingForTone", () => {
     expect(out).not.toContain("one command at a time");
     expect(out).toMatch(/sandbox/);
     expect(transcriptStyleForVariant("relay_batch").framingTag).toBeNull();
+  });
+
+  it("makes the block the answer to each message in relay_answer, with relay_batch's batching and user voice (§78 F240)", () => {
+    const out = formatFencedToolDefinitions([bash, readFile], "relay_answer");
+    expect(out).toContain("Your answer to each of my messages is just a single ```bash block (or one of the other tool blocks below): what I should run next.");
+    expect(out).toContain("put as much as you can into one block");
+    expect(out).toContain("Once the output shows that the task is complete, your answer is one sentence that says so, with no block.");
+    expect(out).toContain("when I only ask you for words (an explanation, an opinion, a text, a command that I only want to read), your answer is just those words, with no block.");
+    expect(out).not.toContain("Each time you want something run");
+    expect(transcriptStyleForVariant("relay_answer")).toEqual(transcriptStyleForVariant("relay_batch"));
+    expect(formatFencedToolDefinitions([readFile], "relay_answer")).toBe(formatFencedToolDefinitions([readFile], "relay"));
   });
 
   it("asks for batching only when there's a shell to batch in — otherwise it is relay (§25 H25b)", () => {
@@ -933,6 +960,7 @@ describe("defaultFramingForTone", () => {
       expect(formatFencedToolDefinitions([bash], "relay")).toContain("reply with one short sentence in the first person about your next step (\"I'll …\"), then the command in a single ```bash block");
       process.env.M365_NARRATE = "comment";
       expect(formatFencedToolDefinitions([bash], "relay_batch")).toContain("opening it with a one-line # comment that says what it does. I'll run it");
+      expect(formatFencedToolDefinitions([bash], "relay_answer")).toContain("Your answer to each of my messages is just a single ```bash block (or one of the other tool blocks below), opening it with a one-line # comment that says what it does: what I should run next.");
     });
 
     it("asks nothing extra of a shell-less toolset", () => {
@@ -968,7 +996,7 @@ describe("defaultFramingForTone", () => {
   });
 
   it("gives GPT-6 Sol relay_batch on both of its paths, agent and agent-less (#23, docs §28)", () => {
-    // One default for both: agent-less (non-premium) it has its own sandbox and
+    // One default for both: agent-less (non-premium, in October) it has its own sandbox and
     // only the user-voice relay kept it out (60/60 vs ≤6/10); with the agent
     // (premium) relay 30/30 vs 3–9/10 for the rest (docs §23). relay_batch keeps
     // that voice, cuts turns by a third, and on the retest didn't send it to the
@@ -1307,6 +1335,28 @@ describe("Codex and Claude Code shells", () => {
     expect(findShellTool([codeModeExec, execCommand])?.function.name).toBe("exec_command");
     const directExec = tool("exec", { input: { type: "string" } }, CODE_MODE_DESCRIPTION);
     expect(findShellTool([directExec, shellCommand])?.function.name).toBe("shell_command");
+  });
+
+  // Through /v1/responses every custom (freeform) tool has one `input` param, and Codex 0.173 puts
+  // every tool in a namespace.
+  const applyPatch = tool("apply_patch", { input: { type: "string" } }, "Use the `apply_patch` tool to edit files. This is a FREEFORM tool.");
+  it("doesn't take a freeform tool's one input param for a shell", () => {
+    expect(findShellTool([applyPatch, codeModeExec])?.function.name).toBe("functions__exec");
+    expect(findShellTool([applyPatch, tool("js_repl", { input: { type: "string" } }, "Run JavaScript")])).toBeUndefined();
+    expect(findShellTool([applyPatch, tool("run_shell", { input: { type: "string" } }, "Runs a command")])?.function.name).toBe("run_shell");
+    expect(findShellTool([tool("runner", { script: { type: "string" } }, "Runs a script")])?.function.name).toBe("runner");
+  });
+
+  it("knows a shell inside a namespace by its name and command param", () => {
+    const namespaced = tool("functions__exec_command", { cmd: { type: "string" }, workdir: { type: "string" } }, "Runs a command in a PTY");
+    expect(findShellTool([applyPatch, namespaced])?.function.name).toBe("functions__exec_command");
+    expect(findRecognizedShellTool([applyPatch, namespaced])?.function.name).toBe("functions__exec_command");
+    expect(findShellTool([tool("functions.shell_command", { command: { type: "string" } }, "Runs a shell command")])?.function.name).toBe("functions.shell_command");
+    // A plain shell still comes first, and a namespaced tool without a command param isn't one.
+    expect(findShellTool([namespaced, claudeBash])?.function.name).toBe("Bash");
+    expect(findShellTool([tool("mcp__tasks__run", { task: { type: "string" } }, "Runs a saved task")])).toBeUndefined();
+    const { calls } = parseFencedToolCalls("```bash\nls -la\n```", buildSpecMap([applyPatch, namespaced]));
+    expect(calls.map((c) => [c.function.name, JSON.parse(c.function.arguments)])).toEqual([["functions__exec_command", { cmd: "ls -la" }]]);
   });
 
   it("wraps a ```bash body as a nested exec_command call for Code Mode", () => {

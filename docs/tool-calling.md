@@ -148,8 +148,8 @@ prompt is tuned. The layers, in handler order:
 - **Empty ≠ rate limit:** an empty reply is treated as throttling only when the throttle is
   **at-limit**; otherwise it fails fast after a couple of quick retries. Repeated empties
   across **distinct conversations** (the thread-rate-throttle signature) trigger **degradation
-  backoff** — the proxy paces subsequent turns so the account self-heals. This replaced the
-  old auto-reauth: a fresh login does **not** clear this throttle (`oid`-keyed — hypotheses
+  backoff** — the proxy paces subsequent turns, so that fewer are refused until the throttle ends.
+  This replaced the old auto-reauth: a fresh login does **not** clear this throttle (`oid`-keyed — hypotheses
   §11 H-R1) and raised our detection profile. `M365_NO_BACKOFF` to disable.
 
 > The JSON tool format and the few-shot block were **removed** this cycle (0/5 on real

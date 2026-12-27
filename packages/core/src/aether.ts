@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { untilAborted } from "./abort.js";
 import { getTokenForScope } from "./auth.js";
 import { runtimeModelFor } from "./backends.js";
+import { envFlag } from "./env-flags.js";
 import type { CopilotStream, CapturedImage } from "./copilot.js";
 import { createLogger, trunc } from "./log.js";
 import type { TurnOptions, TurnSession } from "./model.js";
-import { DEFAULT_LEDGER_DIR, RuntimeLedger } from "./runtime-ledger.js";
+import { DEFAULT_LEDGER_DIR, RuntimeLedger, type LedgerEntry } from "./runtime-ledger.js";
 
 const log = createLogger("aether");
 
@@ -43,8 +45,9 @@ const MAX_RESUBSCRIBES = 3;
 /** How long a conversation the proxy left is kept before it's deleted: a request still reading a run
  *  in it (the pool moved on under it) finishes first. */
 const DISCARD_DELAY_MS = 5 * 60_000;
-/** Reasoning efforts the runtime's models take (`supported_effort_levels`). */
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+/** Reasoning efforts the runtime's models take (`supported_effort_levels`), lowest first. */
+const EFFORT_ORDER: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS = new Set<string>(EFFORT_ORDER);
 
 export type RuntimeMode = "cowork" | "code";
 
@@ -137,43 +140,55 @@ const LEFTOVER_MAX_AGE_MS = 7 * 24 * 3_600_000;
  * deleted, and a stopped or restarted proxy used to leave its open ones there
  * for good. A delete that fails is tried again by the next process. Once per
  * process; the standalone proxy calls it at startup. Resolves to how many it
- * deleted. Not under M365_SAVE_HISTORY=1, which keeps them all.
+ * deleted, in a container after five minutes (RuntimeLedger.takeLeftovers). Not
+ * under M365_SAVE_HISTORY=1, which keeps them all.
  */
 export function trackRuntimeConversations(options: { dir?: string; getToken?: () => Promise<string> } = {}): Promise<number> {
-  if (process.env.M365_SAVE_HISTORY === "1") return Promise.resolve(0);
+  if (envFlag("M365_SAVE_HISTORY")) return Promise.resolve(0);
   if (leftoversSwept) return leftoversSwept;
   const own = new RuntimeLedger(options.dir ?? DEFAULT_LEDGER_DIR);
   ledger = own;
   const getToken = options.getToken ?? defaultToken;
   leftoversSwept = (async () => {
-    const leftovers = own.takeLeftovers().filter((e) => Date.now() - e.at < LEFTOVER_MAX_AGE_MS);
-    if (leftovers.length === 0) return 0;
-    let token: string;
-    try {
-      token = await getToken();
-    } catch (err: any) {
-      log.info(`Agent runtime conversations that proxies no longer running left weren't deleted: ${err?.message ?? err}`);
-      for (const entry of leftovers) own.add(entry);
-      return 0;
-    }
-    let deleted = 0;
-    for (const entry of leftovers) {
-      const gone = await deleteConversation(entry.session, entry.mode, token).catch((err) => {
-        log.info(`Deleting agent runtime conversation ${entry.session} failed: ${err?.message ?? err}`);
-        return false;
+    const seen = new Set<string>();
+    const sweep = async (entries: LedgerEntry[]): Promise<number> => {
+      const leftovers = entries.filter((e) => {
+        if (Date.now() - e.at >= LEFTOVER_MAX_AGE_MS || seen.has(e.session)) return false;
+        seen.add(e.session);
+        return true;
       });
-      if (gone) deleted++;
-      else own.add(entry);
-    }
-    const kept = leftovers.length - deleted;
-    log.info(`Deleted ${deleted} agent runtime conversation(s) that proxies no longer running left${kept ? `; ${kept} kept for the next start` : ""}`);
-    return deleted;
+      if (leftovers.length === 0) return 0;
+      let token: string;
+      try {
+        token = await getToken();
+      } catch (err: any) {
+        log.info(`Agent runtime conversations that proxies no longer running left weren't deleted: ${err?.message ?? err}`);
+        for (const entry of leftovers) own.add(entry);
+        return 0;
+      }
+      let deleted = 0;
+      for (const entry of leftovers) {
+        const gone = await deleteConversation(entry.session, entry.mode, token).catch((err) => {
+          log.info(`Deleting agent runtime conversation ${entry.session} failed: ${err?.message ?? err}`);
+          return false;
+        });
+        if (gone) deleted++;
+        else own.add(entry);
+      }
+      const kept = leftovers.length - deleted;
+      log.info(`Deleted ${deleted} agent runtime conversation(s) that proxies no longer running left${kept ? `; ${kept} kept for the next start` : ""}`);
+      return deleted;
+    };
+    const immediate = await sweep(own.takeImmediateLeftovers());
+    const delayed = await sweep(await own.takeLeftovers());
+    return immediate + delayed;
   })();
   return leftoversSwept;
 }
 
 /** Stop listing conversations (tests). */
 export function resetRuntimeTracking(): void {
+  ledger?.stop();
   ledger = null;
   leftoversSwept = null;
 }
@@ -181,29 +196,45 @@ export function resetRuntimeTracking(): void {
 /** How long a fetched catalog is used, and how long a failed fetch waits to be retried. */
 const CATALOG_TTL_MS = 10 * 60_000;
 const CATALOG_RETRY_MS = 60_000;
-let catalog: { at: number; ttl: number; models: Promise<string[] | null> } | null = null;
+/** How long the catalog fetch may take; past it a turn goes without the catalog's levels. */
+const CATALOG_FETCH_MS = 10_000;
+/** A runtime model and the reasoning efforts it takes (`supported_effort_levels`; empty when not listed). */
+interface CatalogModel {
+  id: string;
+  efforts: string[];
+}
+let catalog: { at: number; ttl: number; models: Promise<CatalogModel[] | null> } | null = null;
 
-/**
- * The runtime's model IDs right now (`GET /v1/models`, the same for Cowork and
- * Code), or null when they can't be fetched. The list changes: on Nov 19 2026
- * every GPT model left it within an afternoon, and a message naming a model
- * that isn't in it is refused (`MODEL_NOT_IN_CATALOG`). Kept 10 minutes.
- */
-export function runtimeCatalog(getToken: () => Promise<string> = defaultToken): Promise<string[] | null> {
+/** The runtime's catalog, fetched at most once per CATALOG_TTL_MS; null when it can't be read. */
+function catalogModels(getToken: () => Promise<string>): Promise<CatalogModel[] | null> {
   if (catalog && Date.now() - catalog.at < catalog.ttl) return catalog.models;
-  const entry: { at: number; ttl: number; models: Promise<string[] | null> } = { at: Date.now(), ttl: CATALOG_TTL_MS, models: Promise.resolve(null) };
+  const entry: { at: number; ttl: number; models: Promise<CatalogModel[] | null> } = { at: Date.now(), ttl: CATALOG_TTL_MS, models: Promise.resolve(null) };
   entry.models = (async () => {
     try {
       const token = await getToken();
       const ids = tokenIds(token);
       const base = await runtimeEndpoint(token, ids);
-      const res = await fetch(`${base}/v1/models`, {
-        headers: { authorization: `Bearer ${token}`, "x-tenant-id": ids.tid, "x-user-id": ids.oid, "x-cowork-host-type": "officeweb:web", "x-request-id": randomUUID(), accept: "application/json" },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as { models?: { id?: unknown }[] };
-      const models = (body.models ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string" && id.length > 0);
-      log.info(`Agent runtime catalog: ${models.join(", ") || "(empty)"}`);
+      // Every waiting turn shares this fetch, so no caller's abort ends it; only the timeout does.
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(new Error(`no answer in ${CATALOG_FETCH_MS / 1000} s`)), CATALOG_FETCH_MS);
+      timer.unref?.();
+      let body: { models?: { id?: unknown; supported_effort_levels?: unknown }[] };
+      try {
+        const res = await fetch(`${base}/v1/models`, {
+          headers: { authorization: `Bearer ${token}`, "x-tenant-id": ids.tid, "x-user-id": ids.oid, "x-cowork-host-type": "officeweb:web", "x-request-id": randomUUID(), accept: "application/json" },
+          signal: timeout.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        body = (await res.json()) as typeof body;
+      } finally {
+        clearTimeout(timer);
+      }
+      const models = (body.models ?? []).flatMap((m) =>
+        typeof m.id === "string" && m.id.length > 0
+          ? [{ id: m.id, efforts: Array.isArray(m.supported_effort_levels) ? m.supported_effort_levels.filter((e): e is string => typeof e === "string" && EFFORTS.has(e)) : [] }]
+          : [],
+      );
+      log.info(`Agent runtime catalog: ${models.map((m) => (m.efforts.length ? `${m.id} (${m.efforts.join("/")})` : m.id)).join(", ") || "(empty)"}`);
       return models;
     } catch (err: any) {
       log.info(`Agent runtime catalog unavailable: ${err?.message ?? err}`);
@@ -215,17 +246,51 @@ export function runtimeCatalog(getToken: () => Promise<string> = defaultToken): 
   return entry.models;
 }
 
+/**
+ * The runtime's model IDs right now (`GET /v1/models`, the same for Cowork and
+ * Code), or null when they can't be fetched. The list changes: on Nov 19 2026
+ * every GPT model left it within an afternoon, and a message naming a model
+ * that isn't in it is refused (`MODEL_NOT_IN_CATALOG`). Kept 10 minutes.
+ */
+export async function runtimeCatalog(getToken: () => Promise<string> = defaultToken): Promise<string[] | null> {
+  return (await catalogModels(getToken))?.map((m) => m.id) ?? null;
+}
+
+/**
+ * The efforts the catalog lists for a runtime model (a copy), or null when it lists none or
+ * can't be read. An aborted `signal` stops this caller's wait, with the abort as the
+ * rejection, and leaves the fetch to the other callers.
+ */
+export async function runtimeModelEfforts(model: string, getToken: () => Promise<string> = defaultToken, signal?: AbortSignal): Promise<string[] | null> {
+  const entry = (await untilAborted(catalogModels(getToken), signal))?.find((m) => m.id === model);
+  return entry?.efforts.length ? [...entry.efforts] : null;
+}
+
 /** Drop the cached catalog, so the next listing asks again. */
 function forgetCatalog(): void {
   catalog = null;
 }
 
-/** OpenAI's effort names onto the runtime's; null for one it doesn't take. */
-export function runtimeEffort(effort: string | undefined): string | null {
+/**
+ * OpenAI's effort names onto the runtime's; null for one it doesn't take.
+ * `minimal` and `none` go as `low`, and Codex's `ultra`, its level above `max`,
+ * as the model's highest. With the model's `supported` efforts (the catalog's),
+ * a level it doesn't take is lowered to the most it takes below it (GPT-6.2 Sol
+ * stops at `xhigh`), or raised to its lowest when it takes none below it.
+ * `supported` without a level this knows counts as no list.
+ */
+export function runtimeEffort(effort: string | undefined, supported?: readonly string[] | null): string | null {
   const e = effort?.trim().toLowerCase();
   if (!e) return null;
-  if (e === "minimal" || e === "none") return "low";
-  return EFFORTS.has(e) ? e : null;
+  const listed = new Set((supported ?? []).map((l) => l.trim().toLowerCase()));
+  const known = EFFORT_ORDER.filter((l) => listed.has(l));
+  const levels = known.length ? known : null;
+  if (e === "ultra") return levels?.at(-1) ?? "max";
+  const wanted = e === "minimal" || e === "none" ? "low" : e;
+  if (!EFFORTS.has(wanted)) return null;
+  if (!levels || levels.includes(wanted)) return wanted;
+  const rank = EFFORT_ORDER.indexOf(wanted);
+  return levels.filter((l) => EFFORT_ORDER.indexOf(l) <= rank).at(-1) ?? levels[0];
 }
 
 /** The `x-container-config` the web app sends for each tab. */
@@ -576,7 +641,7 @@ export class AetherSession implements TurnSession {
    * first leaves the conversation to the next one (trackRuntimeConversations).
    */
   private discard(session: string): void {
-    if (process.env.M365_SAVE_HISTORY === "1") return;
+    if (envFlag("M365_SAVE_HISTORY")) return;
     const mode = this.mode;
     const remove = () => void (async () => {
       if (await deleteConversation(session, mode, await this.resolveToken())) ledger?.remove(session);
@@ -605,7 +670,13 @@ export class AetherSession implements TurnSession {
     const ids = tokenIds(token);
     const base = await runtimeEndpoint(token, ids);
     const runtimeModel = runtimeModelFor(model);
-    const effort = runtimeEffort(turn.reasoningEffort);
+    // A level the model doesn't take is lowered to one it does, by the catalog (fetched at most every 10
+    // minutes); an effort with no runtime level skips the fetch. An abort while it waits ends the turn here.
+    const supported = runtimeEffort(turn.reasoningEffort) ? await runtimeModelEfforts(runtimeModel, async () => token, signal) : null;
+    const effort = runtimeEffort(turn.reasoningEffort, supported);
+    if (effort && turn.reasoningEffort && effort !== turn.reasoningEffort.trim().toLowerCase()) {
+      log.info(`Effort ${turn.reasoningEffort} goes to ${runtimeModel} as ${effort}${supported ? ` (it takes ${supported.join("/")})` : ""}`);
+    }
     // Cowork keys a conversation on tenant, user and session; Code on its `code-` session.
     const conversationId = this.mode === "code" ? this.session : `${ids.tid}:${ids.oid}:${this.session}`;
     const headers = (extra: Record<string, string> = {}): Record<string, string> => ({

@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "nod
 import { execFileSync, spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { envFlag } from "./env-flags.js";
 import { createLogger } from "./log.js";
 
 const log = createLogger("edge-login");
@@ -14,10 +15,11 @@ function isWsl(): boolean {
 }
 export function edgeExePath(): string { return process.env.M365_EDGE_PATH || DEFAULT_EDGE_EXE; }
 
-/** Opening a visible browser needs explicit consent: only M365_EDGE_LOGIN=1 enables it, and
- * M365_NO_INTERACTIVE=1 always vetoes it. M365_ENABLE_INTERACTIVE_APPROVAL does not imply it. */
+/** Opening a visible browser needs explicit consent: only M365_EDGE_LOGIN set to an on value
+ * (1/true/on/yes) enables it, and M365_NO_INTERACTIVE set to one always vetoes it.
+ * M365_ENABLE_INTERACTIVE_APPROVAL does not imply it. */
 export function edgeLoginEnabled(): boolean {
-  return process.env.M365_EDGE_LOGIN === "1" && process.env.M365_NO_INTERACTIVE !== "1";
+  return envFlag("M365_EDGE_LOGIN") && !envFlag("M365_NO_INTERACTIVE");
 }
 function edgeUserDataDir(): string {
   if (process.env.M365_EDGE_USER_DATA) return process.env.M365_EDGE_USER_DATA;

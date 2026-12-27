@@ -1,4 +1,5 @@
 import { getToken } from "./auth.js";
+import { envFlag } from "./env-flags.js";
 import { CachePersistenceError } from "./storage.js";
 import { getOrCreateAgent } from "./agent.js";
 import { CopilotSession } from "./session.js";
@@ -38,16 +39,25 @@ export interface ModelSessionOptions {
 
 /** Per-turn settings; a backend uses the ones it has. */
 export interface TurnOptions {
-  /** The request's `reasoning_effort` (the agent runtime's `reasoningEffort`). Chat has no such setting. */
+  /** The request's `reasoning_effort`: the `reasoningEffort` of the agent runtime and of an Office
+   *  app's agent, and on the `chat` backend the `thinkingLevel` of a tone that takes one
+   *  (copilot.ts `thinkingLevelFor`). */
   reasoningEffort?: string;
-  /** Called with each piece of the model's chain of thought as it arrives (Chat), and on the agent
-   *  runtime (Cowork, Code) with a line for each tool call its agent starts. */
+  /** Called with each piece of the model's chain of thought as it arrives (the `chat` backend, an
+   *  Office app's agent), and on the agent runtime (Cowork, Code) with a line for each tool call its
+   *  agent starts. */
   onReasoning?: (delta: string) => void;
+  /** Called once when the service turns out to have lost the conversation the turn was sent into,
+   *  as soon as that is known: an Office app's agent that answers in another conversation names it
+   *  in the turn's first annotation, before its model has answered, so a caller that aborts the
+   *  turn here keeps it from being answered without the history. */
+  onConversationLost?: () => void;
 }
 
 /**
  * One conversation, driven a turn at a time: ModelSession on Chat, AetherSession
- * on the agent runtime (Cowork, Code). The proxy's handler works through this.
+ * on the agent runtime (Cowork, Code), OfficeAgentSession on an Office app's
+ * agent. The proxy's handler works through this.
  */
 export interface TurnSession {
   readonly sessionId: string;
@@ -109,7 +119,7 @@ export class ModelSession implements TurnSession {
     this.resolveToken = options.getToken ?? getToken;
     this.useAgent = options.useAgent !== false;
     this.temporaryChat =
-      options.temporaryChat ?? process.env.M365_SAVE_HISTORY !== "1";
+      options.temporaryChat ?? !envFlag("M365_SAVE_HISTORY");
   }
 
   /** Number of turns completed in this session */
@@ -136,8 +146,9 @@ export class ModelSession implements TurnSession {
    * agent (`threadLevelGptId`). The handler passes `false` for tool-less requests
    * — the agent is only needed to coerce tool-call output — and for tool requests
    * on tones that don't serve with it (`toneUsesToolAgent`: Claude, GPT-6; with
-   * the agent attached those return a dead route or, in June 2026, silently
-   * routed to GPT — docs/hypotheses.md H8.6, §22). Plain chat therefore always
+   * the agent attached, GPT-6, and Claude on a non-premium account, were a dead
+   * route in October 2026, and in June Claude was silently routed to GPT —
+   * docs/hypotheses.md H8.6, §22). Plain chat therefore always
    * gets the real model the tone selects.
    *
    * If `signal` aborts (the HTTP client disconnects) the in-flight turn is
@@ -207,7 +218,12 @@ export class ModelSession implements TurnSession {
     // the tool-calling agent path — image optionsSets are agent-less, and we don't
     // want the image tool competing with fenced tool-call emission. Opt out with
     // M365_NO_IMAGE_GEN for a pure-text agent-less turn.
-    const turnOpts = { generateImages: !agentForTurn && !process.env.M365_NO_IMAGE_GEN, images: annotations, onReasoning: turn.onReasoning };
+    const turnOpts = {
+      generateImages: !agentForTurn && !envFlag("M365_NO_IMAGE_GEN"),
+      images: annotations,
+      onReasoning: turn.onReasoning,
+      reasoningEffort: turn.reasoningEffort,
+    };
 
     try {
       return await this.copilotSession.chat(token, text, model, signal, turnOpts);

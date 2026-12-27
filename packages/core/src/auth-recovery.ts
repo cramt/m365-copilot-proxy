@@ -1,3 +1,4 @@
+import { envFlag } from "./env-flags.js";
 import { createLogger } from "./log.js";
 
 const log = createLogger("backoff");
@@ -8,12 +9,12 @@ const log = createLogger("backoff");
 // fresh token carries the same `oid`, so it lands in the same identity-keyed throttle
 // bucket (API doc §2/§7): re-auth does NOT clear the throttle. The one observation that
 // a fresh login "recovered" it (F13) was confounded by the ~15 min the login+restart
-// took — it was the idle time, not the token. And the headless re-login is the single
+// took — it was the time that passed, not the token. And the headless re-login is the single
 // most detectable thing we do at Microsoft (F25: `webdriver=true`, a `HeadlessChrome`
 // UA, a fresh unfamiliar device every time). So we drop the login entirely and do what
 // actually works against a time-driven throttle: BACK OFF. On sustained distinct-
 // conversation empties we self-impose a paced delay before starting new backend turns,
-// giving the account room to self-heal.
+// so that fewer of them are refused until the throttle ends.
 //
 // A real pi/openclaw session is ONE long thread, so it never trips the distinct-
 // conversation trigger — only bursty multi-conversation use (experiments, benches) does,
@@ -114,8 +115,9 @@ export function createBackoffController(opts: BackoffOptions): BackoffController
   };
 }
 
+// Either name turns it off; M365_NO_AUTO_REAUTH is the older one.
 const disabled = () =>
-  !!(process.env.M365_NO_BACKOFF ?? process.env.M365_NO_AUTO_REAUTH); // legacy alias
+  envFlag("M365_NO_BACKOFF") || envFlag("M365_NO_AUTO_REAUTH");
 
 const defaultController = createBackoffController({
   windowMs: Number(process.env.M365_BACKOFF_WINDOW_MS ?? 120_000),
@@ -125,7 +127,7 @@ const defaultController = createBackoffController({
   onTrigger: ({ distinctConversations, cooldownMs, level }) =>
     log.info(
       `Degradation backoff (level ${level}): ${distinctConversations} empty responses across distinct ` +
-      `conversations — pacing new turns for ~${Math.round(cooldownMs / 1000)}s to let the account self-heal ` +
+      `conversations — pacing new turns for ~${Math.round(cooldownMs / 1000)}s, so that fewer are refused until the throttle ends ` +
       `(H-R1: a re-login would NOT clear this and would raise our detection profile). Disable with M365_NO_BACKOFF=1.`,
     ),
 });

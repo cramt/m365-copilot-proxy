@@ -1,13 +1,14 @@
 // End-to-end proxy verification against live M365. Run unsandboxed.
 // Usage: M365_DEBUG=1 node scripts/proxy-verify.mjs [--tools] [--agent]
 import { createApp } from "../packages/proxy-lib/dist/index.mjs";
-import { getToken } from "../packages/core/dist/index.mjs";
+import { getToken, officeAgentChatDeletionsSettled } from "../packages/core/dist/index.mjs";
 
 const useAgent = process.argv.includes("--agent");
 const withTools = process.argv.includes("--tools");
 const manyTools = process.argv.includes("--manytools");
 // --model <id>: the magic default does not tool-call right now (route-probe
-// 2026-07-07, 0/2 confabulating "I have no shell"); the Claude tones do.
+// 2026-07-07, 0/2 confabulating "I have no shell"); the Claude tones do, on a
+// premium account. On a non-premium one use --agent --model=gpt-5.5-think-deeper.
 const MODEL = (process.argv.find((a) => a.startsWith("--model=")) ?? "--model=m365-copilot").slice(8);
 
 // Mimic opencode's "build" agent toolset to reproduce the disengagement.
@@ -44,6 +45,12 @@ await getToken();
 console.log("[verify] auth OK");
 
 const app = createApp({ useAgent });
+
+/** Exit once the chat that a `(word)` conversation leaves in Copilot history is deleted, 5 s after its last turn. */
+async function leave(code) {
+  await officeAgentChatDeletionsSettled();
+  process.exit(code);
+}
 
 async function call(path, init) {
   const res = await app.fetch(new Request(`http://local${path}`, init));
@@ -95,7 +102,7 @@ if (process.argv.includes("--multiturn")) {
   console.log(`[turn1] ${res.status} in ${res.elapsed}s finish=${res.choice?.finish_reason}`);
   const tc = res.choice?.message?.tool_calls?.[0];
   console.log("[turn1] tool_call:", JSON.stringify(tc));
-  if (!tc) { console.log("[turn1] NO TOOL CALL — abort"); process.exit(1); }
+  if (!tc) { console.log("[turn1] NO TOOL CALL — abort"); await leave(1); }
 
   // Execute the tool locally and feed the result back
   msgs.push({ role: "assistant", content: null, tool_calls: res.choice.message.tool_calls });
@@ -107,7 +114,7 @@ if (process.argv.includes("--multiturn")) {
   // The model should echo the hostname we returned, not hallucinate
   const ok = res.status === 200 && /web-prod-01/.test(res.choice?.message?.content || "");
   console.log(ok ? "[multiturn] PASS — model used the tool result" : "[multiturn] CHECK — did not echo result");
-  process.exit(res.status === 200 ? 0 : 1);
+  await leave(res.status === 200 ? 0 : 1);
 }
 
 const body = {
@@ -132,4 +139,4 @@ const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
 const j = await r.json();
 console.log(`[chat] ${r.status} in ${elapsed}s`);
 console.log("[chat] choice:", JSON.stringify(j.choices?.[0], null, 2)?.slice(0, 800));
-process.exit(r.status === 200 ? 0 : 1);
+await leave(r.status === 200 ? 0 : 1);

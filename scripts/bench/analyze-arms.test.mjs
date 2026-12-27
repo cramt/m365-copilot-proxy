@@ -76,6 +76,19 @@ describe("analyze-arms", () => {
     expect(conversations(log).map((c) => [...c.cids])).toEqual([["aa01", "bb02"], ["cc03", "dd04"], ["ee05", "ff06"], ["0a07"]]);
   });
 
+  it("counts a throttled turn once, not once per log line", () => {
+    // One throttled turn writes two lines: the session's Turn result and the handler's Upstream Throttled.
+    const at = (s) => `[2026-10-04T07:56:${s}.000Z] [INFO]`;
+    const throttledTurn = (cid, s) => [
+      `${at(s)} [handler] Chat completion: model=gpt-6, stream=false, messages=2, turn=0, mode=full, chars=1851, cid=${cid}`,
+      `${at(s)} [model] run: model=gpt-6, agent=none, turn=0, sid=s1, cid=${cid}`,
+      `${at(s)} [session] Turn result: Throttled (PerUserThrottled)`,
+      `${at(s)} [handler] Upstream Throttled (PerUserThrottled) — 429, no retry`,
+    ];
+    const log = [...throttledTurn("aa01", "07"), ...throttledTurn("bb02", "50")].join("\n");
+    expect(conversations(log).map((c) => c.throttled)).toEqual([1, 1]);
+  });
+
   it("takes a Code-backend cid whole", () => {
     // On the Code backend the cid is `code-<uuid>`, and ` (code)` follows the model.
     const line = (cid) => `[2026-12-01T21:28:15.684Z] [INFO] [handler] Chat completion: model=claude-opus-5.5 (code), stream=true, messages=2, turn=0, mode=full, chars=6345, cid=${cid}`;

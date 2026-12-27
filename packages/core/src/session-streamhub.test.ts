@@ -46,7 +46,8 @@ const fake = vi.hoisted(() => {
 });
 vi.mock("ws", () => ({ default: fake.FakeWs }));
 
-import { CopilotSession } from "./session.js";
+import { allowancesLeft, resetMetering } from "./metering.js";
+import { CopilotSession, readMetering } from "./session.js";
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const TOKEN = `${b64({ alg: "none" })}.${b64({ aud: "https://substrate.office.com/sydney", iss: "test", oid: "oid-1", tid: "tid-1", exp: 9999999999 })}.sig`;
@@ -261,15 +262,22 @@ describe("CopilotSession over StreamHub", () => {
   });
 });
 
-describe("CopilotSession over Chathub (#134 Cause 1)", () => {
+describe("CopilotSession over Chathub", () => {
   beforeAll(() => { process.env.M365_TRANSPORT = "chathub"; });
   afterAll(() => { delete process.env.M365_TRANSPORT; });
   afterEach(() => { fake.state.sockets.length = 0; });
 
   const chathubUpdate = (arg: object) => ({ type: 1, target: "update", arguments: [arg] });
+  const chathubMsg = (text: string, id = "m1") => ({
+    author: "bot",
+    text,
+    messageId: id,
+    contentOrigin: "DeepLeo",
+    adaptiveCards: [{ type: "AdaptiveCard", version: "1.0", body: [{ type: "TextBlock", text, wrap: true }] }],
+  });
   const chathubDone = (text: string, id = "m1") => ({ type: 2, item: { result: { value: "Success" }, messages: [{ author: "bot", text, messageId: id }] } });
 
-  it("bases cursor deltas on card text when Chathub puts a leading '(' or '<' in m.text", async () => {
+  it("bases cursor deltas on card text when Chathub puts a leading '(' or '<' in m.text (#134 Cause 1)", async () => {
     const first = await turn(new CopilotSession(), [
       chathubUpdate({ cursor: cursor("m1"), messages: [{ author: "bot", text: "(", messageId: "m1", adaptiveCards: [{ body: [{ text: "" }] }] }] }),
       chathubUpdate({ writeAtCursor: "(3" }),
@@ -287,6 +295,94 @@ describe("CopilotSession over Chathub (#134 Cause 1)", () => {
     ]);
     expect(second.stream.fullText).toBe("<document>notlar.docx</document>");
     expect(second.streamed.join("")).toBe("<document>notlar.docx</document>");
+  });
+
+  it("takes a reply once when a second cursor restates it empty and deltas re-send it (live 2026-12-19, #225)", async () => {
+    // Live gpt-5.5 shape: head snapshot, delta, empty second cursor, full-text delta, final snapshot.
+    const withDelta = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("PING")] }),
+      chathubUpdate({ writeAtCursor: "7" }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: "PING7" }),
+      chathubUpdate({ messages: [chathubMsg("PING7")], isLastUpdate: true }),
+      chathubDone("PING7"),
+    ]);
+    expect(withDelta.streamed.join("")).toBe("PING7");
+    expect(withDelta.stream.fullText).toBe("PING7");
+
+    // Live claude-opus-5.5 shape (#225): full head snapshot with 0 prior deltas, empty second cursor, full-text delta.
+    const zeroPriorDeltas = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("PING7")] }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: "PING7" }),
+      chathubUpdate({ messages: [chathubMsg("PING7")], isLastUpdate: true }),
+      chathubDone("PING7"),
+    ]);
+    expect(zeroPriorDeltas.streamed.join("")).toBe("PING7");
+    expect(zeroPriorDeltas.stream.fullText).toBe("PING7");
+  });
+
+  it("streams only the new suffix when the re-sent delta after an empty second cursor extends earlier text", async () => {
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("Every evening, ")] }),
+      chathubUpdate({ writeAtCursor: "Mara climbed" }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: "Every evening, Mara climbed the stairs." }),
+      chathubUpdate({ messages: [chathubMsg("Every evening, Mara climbed the stairs.")], isLastUpdate: true }),
+      chathubDone("Every evening, Mara climbed the stairs."),
+    ]);
+    expect(streamed).toEqual(["Every evening, ", "Mara climbed", " the stairs."]);
+    expect(stream.fullText).toBe("Every evening, Mara climbed the stairs.");
+  });
+
+  it("preserves [word]: tokens stripped from isLastUpdate after an empty second cursor (live 2026-12-20)", async () => {
+    // Live claude-opus-5.5 shape: deltas carry `[idx]:\n    `, empty second cursor,
+    // re-sent delta carries the unstripped text, and isLastUpdate strips `[idx]:\n    `.
+    const full = "(alpha)\n$u = [regex]::Replace($c, '3000', '8080')\nfor node in buckets[idx]:\n    print(node)";
+    const stripped = "(alpha)\n$u = [regex]::Replace($c, '3000', '8080')\nfor node in bucketsprint(node)";
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("(alpha)\n$u")] }),
+      chathubUpdate({ writeAtCursor: " = [regex]::Repl" }),
+      chathubUpdate({ writeAtCursor: "ace($c, '3000'," }),
+      chathubUpdate({ writeAtCursor: " '8080')\nfor node in" }),
+      chathubUpdate({ writeAtCursor: " buckets[idx]:" }),
+      chathubUpdate({ writeAtCursor: "\n    print(node)" }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("")] }),
+      chathubUpdate({ writeAtCursor: full }),
+      chathubUpdate({ messages: [chathubMsg(stripped)], isLastUpdate: true }),
+      chathubDone(stripped),
+    ]);
+    expect(streamed.join("")).toBe(full);
+    expect(stream.fullText).toBe(full);
+  });
+
+  it("does not restart on a shorter non-empty second cursor so deltas continue past stripped text", async () => {
+    // The continuation after the shorter non-empty cursor exceeds the 8 stripped
+    // characters (`[regex]:`), so restarting there would let the stripped run
+    // outgrow the earlier run and lose `[regex]:` in `finalText` as well as stop
+    // streaming the continuation.
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("$u = [regex]::Replace($c, ")] }),
+      chathubUpdate({ writeAtCursor: "'3000', " }),
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("$u = :Replace($c, '3000', ")] }),
+      chathubUpdate({ writeAtCursor: "'8080')\nSet-Content f $u" }),
+      chathubDone("$u = :Replace($c, '3000', '8080')\nSet-Content f $u"),
+    ]);
+    expect(streamed).toEqual(["$u = [regex]::Replace($c, ", "'3000', ", "'8080')\nSet-Content f $u"]);
+    expect(stream.fullText).toBe("$u = [regex]::Replace($c, '3000', '8080')\nSet-Content f $u");
+  });
+
+  it("restarts only the targeted message when an empty second cursor arrives on a multi-message turn", async () => {
+    const { stream, streamed } = await turn(new CopilotSession(), [
+      chathubUpdate({ cursor: cursor("m1"), messages: [chathubMsg("Checking files.", "m1")] }),
+      chathubUpdate({ cursor: cursor("m2"), messages: [chathubMsg("```bash\nls", "m2")] }),
+      chathubUpdate({ cursor: cursor("m2"), messages: [chathubMsg("", "m2")] }),
+      chathubUpdate({ writeAtCursor: "```bash\nls\n```" }),
+      chathubUpdate({ messages: [chathubMsg("Checking files.", "m1"), chathubMsg("```bash\nls\n```", "m2")], isLastUpdate: true }),
+      chathubDone("```bash\nls\n```", "m2"),
+    ]);
+    expect(streamed).toEqual(["Checking files.", "\n\n```bash\nls", "\n```"]);
+    expect(stream.fullText).toBe("Checking files.\n\n```bash\nls\n```");
   });
 });
 
@@ -320,5 +416,93 @@ describe("claude-auto is sent over StreamHub without M365_TRANSPORT (§62)", () 
     for await (const _ of stream) { /* drain */ }
     const ws = fake.state.sockets[fake.state.sockets.length - 1];
     expect(new URL(ws.url).pathname).toContain("/m365Copilot/Chathub/");
+  });
+});
+
+describe("thinking levels (§73)", () => {
+  afterEach(() => {
+    fake.state.sockets.length = 0;
+    delete process.env.M365_TRANSPORT;
+  });
+
+  /** The chat request a turn for this model sends: StreamHub's chatStreamRequest or Chathub's arguments. */
+  async function request(model: string, reasoningEffort?: string) {
+    fake.state.script = process.env.M365_TRANSPORT === "streamhub"
+      ? [restate("m1"), part({ w: "pong" }), end]
+      : [{ type: 2, item: { result: { value: "Success" }, messages: [{ author: "bot", text: "pong", messageId: "m1" }] } }];
+    const stream = await new CopilotSession().chat(TOKEN, "hi", model, undefined, { reasoningEffort });
+    for await (const _ of stream) { /* drain */ }
+    const ws = fake.state.sockets[fake.state.sockets.length - 1];
+    return ws.sent.find((f: any) => f.item?.type === "chat_request")?.item.chatStreamRequest
+      ?? ws.sent.find((f: any) => f.target === "chat").arguments[0];
+  }
+
+  it("sends the request's effort as thinkingLevel beside the tone, over StreamHub and Chathub", async () => {
+    process.env.M365_TRANSPORT = "streamhub";
+    expect(await request("gpt-6.3-astra", "max")).toMatchObject({ tone: "Gpt_63_Astra_Reasoning", thinkingLevel: "max" });
+    delete process.env.M365_TRANSPORT;
+    expect(await request("claude-fable", "low")).toMatchObject({ tone: "Claude_Fable", thinkingLevel: "low" });
+  });
+
+  it("sends none without an effort, or for a tone without levels", async () => {
+    expect(await request("gpt-6.3-astra")).not.toHaveProperty("thinkingLevel");
+    expect(await request("gpt-6.2-astra", "max")).not.toHaveProperty("thinkingLevel");
+  });
+});
+
+describe("the metering map (§78 F237)", () => {
+  afterEach(() => {
+    fake.state.sockets.length = 0;
+    resetMetering();
+    for (const name of ["M365_TRANSPORT", "M365_SCENARIO", "M365_LICENSE_TYPE", "M365_SAVE_HISTORY"]) delete process.env[name];
+  });
+
+  const word = { ClaudeOpus55QueryDailyWord: 38, ClaudeOpus55QueryWeeklyWord: 44 };
+  const metering = { ClaudeOpusQueryDaily: { remainingAllowance: 40 }, ClaudeOpus55QueryDailyWord: { remainingAllowance: 38 }, ClaudeOpus55QueryWeeklyWord: { remainingAllowance: 44 } };
+  const throttling = { numUserMessagesInConversation: 1, maxNumUserMessagesInConversation: 600, metering };
+
+  it("readMetering sends one turn on the paid scenario over Chathub, in a temporary chat, whatever the environment says", async () => {
+    Object.assign(process.env, { M365_TRANSPORT: "streamhub", M365_SCENARIO: "OfficeWebIncludedCopilot", M365_LICENSE_TYPE: "Starter", M365_SAVE_HISTORY: "1" });
+    // As M365 answered it on 2026-12-22: no model's reply, and the map in the final item.
+    fake.state.script = [{
+      type: 2,
+      item: {
+        result: { value: "InvalidRequest", errorCode: "InputTokenLimitExceeded", message: "Sorry, I wasn't able to respond to that." },
+        turnState: "Failed", throttling,
+        messages: [{ author: "bot", text: "Sorry, I wasn't able to respond to that.", messageId: "m1", contentOrigin: "BotConnection" }],
+      },
+    }];
+    expect(await readMetering(TOKEN)).toEqual({ ClaudeOpusQueryDaily: 40, ...word });
+    expect(fake.state.sockets).toHaveLength(1);
+    const [ws] = fake.state.sockets;
+    const url = new URL(ws.url);
+    expect(url.pathname).toContain("/m365Copilot/Chathub/");
+    expect(Object.fromEntries(["scenario", "licenseType", "disableMemory"].map((k) => [k, url.searchParams.get(k)]))).toEqual({ scenario: "OfficeWebPaidCopilot", licenseType: "Premium", disableMemory: "1" });
+    expect(ws.sent.find((f: any) => f.target === "chat").arguments[0].tone).toBe("Grok_Auto");
+    expect(allowancesLeft("word")).toEqual(word);
+  });
+
+  it("is taken from any turn that carries one", async () => {
+    fake.state.script = [{ type: 2, item: { result: { value: "Success" }, throttling, messages: [{ author: "bot", text: "pong", messageId: "m1" }] } }];
+    const stream = await new CopilotSession().chat(TOKEN, "hi", "claude-opus");
+    for await (const _ of stream) { /* drain */ }
+    expect(stream.metering).toEqual({ ClaudeOpusQueryDaily: 40, ...word });
+    expect(allowancesLeft("word")).toEqual(word);
+  });
+
+  // §78 F239: a map asked for as a turn ended came 2.2 s later without that turn.
+  it("counts as of the time its turn was sent", async () => {
+    fake.state.script = [{ type: 2, item: { result: { value: "Success" }, throttling, messages: [{ author: "bot", text: "pong", messageId: "m1" }] } }];
+    const sent = Date.parse("2026-12-23T23:59:59Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: sent });
+    try {
+      const stream = await new CopilotSession().chat(TOKEN, "hi", "claude-opus");
+      vi.setSystemTime(sent + 2000); // the final item comes on the next UTC day
+      for await (const _ of stream) { /* drain */ }
+      expect(allowancesLeft("word", sent)).toEqual(word);
+      expect(allowancesLeft("word")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
