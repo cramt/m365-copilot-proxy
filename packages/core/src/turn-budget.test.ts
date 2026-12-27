@@ -10,6 +10,7 @@ import {
   recordThrottle,
   recordTurn,
   resetTurnBudget,
+  spareTurn,
   TurnBudgetHold,
   type BudgetConfig,
 } from "./turn-budget.js";
@@ -97,7 +98,7 @@ describe("the turns of an Office app's agent (§78 F238)", () => {
     const { file } = logDir([
       turnLine(T0),
       line(T0 + 1000, "Word turn 0: selectedModel=Auto, cid=new, text=\"hi\" (2 chars)"),
-      line(T0 + 2000, "Word turn 0 ended: Success, 4 chars"),
+      line(T0 + 2000, "Word turn 0 ended: Success, 4 chars; 37 of its model's turns left today, 43 this week"),
       line(T0 + 3000, "Word turn 1: selectedModel=Auto, cid=c1, text=\"hi\" (2 chars)"),
       line(T0 + 4000, "Word turn 1 ended: Throttled (error_user_throttled), 0 chars"),
       line(T0 + 5000, "Word turn 2: selectedModel=Auto, cid=c1, text=\"hi\" (2 chars)"),
@@ -238,6 +239,44 @@ describe("awaitTurnBudget", () => {
     await expect(waiting).rejects.toThrow("client gone");
     const res = await awaitTurnBudget({ cfg, logged: k.logged, now: k.now, sleep: k.sleep });
     expect(res.waitedMs).toBeGreaterThan(0);
+  });
+});
+
+describe("spareTurn", () => {
+  it("lets a turn that no request needs go with room above the reserve, whether or not M365_AVOID_THROTTLING is on", () => {
+    for (const enabled of [true, false]) {
+      const { dir } = logDir([turnLine(T0 - 5 * 60_000)]);
+      expect(spareTurn(T0, cfgFor(dir, { enabled })), `enabled ${enabled}`).toBe(true);
+    }
+  });
+
+  it("leaves a request's turn above the reserve", () => {
+    // 100 turns, 20 of them the reserve: after 79 in the last second one is left for a request, after 78 two.
+    const { dir: one } = logDir(Array.from({ length: 79 }, (_, i) => turnLine(T0 - 1000 + i, i)));
+    expect(spareTurn(T0, cfgFor(one, { enabled: true }))).toBe(false);
+    const { dir: two } = logDir(Array.from({ length: 78 }, (_, i) => turnLine(T0 - 1000 + i, i)));
+    expect(spareTurn(T0, cfgFor(two, { enabled: true }))).toBe(true);
+  });
+
+  it("holds it back on a low bucket and while a throttle holds", () => {
+    const { dir: drained } = logDir(Array.from({ length: 85 }, (_, i) => turnLine(T0 - 60_000 + i * 500, i)));
+    expect(spareTurn(T0, cfgFor(drained, { enabled: false }))).toBe(false);
+    const { dir: throttled } = logDir([throttleLine(T0 - 74 * 60_000)]);
+    expect(spareTurn(T0, cfgFor(throttled, { enabled: false }))).toBe(false);
+    expect(spareTurn(T0 + 2 * 60_000, cfgFor(throttled, { enabled: false }))).toBe(true);
+  });
+
+  it("counts the turn it permits, so that its record isn't taken for that of a request's turn let through before it", async () => {
+    const cfg = cfgFor(logDir([turnLine(T0 - 5 * 60_000)]).dir, { enabled: true });
+    const level = () => Math.round(proxyBudgetStatus(T0, cfg, false).level);
+    const before = level();
+    await awaitTurnBudget({ cfg, logged: false, now: () => T0 });
+    expect(spareTurn(T0, cfg)).toBe(true);
+    expect(level()).toBe(before - 2);
+    recordTurn(T0);
+    expect(level()).toBe(before - 2);
+    recordTurn(T0);
+    expect(level()).toBe(before - 2);
   });
 });
 

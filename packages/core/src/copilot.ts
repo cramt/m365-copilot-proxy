@@ -736,7 +736,7 @@ export interface TurnRoute extends ScenarioRouting {
 }
 
 /**
- * The route of a turn sent for its metering map alone (scripts/metering.mjs):
+ * The route of a turn sent for its metering map alone (session.ts `readMetering`):
  * the paid scenario, whose maps have every key of the account, over Chathub, since
  * StreamHub's turns carry no map, on a tone that no model answers there. M365
  * refuses the turn itself (`contentOrigin: "BotConnection"`) in about 2 s, and it
@@ -903,7 +903,8 @@ export interface CopilotStream {
   result?: { value: string; errorCode?: string; message?: string } | null;
   /** The final item's `throttling.metering` as `{budget: remainingAllowance}`
    *  (e.g. `ClaudeOpusQueryDaily`, `ClaudeOpusQuery75`), read after the turn.
-   *  Paid-scenario turns only (docs §24 F55). */
+   *  Paid-scenario turns only (docs §24 F55). On a turn of an Office app's agent,
+   *  what is known to be left of that app's allowances after it (metering.ts). */
   metering?: Record<string, number> | null;
   /** True if the model triggered a native custom action this turn (H-NATIVE-6). */
   sawAction?: boolean;

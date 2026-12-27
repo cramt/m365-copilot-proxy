@@ -203,18 +203,22 @@ export interface FakeTurn {
 }
 
 /**
- * An Office app's agent on a fake AugLoop: it answers the permissions signal,
- * and each chat signal with the next of `turns`. `reads` names the function the
- * agent asks the client to run before it answers.
+ * An Office app's agent on a fake AugLoop: it answers the permissions and model
+ * contract signals, and each chat signal with the next of `turns`. `contract`
+ * changes what the contract says of a model, by its ID; `reads` names the
+ * function the agent asks the client to run before it answers.
  */
 export function fakeOfficeAgent(
   fake: FakeAugLoop,
   turns: FakeTurn[],
+  contract: Record<string, Json> = {},
   reads: { namespace: string; functionName: string } = { namespace: "testapp", functionName: "read_document" },
 ) {
   const state = {
     /** The chat signals received, in order. */
     chats: [] as Json[],
+    /** The contract signals received. */
+    contracts: [] as Json[],
     /** What the client answered each request to run a function with. */
     functionResults: [] as Json[],
     cancelled: [] as string[],
@@ -231,6 +235,17 @@ export function fakeOfficeAgent(
   fake.onSignal = (type, body, itemId) => {
     if (type === `${AGENT}OfficeAgentGetUserPermissionsSignal`) {
       fake.annotate(`${AGENT}OfficeAgentUserPermissionsAnnotation`, { requestId: body.requestId, isAnthropicAvailable: true, isCopilotWebSearchEnabled: true });
+      return;
+    }
+    if (type === `${AGENT}OfficeAgentGetModelContractSignal`) {
+      state.contracts.push(body);
+      fake.annotate(`${AGENT}OfficeAgentGetModelContractAnnotation`, {
+        appName: body.appName,
+        requestId: body.requestId,
+        success: true,
+        selectorEnabled: true,
+        models: body.models.map((e: Json) => ({ ...e, isUbb: false, ...(contract[e.modelId] ?? {}) })),
+      });
       return;
     }
     if (type !== `${AGENT}OfficeAgentSignal`) return;

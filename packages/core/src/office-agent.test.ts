@@ -9,14 +9,21 @@ import {
   OFFICE_AGENT_APOLOGIES,
   OfficeAgentSession,
   adjustmentResult,
+  contractResult,
   deleteOfficeAgentChats,
   listOfficeAgentChats,
+  noteOfficeAgentUsedUp,
   officeAgentChatDeletionsSettled,
   officeAgentChatSignal,
+  officeAgentContractSignal,
   officeAgentEffort,
   officeAgentModelFor,
+  officeAgentUsedUp,
+  refreshOfficeAgentAllowance,
   parseThought,
   resetOfficeAgentChatTracking,
+  officeAgentRefuses,
+  resetOfficeAgentContracts,
   resetOfficeAgentEfforts,
   restOfMessage,
   resultOfStatus,
@@ -24,6 +31,8 @@ import {
   type OfficeAgentApp,
   type OfficeAgentSessionOptions,
 } from "./office-agent.js";
+import { allowancesLeft, noteMetering, resetMetering } from "./metering.js";
+import { resetPriorityAccessState } from "./priority-access.js";
 import { RuntimeLedger } from "./runtime-ledger.js";
 import { TurnBudgetHold, budgetConfig, proxyBudgetStatus, readLogEvents, resetTurnBudget } from "./turn-budget.js";
 
@@ -44,10 +53,31 @@ const APP: OfficeAgentApp = {
     { base: "unlisted", selectedModel: "unlisted-id", label: "Unlisted", family: "GPT", listed: false, chatMode: false },
     { base: "auto", selectedModel: "Auto", label: "Auto", family: "Claude", listed: true },
   ],
+  contractApp: "testapp-contract",
   context: { clientSurface: "testapp-user", interactionMode: "chat_only", clientFeatures: ["FeatureOne", "FeatureTwo"] },
   functions: { "testapp.read_document": "<empty-document/>" },
   history: { source: "testapp-source", productThreadType: "TestAppThread", scenario: "TestAppScenario" },
 };
+
+/** An app whose models count on allowances: the counts are Word's, the app that has some. */
+const METERED: OfficeAgentApp = {
+  ...APP,
+  backend: "word",
+  models: [
+    ...APP.models.map((m) => (m.base === "claude-opus-5.5" ? { ...m, budget: "word-opus-5.5" as const } : m)),
+    { base: "claude-opus-5", selectedModel: "Opus5", budget: "word-opus", label: "Opus 5", family: "Claude", listed: false },
+    { base: "claude-opus-4.8", selectedModel: "Opus48", budget: "word-opus", label: "Opus 4.8", family: "Claude", listed: false },
+  ],
+  otherBudgets: { sonnet55: "word-sonnet-5.5" },
+};
+
+// What a contract's entry has, as Word's has it (docs/hypotheses.md §78 F229, F239).
+/** A model with an allowance: the turns used, for the period with fewer turns left. */
+const used = (usedAllowance: number, totalAllowance = 40, limitingPeriod = "daily") => ({ usageDetails: { limitingPeriod, allowanceType: "turn", usedAllowance, totalAllowance } });
+/** One whose allowance is used up. */
+const USED_UP = { availabilityState: "disabled_by_usage", restriction: { reason: "opus_turn_limit", limitingPeriod: "daily", allowanceType: "turn", usedAllowance: 40, totalAllowance: 40 } };
+/** One that M365 bills by Copilot credits, for an account that can't pay with them. */
+const UNPAID = { availabilityState: "disabled_by_billing", restriction: { reason: "billing_access_denied", allowanceType: "credits", accessDenied: { reason: "not_entitled" } } };
 
 describe("an app's models", () => {
   it("names each by the proxy's name and by the ID its turns send", () => {
@@ -60,6 +90,20 @@ describe("an app's models", () => {
   it("sends any other name as the ID itself", () => {
     expect(officeAgentModelFor(APP, "NotAModel123")).toMatchObject({ base: "NotAModel123", selectedModel: "NotAModel123", listed: false, family: "GPT" });
     expect(officeAgentModelFor(APP, "Sonnet99").family).toBe("Claude");
+  });
+
+  it("sends an ID outside the table in the mode of the entry on its allowance, else of Auto, as which the agent answers it", () => {
+    const mode = (selectedModel: string): OfficeAgentApp => ({ ...METERED, models: METERED.models.map((m) => (m.selectedModel === selectedModel ? { ...m, chatMode: false } : m)), otherBudgets: { opus47: "word-opus" } });
+    expect(officeAgentModelFor(mode("Auto"), "NotAModel123").chatMode).toBe(false);
+    expect(officeAgentModelFor(mode("Auto"), "Opus47").chatMode).toBeUndefined();
+    expect(officeAgentModelFor(mode("Opus5"), "Opus47").chatMode).toBe(false);
+    expect(officeAgentModelFor(mode("Opus5"), "NotAModel123").chatMode).toBeUndefined();
+  });
+
+  it("names the allowance that an ID outside the table counts on, when the app says one", () => {
+    expect(officeAgentModelFor(METERED, "Sonnet55")).toMatchObject({ selectedModel: "Sonnet55", budget: "word-sonnet-5.5" });
+    expect(officeAgentModelFor(METERED, "NotAModel123").budget).toBeUndefined();
+    expect(officeAgentModelFor(APP, "Sonnet55").budget).toBeUndefined();
   });
 
   it("officeAgentEffort: the request's level when the workflow has it, else the entry's own", () => {
@@ -82,6 +126,38 @@ describe("an app's models", () => {
     expect(officeAgentEffort(sol, "low")).toBe("low");
     expect(officeAgentEffort(sol, "max")).toBe("max");
     expect(officeAgentEffort(sol, undefined)).toBe("medium");
+  });
+});
+
+describe("officeAgentUsedUp: what is known of a model's allowance when a request comes", () => {
+  const refused = { window: "day" as const, resetsAt: new Date(Date.now() + 3_600_000), message: "40 of 40 turns for the day" };
+  const reset = () => {
+    resetMetering();
+    resetPriorityAccessState();
+    resetOfficeAgentContracts();
+  };
+  beforeEach(reset);
+  afterEach(reset);
+
+  it("is null when nothing is known", () => {
+    expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+    expect(officeAgentUsedUp(METERED, "auto")).toBeNull();
+  });
+
+  it("doesn't go by the counts until the contract has said whether the account pays with credits", () => {
+    noteMetering({ ClaudeOpus55QueryDailyWord: 0, ClaudeOpus55QueryWeeklyWord: 30 });
+    expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+  });
+
+  it("goes by the server's refusal, for every model on the same allowance", () => {
+    noteOfficeAgentUsedUp(METERED, "claude-opus-5", refused);
+    expect(officeAgentUsedUp(METERED, "claude-opus-5")).toBe(refused);
+    expect(officeAgentUsedUp(METERED, "claude-opus-4.8")).toBe(refused);
+    expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+    // A model whose allowance has no keys is remembered on its own.
+    noteOfficeAgentUsedUp(METERED, "NotAModel123", refused);
+    expect(officeAgentUsedUp(METERED, "NotAModel123")).toBe(refused);
+    expect(officeAgentUsedUp(METERED, "NotAModel124")).toBeNull();
   });
 });
 
@@ -129,6 +205,19 @@ describe("signals", () => {
     const body = officeAgentChatSignal(APP, { ...base, conversationId: "server-1", effort: "high", webSearch: false });
     expect(body).toMatchObject({ conversationId: "server-1", isNewConversation: false });
     expect(body.content.messageAnnotations[0].messageAnnotationMetadata).toMatchObject({ reasoningEffort: "high", webSearch: false });
+  });
+
+  it("officeAgentContractSignal: the picker's entries without Auto, and the turn's own entry when the picker hasn't got it", () => {
+    const listed = officeAgentContractSignal(APP, "r1");
+    expect(listed).toMatchObject({ appName: "testapp-contract", requestId: "r1" });
+    expect(listed.models.map((m: any) => m.modelId)).toEqual(["sonnet-id", "Opus55", "fable-id", "sol-id", "old-sol-id"]);
+    expect(listed.models.find((m: any) => m.modelId === "sol-id")).toEqual({ modelId: "sol-id", entryId: "sol-id:medium", displayName: "GPT-6.2 Sol", buttonLabel: "Sol", family: "GPT", availabilityState: "available", isDefault: false, defaultReasoningLevel: "medium" });
+    expect(listed.models.find((m: any) => m.modelId === "Opus55")).toMatchObject({ entryId: "Opus55:default", buttonLabel: "Opus 5.5", family: "Claude" });
+    const extra = officeAgentContractSignal(APP, "r2", officeAgentModelFor(APP, "Opus48"));
+    expect(extra.models.at(-1)).toMatchObject({ modelId: "Opus48", entryId: "Opus48:default" });
+    expect(officeAgentContractSignal(APP, "r3", officeAgentModelFor(APP, "unlisted")).models.at(-1)).toMatchObject({ modelId: "unlisted-id" });
+    expect(officeAgentContractSignal(APP, "r4", officeAgentModelFor(APP, "auto")).models).toHaveLength(listed.models.length);
+    expect(officeAgentContractSignal(APP, "r5", officeAgentModelFor(APP, "claude-opus-5.5")).models).toHaveLength(listed.models.length);
   });
 });
 
@@ -183,6 +272,17 @@ describe("reading the answer", () => {
     expect(adjustmentResult(APP, { requestedModelId: "Opus55", effectiveSelection: "unchanged", reason: "turn_limit_approaching" })).toBeNull();
     expect(adjustmentResult(APP, {})).toBeNull();
     expect(adjustmentResult(APP, { effectiveSelection: "auto", reason: "something_new" })).toMatchObject({ value: "InternalError", errorCode: "something_new" });
+  });
+
+  it("contractResult: what the contract's entry means for a turn", () => {
+    expect(contractResult(APP, { modelId: "Opus55", availabilityState: "available" })).toBeNull();
+    expect(contractResult(APP, undefined)).toBeNull();
+    expect(contractResult(APP, { modelId: "Opus55", availabilityState: "disabled_by_usage", restriction: { reason: "opus_turn_limit", limitingPeriod: "weekly", allowanceType: "turn", usedAllowance: 75, totalAllowance: 75 } }))
+      .toMatchObject({ value: "OutOfCredits", errorCode: "opus_turn_limit", message: expect.stringContaining("75 of 75 turns for the week") });
+    expect(contractResult(APP, { modelId: "fable-id", availabilityState: "disabled_by_usage", restriction: { reason: "credit_exhausted", limitingPeriod: "monthly", allowanceType: "credits" } }))
+      .toMatchObject({ value: "Forbidden", errorCode: "credit_exhausted", message: expect.stringContaining("for the month") });
+    expect(contractResult(APP, { modelId: "fable-id", availabilityState: "disabled_by_billing", restriction: { reason: "billing_access_denied", accessDenied: { reason: "not_entitled" } } }))
+      .toMatchObject({ value: "Forbidden", errorCode: "billing_access_denied", message: expect.stringContaining("not_entitled") });
   });
 });
 
@@ -420,7 +520,7 @@ describe("OfficeAgentSession", () => {
     sessions.push(s);
     return s;
   };
-  const agent = (turns: FakeTurn[]) => fakeOfficeAgent(fake, turns);
+  const agent = (turns: FakeTurn[], contract: Record<string, any> = {}) => fakeOfficeAgent(fake, turns, contract);
   /** Run one turn to its end: the deltas streamed, and the stream. */
   const turn = async (s: OfficeAgentSession, text: string, model: string, options: Parameters<OfficeAgentSession["run"]>[6] = {}, signal?: AbortSignal) => {
     const stream = await s.run(text, model, signal, false, [], undefined, options);
@@ -434,7 +534,10 @@ describe("OfficeAgentSession", () => {
     fake = await fakeAugLoop();
     process.env.M365_AUGLOOP_URL = fake.url;
     delete process.env.M365_AVOID_THROTTLING; // a turn sent again would wait for the account's real turn budget
+    resetOfficeAgentContracts();
     resetOfficeAgentEfforts();
+    resetMetering();
+    resetPriorityAccessState();
   });
   // M365_AUGLOOP_URL stays: nothing that a test leaves running may reach the real service.
   afterEach(async () => {
@@ -468,14 +571,17 @@ describe("OfficeAgentSession", () => {
     expect(s.turnCount).toBe(1);
   });
 
-  it("asks the account's permissions once, before the first turn", async () => {
-    agent([{ pieces: ["one"] }, { pieces: ["two"] }]);
+  it("asks the model contract and the account's permissions once, before the first turn", async () => {
+    const state = agent([{ pieces: ["one"] }, { pieces: ["two"] }]);
     const s = session();
     await turn(s, "first", "claude-opus-5.5");
     await turn(s, "second", "claude-opus-5.5");
+    expect(state.contracts).toHaveLength(1);
     expect(fake.signals(`${AGENT}OfficeAgentGetUserPermissionsSignal`)).toEqual([expect.objectContaining({ xMetadata: { agentId: "TestApp" } })]);
     const order = fake.of("SyncMessage").map((m) => m.ops[0].parentPath[1].replace(AGENT, ""));
-    expect(order.indexOf("OfficeAgentGetUserPermissionsSignal")).toBeLessThan(order.indexOf("OfficeAgentSignal"));
+    for (const ask of ["OfficeAgentGetModelContractSignal", "OfficeAgentGetUserPermissionsSignal"]) {
+      expect(order.indexOf(ask), ask).toBeLessThan(order.indexOf("OfficeAgentSignal"));
+    }
   });
 
   it("a later turn names the server's conversation and sends only its own message", async () => {
@@ -617,10 +723,31 @@ describe("OfficeAgentSession", () => {
     ]);
   });
 
-  it("an ID the picker hasn't got is sent as it is", async () => {
+  it("doesn't wait for the contract's answer, nor ask again while one is still to come", async () => {
+    const state = agent([{ pieces: ["one"] }, { pieces: ["two"] }]);
+    const answer = fake.onSignal;
+    fake.onSignal = (type, body, id) => { if (!type.endsWith("GetModelContractSignal")) answer(type, body, id); };
+    const s = session();
+    expect((await turn(s, "first", "claude-opus-5.5")).stream.result).toEqual({ value: "Success" });
+    expect((await turn(s, "second", "claude-opus-5.5")).stream.result).toEqual({ value: "Success" });
+    expect(state.chats).toHaveLength(2);
+    expect(fake.signals(`${AGENT}OfficeAgentGetModelContractSignal`)).toHaveLength(1);
+  });
+
+  it("Auto asks no contract entry", async () => {
+    const state = agent([{ pieces: ["ok"] }]);
+    const { stream } = await turn(session(), "hi", "auto");
+    expect(stream.result).toEqual({ value: "Success" });
+    expect(context(state.chats[0]).selectedModel).toBe("Auto");
+    expect(state.contracts).toHaveLength(0);
+    expect(stream.metering).toBeNull();
+  });
+
+  it("an ID the picker hasn't got is sent as it is, with a contract entry of its own", async () => {
     const state = agent([{ pieces: ["ok"] }]);
     await turn(session(), "hi", "NotAModel123");
     expect(context(state.chats[0]).selectedModel).toBe("NotAModel123");
+    expect(state.contracts[0].models.at(-1)).toMatchObject({ modelId: "NotAModel123" });
   });
 
   it("takes the rest of a message from its completed annotation", async () => {
@@ -867,6 +994,381 @@ describe("OfficeAgentSession", () => {
     const { stream } = await turn(session(), "hi", "claude-opus-5.5");
     expect(stream.result).toEqual({ value: "Success" });
     expect(stream.fullText).toBe("Still Opus.");
+  });
+
+  it("sends no turn on a model the contract has marked used up or not paid for", async () => {
+    const state = agent([{ pieces: ["Another model's turn, which asks the contract."] }], { Opus55: USED_UP, "fable-id": UNPAID });
+    const s = session();
+    const refused = () => ["claude-opus-5.5", "claude-fable-5.2", "claude-sonnet-5.5", "auto", "NotAModel123"].filter((m) => officeAgentRefuses(APP, m));
+    expect(refused()).toEqual([]); // the contract hasn't been asked
+    await turn(s, "hi", "claude-sonnet-5.5");
+    expect(refused()).toEqual(["claude-opus-5.5", "claude-fable-5.2"]);
+    const usedUp = await turn(s, "hi", "claude-opus-5.5");
+    expect(usedUp.stream.result).toMatchObject({ value: "OutOfCredits", errorCode: "opus_turn_limit" });
+    const unpaid = await turn(s, "hi", "claude-fable-5.2");
+    expect(unpaid.stream.result).toMatchObject({ value: "Forbidden", errorCode: "billing_access_denied" });
+    expect(state.chats).toHaveLength(1);
+    expect(s.turnCount).toBe(1);
+  });
+
+  it("doesn't use what an earlier day's contract said of a model, also one outside the picker", async () => {
+    const contract: Record<string, any> = { Opus48: USED_UP, Opus55: USED_UP };
+    const state = agent([{ pieces: ["asks"] }, { pieces: ["picker"] }, { pieces: ["outside"] }, { pieces: ["again"] }], contract);
+    const s = session();
+    // The first turn on each asks. The one outside the picker goes, and what the contract says of it is known after.
+    expect((await turn(s, "hi", "Opus48")).stream.result).toEqual({ value: "Success" });
+    expect((await turn(s, "hi", "Opus48")).stream.result).toMatchObject({ value: "OutOfCredits" });
+    expect((await turn(s, "hi", "claude-opus-5.5")).stream.result).toMatchObject({ value: "OutOfCredits" });
+    expect(state.chats).toHaveLength(1);
+    // The next UTC day: the daily allowances have started again.
+    delete contract.Opus48;
+    delete contract.Opus55;
+    const now = Date.now;
+    const later = vi.spyOn(Date, "now").mockImplementation(() => now() + 24 * 3_600_000);
+    try {
+      // A turn on a picker model asks first. Its answer has no entry for the ID outside the picker,
+      // whose entry of the day before must not pass as today's.
+      expect((await turn(s, "hi", "claude-sonnet-5.5")).stream.result).toEqual({ value: "Success" });
+      expect((await turn(s, "hi", "Opus48")).stream.result).toEqual({ value: "Success" });
+      expect((await turn(s, "hi", "claude-opus-5.5")).stream.result).toEqual({ value: "Success" });
+    } finally {
+      later.mockRestore();
+    }
+    expect(state.chats.map((c) => context(c).selectedModel)).toEqual(["Opus48", "sonnet-id", "Opus48", "Opus55"]);
+  });
+
+  it("doesn't use an answer of the contract that was asked for on an earlier day and came on this one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-23T23:59:59Z") });
+    try {
+      const state = agent([{ pieces: ["asks"] }, { pieces: ["goes"] }], { Opus55: USED_UP });
+      const answers = fake.onSignal;
+      fake.onSignal = (type, body, itemId) => {
+        if (type.endsWith("GetModelContractSignal")) vi.setSystemTime(Date.parse("2026-12-24T00:00:01Z"));
+        answers(type, body, itemId);
+      };
+      const s = session();
+      await turn(s, "hi", "claude-sonnet-5.5");
+      expect((await turn(s, "hi", "claude-opus-5.5")).stream.result).toEqual({ value: "Success" });
+      expect(state.chats).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("a model's allowance", () => {
+    const metered = (app = METERED) => {
+      const s = new OfficeAgentSession(app, { getToken: async () => "entra-token", saveHistory: true });
+      sessions.push(s);
+      return s;
+    };
+    /** The app with a second entry in the picker that has keys in the map. */
+    const WITH_SONNET: OfficeAgentApp = { ...METERED, models: METERED.models.map((m) => (m.base === "claude-sonnet-5.5" ? { ...m, budget: "word-sonnet-5.5" as const } : m)) };
+    /** The app with one more entry, billed by credits, that has keys in the map. */
+    const WITH_ASTRA: OfficeAgentApp = { ...METERED, models: [...METERED.models, { base: "gpt-6.2-astra", selectedModel: "astra-id", budget: "word-gpt-6.2-astra", label: "GPT-6.2 Astra", family: "GPT", credits: true, listed: true }] };
+    /** Move the clock on. It starts at 10:00 UTC, so that the minutes a test adds stay in one UTC day. */
+    const later = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
+    beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-23T10:00:00Z") }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const OPUS55 = (daily: number, weekly: number) => ({ ClaudeOpus55QueryDailyWord: daily, ClaudeOpus55QueryWeeklyWord: weekly });
+    const OPUS = (daily: number, weekly: number) => ({ ClaudeOpusQueryDailyWord: daily, ClaudeOpusQueryWeeklyWord: weekly });
+
+    it("has each answered turn counted on it, and the stream reports what is known to be left after the turn", async () => {
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }, { pieces: ["partial"], completed: null, disengaged: { responseStatus: "error_llm_error" } }, { pieces: ["d"] }]);
+      // No contract answer yet: counts come from Chathub's map and the turns answered since.
+      const answers = fake.onSignal;
+      fake.onSignal = (type, body, itemId) => { if (!type.endsWith("GetModelContractSignal")) answers(type, body, itemId); };
+      const s = metered();
+      // Before a map has come nothing is known, and the turn goes all the same.
+      expect((await turn(s, "one", "claude-opus-5.5")).stream.metering).toBeNull();
+      later(1);
+      noteMetering({ ClaudeOpusQueryDaily: 40, ...OPUS55(38, 44), ...OPUS(40, 44) });
+      expect((await turn(s, "two", "claude-opus-5.5")).stream.metering).toEqual({ ...OPUS55(37, 43), ...OPUS(40, 44) });
+      expect((await turn(s, "three", "Opus48")).stream.metering).toEqual({ ...OPUS55(37, 43), ...OPUS(39, 43) });
+      // A turn that failed takes no unit, and a model without an allowance reports none.
+      expect((await turn(s, "four", "claude-opus-5.5")).stream.result).toMatchObject({ value: "InternalError" });
+      expect((await turn(s, "five", "auto")).stream.metering).toBeNull();
+      expect(allowancesLeft("word")).toEqual({ ...OPUS55(37, 43), ...OPUS(39, 43) });
+    });
+
+    it("has the counts of the contract: its own period's, and the other one moved with it", async () => {
+      agent([{ pieces: ["a"] }], { Opus55: used(5), Opus48: used(47, 75, "weekly"), "astra-id": { usageDetails: { limitingPeriod: "weekly", allowanceType: "credits", usedAllowance: 1, totalAllowance: 9 } } });
+      noteMetering({ ...OPUS55(38, 44), ...OPUS(40, 30) });
+      later(1);
+      // A turn on a model outside the picker: its ask has the picker's entries and its own. The turn's unit is subtracted
+      // after it. A count of credits isn't one of turns.
+      expect((await turn(metered(WITH_ASTRA), "hi", "Opus48")).stream.metering).toEqual({ ...OPUS55(35, 41), ...OPUS(37, 27) });
+    });
+
+    it("has a count of the contract as of the time it was asked for", async () => {
+      agent([{ pieces: ["a"] }], { Opus55: used(2), "fable-id": UNPAID });
+      const answers = fake.onSignal;
+      let answer = () => {};
+      fake.onSignal = (type, body, itemId) => {
+        if (type.endsWith("GetModelContractSignal")) answer = () => answers(type, body, itemId);
+        else answers(type, body, itemId);
+      };
+      noteMetering({ ...OPUS55(38, 44), ...OPUS(0, 30) });
+      // The turn has the contract asked, and ends before the answer comes, which doesn't have it.
+      await turn(metered(), "hi", "claude-opus-5.5");
+      later(0.1);
+      answer();
+      await fake.until(() => officeAgentUsedUp(METERED, "claude-opus-5") !== null, "the contract's answer");
+      expect(allowancesLeft("word")).toMatchObject(OPUS55(37, 43));
+    });
+
+    it("is used up when the counts have no turn left, whichever name the model is given by, unless the contract lets the account pay with credits", async () => {
+      const contract: Record<string, any> = { "fable-id": UNPAID, Opus55: used(39) };
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], contract);
+      const s = metered();
+      noteMetering(OPUS55(1, 30));
+      await turn(s, "hi", "claude-sonnet-5.5");
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+      await turn(s, "hi", "claude-opus-5.5");
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toMatchObject({ window: "day" });
+      expect(officeAgentUsedUp(METERED, "Opus55")).toMatchObject({ window: "day" });
+      expect(officeAgentUsedUp(METERED, "claude-opus-5")).toBeNull();
+      expect(officeAgentUsedUp(METERED, "auto")).toBeNull();
+      // The server's refusal is enough where the counts say nothing.
+      noteOfficeAgentUsedUp(METERED, "claude-opus-5", { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "used up" });
+      expect(officeAgentUsedUp(METERED, "claude-opus-5")).toMatchObject({ window: "day" });
+      // For an account that pays with credits a used-up allowance refuses nothing, also after the server has refused a turn.
+      noteOfficeAgentUsedUp(METERED, "claude-opus-5.5", { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "used up" });
+      contract.Opus55 = used(40);
+      delete contract["fable-id"]; // available
+      later(6);
+      await turn(s, "hi", "claude-sonnet-5.5");
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+    });
+
+    it("goes by what the contract last said of credits, also on a later day", async () => {
+      agent([{ pieces: ["a"] }], { "fable-id": UNPAID, Opus55: used(2) });
+      await turn(metered(), "hi", "claude-opus-5.5");
+      later(24 * 60);
+      noteMetering(OPUS55(0, 30));
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toMatchObject({ window: "day" });
+    });
+
+    it("counts no turn, reports none and sends no reading turn when the contract gives no picker entry an allowance", async () => {
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }], { "fable-id": UNPAID });
+      const s = metered();
+      noteMetering(OPUS55(1, 30));
+      const first = await turn(s, "one", "claude-opus-5.5");
+      expect(first.stream.metering).toBeNull();
+      expect(allowancesLeft("word")).toEqual(OPUS55(1, 30));
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+      const second = await turn(s, "two", "claude-opus-5.5");
+      expect(second.stream.metering).toBeNull();
+      expect(allowancesLeft("word")).toEqual(OPUS55(1, 30));
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+      const read = vi.fn(async () => OPUS55(1, 30));
+      later(31);
+      refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+      for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+      expect(read).not.toHaveBeenCalled();
+      // A refusal from the server itself still stops later turns.
+      noteOfficeAgentUsedUp(METERED, "claude-opus-5.5", { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "used up" });
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toMatchObject({ window: "day" });
+    });
+
+    it("is never used up by the map's counts when the contract gives no picker entry an allowance, also when one billed by credits has keys in the map", async () => {
+      const usedUpCredits = { availabilityState: "disabled_by_usage", restriction: { reason: "credit_exhausted", limitingPeriod: "monthly", allowanceType: "credits" } };
+      for (const astra of [UNPAID, usedUpCredits]) {
+        resetOfficeAgentContracts();
+        resetMetering();
+        agent([{ pieces: ["a"] }], { "fable-id": UNPAID, "astra-id": astra });
+        noteMetering(OPUS55(0, 30));
+        expect((await turn(metered(WITH_ASTRA), "hi", "claude-opus-5.5")).stream.metering).toBeNull();
+        expect(officeAgentUsedUp(WITH_ASTRA, "claude-opus-5.5")).toBeNull();
+      }
+    });
+
+    it("goes by the map for a model without a count in the contract, when the contract counts another of the picker's", async () => {
+      agent([{ pieces: ["a"] }], { "sonnet-id": used(2, 80), "fable-id": UNPAID });
+      noteMetering(OPUS55(1, 30));
+      expect((await turn(metered(WITH_SONNET), "hi", "claude-opus-5.5")).stream.metering).toMatchObject(OPUS55(0, 29));
+      expect(officeAgentUsedUp(WITH_SONNET, "claude-opus-5.5")).toMatchObject({ window: "day" });
+    });
+
+    it("takes another of the picker's without a count for one without an allowance, also when it isn't available, but not when it is used up", async () => {
+      for (const [state, without] of [["disabled_by_billing", true], ["disabled_by_usage", false]] as const) {
+        resetOfficeAgentContracts();
+        resetMetering();
+        agent([{ pieces: ["a"] }], { "sonnet-id": { availabilityState: state }, "fable-id": UNPAID });
+        noteMetering(OPUS55(0, 30));
+        await turn(metered(WITH_SONNET), "hi", "claude-opus-5.5");
+        expect(officeAgentUsedUp(WITH_SONNET, "claude-opus-5.5") === null, state).toBe(without);
+      }
+    });
+
+    it("sends no reading turn when the contract last gave no entry an allowance, also with a process's first request and on a later day, and one when it has never answered", async () => {
+      const contract: Record<string, any> = { "fable-id": UNPAID };
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], contract);
+      const read = vi.fn(async () => OPUS55(40, 75));
+      const settled = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r)); };
+      // The order for a request: the refresh comes before the turn, whose session asks the contract.
+      refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+      expect((await turn(metered(), "one", "claude-opus-5.5")).stream.metering).toBeNull();
+      refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+      // The next day's ask fails: the answer of the day before still says that there is nothing to read.
+      later(24 * 60);
+      const answers = fake.onSignal;
+      fake.onSignal = (type, body, itemId) => {
+        if (type.endsWith("GetModelContractSignal")) fake.annotate(`${AGENT}OfficeAgentGetModelContractAnnotation`, { requestId: body.requestId, success: false });
+        else answers(type, body, itemId);
+      };
+      refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+      expect((await turn(metered(), "two", "claude-opus-5.5")).stream.metering).toBeNull();
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+      // In a process that the contract has never answered, the map is what is left to read the counts from.
+      resetOfficeAgentContracts();
+      refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+      await turn(metered(), "three", "claude-opus-5.5");
+      await fake.until(() => read.mock.calls.length > 0, "the reading turn");
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends no reading turn when an answer without allowances was asked for before 00:00 UTC and comes after it", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-23T23:59:59Z") });
+      try {
+        agent([{ pieces: ["a"] }], { "fable-id": UNPAID });
+        const answers = fake.onSignal;
+        fake.onSignal = (type, body, itemId) => {
+          if (type.endsWith("GetModelContractSignal")) vi.setSystemTime(Date.parse("2026-12-24T00:00:01Z"));
+          answers(type, body, itemId);
+        };
+        const read = vi.fn(async () => OPUS55(40, 75));
+        refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+        await turn(metered(), "one", "claude-opus-5.5");
+        for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("has the contract asked without a turn while it is used up, every 5 minutes at most, until the model has turns again", async () => {
+      const contract: Record<string, any> = { "fable-id": UNPAID, Opus55: USED_UP };
+      const state = agent([{ pieces: ["a"] }], contract);
+      noteMetering(OPUS55(3, 30));
+      await turn(metered(), "hi", "claude-sonnet-5.5");
+      expect(allowancesLeft("word")).toEqual(OPUS55(0, 27)); // used elsewhere
+      const sockets = fake.openSockets();
+      /** Refresh as for a request, and return how often the contract has been asked once `answered` holds and the ask's own connection is closed. */
+      const refresh = async (answered = () => true) => {
+        refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { spare: () => false, getToken: async () => "entra-token" });
+        await new Promise((r) => setTimeout(r, 20));
+        await fake.until(() => answered() && fake.openSockets() === sockets, "the contract's answer");
+        return state.contracts.length;
+      };
+      expect(await refresh()).toBe(1); // the turn's session asked just now
+      later(4);
+      expect(await refresh()).toBe(1);
+      later(2);
+      expect(await refresh(() => state.contracts.length === 2)).toBe(2);
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toMatchObject({ window: "day" });
+      // The server's refusal of a turn is remembered until the reset, unless the contract has turns left before.
+      noteOfficeAgentUsedUp(METERED, "claude-opus-5.5", { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "used up" });
+      contract.Opus55 = used(38);
+      later(6);
+      expect(await refresh(() => officeAgentUsedUp(METERED, "claude-opus-5.5") === null)).toBe(3);
+      expect(allowancesLeft("word")).toEqual(OPUS55(2, 29));
+      later(6);
+      expect(await refresh()).toBe(3); // a turn's session asks from here on
+      expect(state.chats).toHaveLength(1);
+    });
+
+    it("leaves a minute after an ask of the contract that failed", async () => {
+      noteOfficeAgentUsedUp(METERED, "claude-opus-5.5", { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "used up" });
+      const getToken = vi.fn(async (): Promise<string> => { throw new Error("offline"); });
+      const refresh = async () => {
+        refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { spare: () => false, getToken });
+        await new Promise((r) => setTimeout(r, 20));
+        return getToken.mock.calls.length;
+      };
+      expect(await refresh()).toBe(1);
+      later(0.9);
+      expect(await refresh()).toBe(1);
+      later(0.1);
+      expect(await refresh()).toBe(2);
+    });
+
+    it("has the contract asked again a minute after an ask that the server refused, or answered with success: false", async () => {
+      agent([]);
+      const answers = fake.onSignal;
+      const CONTRACT_SIGNAL = `${AGENT}OfficeAgentGetModelContractSignal`;
+      const failures = [
+        () => fake.push({ H_: { T_: "AugLoop_Session_Protocol_ErrorResponse", B_: [] }, messageId: fake.received.at(-1)!.messageId, code: 500, error: "InternalError" }),
+        (body: Record<string, any>) => fake.annotate(`${AGENT}OfficeAgentGetModelContractAnnotation`, { requestId: body.requestId, success: false }),
+      ];
+      fake.onSignal = (type, body, itemId) => {
+        if (type === CONTRACT_SIGNAL && failures.length) failures.shift()!(body);
+        else answers(type, body, itemId);
+      };
+      const s = metered();
+      const asks = async () => {
+        await turn(s, "hi", "claude-opus-5.5");
+        return fake.signals(CONTRACT_SIGNAL).length;
+      };
+      expect(await asks()).toBe(1);
+      later(0.9);
+      expect(await asks()).toBe(1);
+      later(0.1);
+      expect(await asks()).toBe(2);
+      later(0.9);
+      expect(await asks()).toBe(2);
+      later(0.1);
+      expect(await asks()).toBe(3);
+    });
+
+    it("has its counts read with a turn only when neither a map nor the contract gives them", async () => {
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], { Opus55: used(2) });
+      const s = metered();
+      const map = { ...OPUS55(38, 44), ...OPUS(40, 44) };
+      const read = vi.fn(async () => { noteMetering(map); return map; });
+      const refresh = async (model: string) => {
+        refreshOfficeAgentAllowance(METERED, model, { read, spare: () => true });
+        for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+        return read.mock.calls.length;
+      };
+      // A model without an allowance has nothing to read. The day's first request for one with an allowance has the map
+      // read, once the day's first ask of the contract, which the request's turn sends, has ended.
+      expect(await refresh("auto")).toBe(0);
+      expect(await refresh("claude-opus-5.5")).toBe(0);
+      expect(await refresh("claude-opus-4.8")).toBe(0);
+      await turn(s, "one", "Opus48"); // the contract has no count for this one
+      await fake.until(() => read.mock.calls.length > 0, "the reading turn");
+      expect(await refresh("claude-opus-5.5")).toBe(1);
+      expect(await refresh("claude-opus-4.8")).toBe(1);
+      later(1);
+      await turn(s, "two", "Opus48");
+      await turn(s, "three", "claude-opus-5.5"); // and has one for this, from before the turn
+      later(31);
+      expect(await refresh("claude-opus-5.5")).toBe(1);
+      expect(await refresh("claude-opus-4.8")).toBe(2);
+    });
+
+    it("isn't read with a turn when the contract counts the model, but hasn't been asked about it yet that day", async () => {
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], { Opus55: used(2), Opus5: used(3), Opus48: used(4) });
+      const s = metered();
+      const read = vi.fn(async () => OPUS(36, 40));
+      noteMetering(OPUS(38, 44));
+      await turn(s, "one", "Opus5");
+      later(31);
+      refreshOfficeAgentAllowance(METERED, "claude-opus-4.8", { read, spare: () => true });
+      await turn(s, "between", "sonnet-id"); // the ask for this one names the picker's entries, and not Opus48
+      await turn(s, "two", "Opus48");
+      await fake.until(() => allowancesLeft("word")?.ClaudeOpusQueryDailyWord === 35, "the contract's answer");
+      for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+      expect(read).not.toHaveBeenCalled();
+    });
   });
 
   it("stops the turn on the server when the request is aborted", async () => {
@@ -1129,9 +1631,39 @@ describe("OfficeAgentSession", () => {
     expect(fake.of("SessionInitMessage")).toHaveLength(1);
   });
 
+  it("asks the contract again during a long silent turn, so that the session carries a message of the client's", async () => {
+    let answer!: () => void;
+    const state = agent([{ pieces: ["Late."] }]);
+    // The agent asks for the document at once and writes its reply only when told to.
+    const original = fake.onSignal;
+    fake.onSignal = (type, body, itemId) => {
+      original(type, body, itemId);
+      if (type !== CHAT_SIGNAL) return;
+      const sendReply = fake.onClientResponse;
+      fake.onClientResponse = (m) => { answer = () => sendReply(m); };
+    };
+    const s = session({ turnActivityMs: 80 });
+    const began = Date.now();
+    const stream = await s.run("hi", "claude-opus-5.5");
+    await fake.until(() => answer !== undefined, "the document read");
+    const before = state.contracts.length;
+    await fake.until(() => state.contracts.length >= before + 3, "three more contract asks");
+    expect(Date.now() - began).toBeGreaterThanOrEqual(3 * 80); // each 80 ms after the client's message before it
+    answer();
+    let text = "";
+    for await (const d of stream) text += d;
+    expect(text).toBe("Late.");
+    expect(state.chats).toHaveLength(1);
+    // None is asked once the turn has ended.
+    const after = state.contracts.length;
+    await new Promise((r) => setTimeout(r, 250));
+    expect(state.contracts.length).toBe(after);
+  });
+
   it("keeps its session open through a turn of more than 10 minutes, and lets it close 10 minutes after the turn", async () => {
     const state = agent([{ completed: null }]);
-    const s = session();
+    // Without the contract's asks during the turn, which keep the session from being idle too.
+    const s = session({ turnActivityMs: 3_600_000 });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     try {
       const pass = async (minutes: number) => { for (let i = 0; i < minutes * 4; i++) await vi.advanceTimersByTimeAsync(15_000); };
@@ -1501,6 +2033,15 @@ describe("OfficeAgentSession", () => {
       token = "";
       await new Promise((r) => setTimeout(r, 15));
       await expect(s.run("again", "auto")).rejects.toThrow(/no token/);
+      await officeAgentChatDeletionsSettled();
+      expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-1"]]);
+    });
+
+    it("is deleted although the model contract refused the conversation's next turn", async () => {
+      agent([{ pieces: ["ok"] }], { "fable-id": UNPAID });
+      const s = session({ saveHistory: false, deleteDelayMs: 40, getChatToken: async () => chatToken });
+      await turn(s, "hi", "claude-opus-5.5"); // which has the contract asked
+      expect((await turn(s, "again", "claude-fable-5.2")).stream.result).toMatchObject({ value: "Forbidden" });
       await officeAgentChatDeletionsSettled();
       expect(calls.map((c) => c.body.conversationIdsToDelete)).toEqual([["server-conversation-1"]]);
     });

@@ -23,7 +23,8 @@ const log = createLogger("turn-budget");
 // turns after the bucket was empty by the parameters above, after 305 turns on
 // Word's agent and 37 on Chathub, and on Dec 22, when Chathub turns had emptied a
 // premium account's, Word's agent refused its turns too (hypotheses §78
-// F238). The agent runtime's turns (Cowork, Code) don't count here.
+// F238). The agent runtime's turns (Cowork, Code) don't count here, and
+// neither do the asks of an app's model contract (§78 F239).
 //
 // The proxy writes one `[session] Chat turn` or `[office-agent] <app> turn` line
 // per upstream turn, and a line per throttled one, to its debug log when
@@ -331,6 +332,19 @@ export function proxyBudgetStatus(nowMs = Date.now(), cfg: BudgetConfig = budget
   ];
   const dirs = logged && !cfg.dirs.includes(LOG_PATH) ? [...cfg.dirs, LOG_PATH] : cfg.dirs;
   return budgetStatus(nowMs, { ...cfg, dirs }, extra);
+}
+
+/**
+ * Whether a turn that no request needs (metering.ts) may go now: the bucket has it
+ * and a request's turn above the reserve, so that the request doesn't wait for the
+ * bucket because of it, and no throttle holds. Asked whether or not
+ * M365_AVOID_THROTTLING is set, since such a turn can be left out. One that may go
+ * counts from here on, as one that awaitTurnBudget lets through.
+ */
+export function spareTurn(nowMs = Date.now(), cfg: BudgetConfig = budgetConfig()): boolean {
+  const { ok } = decide(proxyBudgetStatus(nowMs, cfg), 2, nowMs, cfg);
+  if (ok) grants.push(nowMs);
+  return ok;
 }
 
 /** Only for tests: forget this process's turns and grants. */

@@ -179,7 +179,7 @@ export interface MeteredBudgetKeys {
  *   (2026-12-22, whose `ClaudeOpusQuery…Word` were 0 too) and in that of an account
  *   billed in Copilot credits (§73 F214). A premium account's had GPT-6.2 Astra's
  *   on 2026-11-18 (§45 F121, without their counts). The agent's own turns
- *   don't report these, but for some once 90% is used.
+ *   don't report these, but for some once 90% is used (metering.ts reads them).
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
  * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
  * nothing where they were served: these three are here for `usage` and
@@ -222,6 +222,25 @@ export function meteredAllowance(
   const weekly = metering[METERED_BUDGETS[budget].weekly];
   if (daily === undefined && weekly === undefined) return null;
   return { ...(daily !== undefined ? { daily } : {}), ...(weekly !== undefined ? { weekly } : {}) };
+}
+
+/**
+ * What a budget's two counts say of it: used up for the week, or for the day,
+ * when that count is 0 and the other isn't. Both at 0 say nothing: Word's agent
+ * answered a non-premium account's turns on Opus 5 with both of its keys at 0
+ * (docs/hypotheses.md §78 F241), and M365 served a model billed in Copilot
+ * credits so (§73 F214). Null then, and when turns are left.
+ */
+export function exhaustionOfAllowance(
+  budget: MeteredBudget,
+  left: { daily?: number; weekly?: number } | null,
+  now: Date = new Date(),
+): PriorityAccessExhaustion | null {
+  if (!left || left.daily === undefined || left.weekly === undefined || (left.daily > 0) === (left.weekly > 0)) return null;
+  const { daily, weekly } = METERED_BUDGETS[budget];
+  return left.weekly > 0
+    ? { window: "day", resetsAt: nextUtcMidnight(now), message: `no turn is left for the day (${daily} is 0, ${weekly} ${left.weekly})` }
+    : { window: "week", resetsAt: nextUtcMonday(now), message: `no turn is left for the week (${weekly} is 0, ${daily} ${left.daily})` };
 }
 
 /**
@@ -302,6 +321,11 @@ export function activePriorityAccessExhaustion(key: string, now: Date = new Date
   const known = exhaustions.get(key);
   if (known && known.resetsAt <= now) exhaustions.delete(key);
   return exhaustions.get(key) ?? null;
+}
+
+/** Forget what was recorded under `key`: a later count shows turns left. */
+export function forgetPriorityAccessExhaustion(key: string): void {
+  exhaustions.delete(key);
 }
 
 /** Forget it. For tests. */

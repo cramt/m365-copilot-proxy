@@ -90,6 +90,7 @@ export {
   parseMetering,
   meteredAllowance,
   METERED_BUDGETS,
+  exhaustionOfAllowance,
   priorityAccessExhaustionOf,
   notePriorityAccessExhausted,
   activePriorityAccessExhaustion,
@@ -100,6 +101,15 @@ export {
   type PriorityAccessExhaustion,
   type PriorityAccessWindow,
 } from "./priority-access.js";
+
+export {
+  allowancesLeft,
+  noteAllowanceCount,
+  noteMeteredTurn,
+  noteMetering,
+  refreshAllowances,
+  resetMetering,
+} from "./metering.js";
 
 export {
   currentFramingVariant,
@@ -119,6 +129,7 @@ export {
 export {
   CopilotSession,
   ChainOfThoughtComposer,
+  readMetering,
   type CopilotSessionOptions,
   type ChatTurnOptions,
   type NativeActionConfig,
@@ -183,14 +194,21 @@ export {
   DEFAULT_OFFICE_AGENT_LEDGER_DIR,
   ChatDeleter,
   adjustmentResult,
+  contractResult,
   deleteOfficeAgentChats,
   listOfficeAgentChats,
+  noteOfficeAgentUsedUp,
   officeAgentChatDeletionsSettled,
   officeAgentChatSignal,
+  officeAgentContractSignal,
   officeAgentEffort,
   officeAgentModelFor,
+  officeAgentRefuses,
+  officeAgentUsedUp,
   parseThought,
+  refreshOfficeAgentAllowance,
   resetOfficeAgentChatTracking,
+  resetOfficeAgentContracts,
   resetOfficeAgentEfforts,
   restOfMessage,
   resultOfStatus,
