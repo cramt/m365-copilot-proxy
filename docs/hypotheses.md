@@ -11303,7 +11303,7 @@ every model answers in words under `relay_batch`.
 
 ## 79. Dec 25 2026 — Explicit registered-skill references in OpenCode prompts
 
-### H78a — skill-aware relay framing improves explicit skill selection (🟡 small sample)
+### H79a — skill-aware relay framing improves explicit skill selection (🟡 small sample)
 
 **Hypothesis:** For GPT-6.1 Sol behind OpenCode's fenced-tool proxy, a generic instruction to resolve explicit registered-skill references before other tools improves skill use for prose, `@skill-id`, and `$skill-id`, and respects already-attached skill instructions without a redundant reload.
 

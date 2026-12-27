@@ -891,6 +891,11 @@ export function toolsBlock(tools: ToolDef[]): string {
   return `<tools>\n${defs}\n</tools>`;
 }
 
+function insertBeforeLast(text: string, needle: string, insert: string): string {
+  const at = text.lastIndexOf(needle);
+  return at < 0 ? text : text.slice(0, at) + insert + text.slice(at);
+}
+
 const FRAMING_VARIANTS: Record<string, FramingBuilder> = {
   // V0 — the shipped framing (control). Shell-first + strict-rules + anti-confab.
   baseline(tools) {
@@ -1229,7 +1234,7 @@ ${toolsBlock(tools)}`;
     if (!tools.some((tool) => tool.function.name === "skill")) return relay;
     const definitions = toolsBlock(tools);
     const skillNote = "When an <available_skills> list is included in the harness instructions and a listed skill clearly applies, use the provided `skill` tool with that skill's ID to load its instructions. Do not search the filesystem to rediscover registered skill files.";
-    return relay.replace(definitions, `${skillNote}\n\n${definitions}`);
+    return insertBeforeLast(relay, definitions, `${skillNote}\n\n`);
   },
 
   // Explicit registered-skill requests take precedence when a loader is provided.
@@ -1250,7 +1255,7 @@ ${toolsBlock(tools)}`;
       "Follow the selected skill's prerequisites, required inputs, and execution constraints before taking other actions.",
       "If a requested skill is unavailable, explain the limitation rather than substituting an unrelated skill.",
     ].join("\n");
-    return relay.replace(definitions, `${instruction}\n\n${definitions}`);
+    return insertBeforeLast(relay, definitions, `${instruction}\n\n`);
   },
   // Turn-saving relay (issue #18). Opus 5.5's priority-access budget counts
   // TURNS (§24 F55). `relay_batch` — relay asking outright for as much as fits
