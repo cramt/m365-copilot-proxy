@@ -546,6 +546,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   sweep on either gets the turns of both refused, for about an hour. The turn budget counts the agent's
   turns from the `[office-agent]` lines of the debug log. Run the unit tests without `M365_DEBUG` and
   `M365_DUMP_FRAMES`, or the fake AugLoop server's turns are written there and to `frames/`.
+  `scripts/office-agent-probe.mjs` sends single turns, in the mode that the proxy uses unless
+  `--chat-mode` says otherwise. Its `--contract [<ID>]` shows the contract's count of each entry in the
+  picker and of the ID named (one that shares an entry's allowance has that entry's count), and
+  `--history` lists the chats, both without a turn.
 - **A tool turn is stopped once the model's own `<tool_response>` after a call runs past 2,000 chars**
   (#65, `runBuffered` in `handler.ts`): waiting for M365 to finish let invented continuations run for
   minutes, past pi's timeout. Not at the tag itself: M365 keeps the whole message, Sonnet 4.6 seems to

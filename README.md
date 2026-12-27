@@ -1160,7 +1160,9 @@ too, and in every test did so as it answered `Auto`. So a Chat name that the tab
   The request doesn't wait for that turn: a response carries what was known when it ended, and the first one
   of a process can come without, or with one of a model's two counts. A turn takes its unit when it ends,
   however long it was, and a failed turn or one that was stopped takes none. `node scripts/metering.mjs`
-  prints the same allowances from one Chathub turn.
+  prints the same allowances from one Chathub turn. `node scripts/office-agent-probe.mjs --contract` prints
+  the contract's count of each model in Word's picker without a turn, and with `claude-opus-5` behind it the
+  one of Opus 5 and 4.8 too.
 
   An account may have no such counts: a non-premium account's contract named no allowance for any entry of
   the picker. As long as the contract's last answer, of that day or an earlier one, names none (the

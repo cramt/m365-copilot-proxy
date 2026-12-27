@@ -1076,6 +1076,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `usage-endpoint-hunt.mjs` | Sweeps Sydney/Power Platform/BAP REST endpoints looking for token-usage / context-window data outside the WebSocket. |
 | `variants-bisect.mjs` | Bisects the 40-flag `VARIANTS` query-string list to find which flag controls Disengaged / streaming routing. ~10 messages per target. |
 | `toolformat-experiment.mjs` | Older tool-format A/B (bare JSON vs ```` ```json ```` vs ```` ```tool_call ````); kept around for reference. |
+| `office-agent-probe.mjs` | Sends single turns to an Office app's Copilot agent over AugLoop (Word's), by picker entry or any `selectedModel` ID, at a reasoning level, in the pane's Chat mode or without it, with a session flight changed or a field added to the signal; `--contract` reads the model contract and `--history` lists the app's chats, both without a turn (§15). |
 
 Run unsandboxed with `CHROMIUM_PATH` set and `M365_NO_INTERACTIVE=1`. They reuse the stored MSAL cache / automated login. Output (screenshots, captured network) lands in `scripts/*-out/` (gitignored).
 
@@ -1776,7 +1777,8 @@ turn on Word's agent ended came 2.2 s later without that turn. The proxy keeps t
   ask that failed), and its answer ends the 429s when it has turns left.
 - The `/v1/chat/completions` responses of a model with an allowance carry what is left as
   `usage.x_m365_word_<model>_daily_remaining` and `…_weekly_remaining` (`METERED_BUDGETS` has the names).
-  `scripts/metering.mjs` prints the map.
+  `scripts/metering.mjs` prints the map, and `scripts/office-agent-probe.mjs --contract` the contract's
+  counts of the picker's entries and of an ID named, without a turn.
 
 The agent knows more IDs than the picker offers. The proxy has entries for four of them, which were seen
 to reach models of their own on a premium account (hypotheses §78 F230):

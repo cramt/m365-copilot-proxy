@@ -45,7 +45,9 @@
 // Cost: one Chathub turn of about 2 s, which counts towards the account's throttle like any other. It
 // lowers no allowance: 109 in a row on a premium account left all 26 keys of its map as they were, and
 // 3 on a non-premium account all 61 of its, `TotalTurnUsageDaily` (its turns left today) among them
-// (2026-12-22, hypotheses §78 F237).
+// (2026-12-22, hypotheses §78 F237). Word's model contract has the lower of a Word model's two counts
+// without a turn: `node scripts/office-agent-probe.mjs --contract` prints them for the models of Word's
+// picker, and with `claude-opus-5` behind it for Opus 5 and 4.8 too (§78 F239).
 //
 // The turn and the account's turn budget (core turn-budget.ts):
 // - With M365_AVOID_THROTTLING=1 the turn waits until the budget has room for it, as a turn of the
