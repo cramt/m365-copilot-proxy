@@ -2081,7 +2081,6 @@ export async function handleChatCompletion(
     // after it is an invented result (see truncateAtFabricatedToolResponse).
     // `cutFabricated` reflects the attempt whose text is finally used.
     let cutFabricated = false;
-    let droppedCalls = 0;
     const stopAtFabricatedResult = (raw: string): string => {
       const cut = truncateAtFabricatedToolResponse(raw, tools.own, tools.shown);
       cutFabricated = cut !== raw;
@@ -2308,6 +2307,7 @@ export async function handleChatCompletion(
     // The calls here are the client's own: a ```reply block of the synthetic
     // tool is text (parseReply), and the text of one ahead of the call is sent
     // with it (below).
+    const originalCalls = parsed.toolCalls.length;
     if (parsed.hasToolCalls) {
       // Enforce one tool call per turn unless explicitly opted out. M365 — the
       // reasoning tones especially — batches its whole plan into a single
@@ -2317,7 +2317,6 @@ export async function handleChatCompletion(
       // previous tool_response. Set M365_ALLOW_MULTI_TOOL to restore batching.
       if (!envFlag("M365_ALLOW_MULTI_TOOL") && parsed.toolCalls.length > 1) {
         log.info(`One-call-per-turn: keeping ${parsed.toolCalls[0].function.name}, dropping ${parsed.toolCalls.length - 1} batched call(s)`);
-        droppedCalls = parsed.toolCalls.length - 1;
         parsed.toolCalls = [parsed.toolCalls[0]];
       }
     }
@@ -2350,8 +2349,10 @@ export async function handleChatCompletion(
       // ```reply block's sample, after which the note would say that text followed
       // a call that had none, or no block at all when words follow `reply` on a
       // block's opening line, and the note would be left out (hypotheses §69 F193).
+      // A Windows rewrite also keeps just the first call, even with batching on.
       const passedCalls = parsed.toolCalls.length;
-      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut }, passedCalls + droppedCalls > 1 ? passedCalls : undefined);
+      const droppedCalls = originalCalls - passedCalls;
+      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut }, originalCalls > 1 ? passedCalls : undefined);
       const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, after.length, afterQuestion, passedCalls)].filter(Boolean);
       conv.pendingNote = notes.length ? notes.join("\n") : null;
       const fixed = parsed.toolCalls.map((c) => millisecondArgsFixed(c, body.tools));

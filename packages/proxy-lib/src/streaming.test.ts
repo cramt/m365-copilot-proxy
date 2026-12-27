@@ -1919,19 +1919,22 @@ describe("a command too long for the Windows command line", () => {
     { type: "function", function: { name: "write", parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } } },
   ];
   const platform = process.platform;
-  afterEach(() => { Object.defineProperty(process, "platform", { value: platform }); });
+  afterEach(() => { Object.defineProperty(process, "platform", { value: platform }); vi.unstubAllEnvs(); });
 
-  it("is saved by the write tool, then run whole without a turn on M365", async () => {
+  it.each([false, true])("is saved by the write tool, then run whole without a turn on M365 (batch: %s)", async (batch) => {
+    if (batch) vi.stubEnv("M365_ALLOW_MULTI_TOOL", "1");
     Object.defineProperty(process, "platform", { value: "win32" });
     const command = `py - <<'EOF'\nprint(${"1+".repeat(5000)}1)\nEOF`;
     scripted.result = null;
     scripted.texts = [];
-    scripted.queue = [{ fullText: "```bash\n" + command + "\n```" }, { fullText: "Done." }];
+    const later = batch ? "\n\n```bash\necho " + "x".repeat(130) + "\n```" : "";
+    scripted.queue = [{ fullText: "```bash\n" + command + "\n```" + later }, { fullText: "Done." }];
     const pool = new SessionPool();
     const messages: any[] = [{ role: "system", content: "<cwd>\nC:/work/proj\n</cwd>" }, { role: "user", content: `long ${Math.random()}` }];
     const ask = async () => (await (await handleChatCompletion(ChatCompletionRequest.parse({ model: "claude-sonnet", stream: false, tools, messages }), pool)).json()).choices[0].message;
 
     const saved = await ask();
+    expect(saved.tool_calls).toHaveLength(1);
     expect(saved.tool_calls[0].function.name).toBe("write");
     const { path, content } = JSON.parse(saved.tool_calls[0].function.arguments);
     expect(content).toBe(`${command}\n`);
@@ -1948,6 +1951,8 @@ describe("a command too long for the Windows command line", () => {
     await ask();
     expect(scripted.texts[1]).toContain(`(Note: your command was ${command.length.toLocaleString("en-US")} characters`);
     expect(scripted.texts[1]).toContain("10001");
+    if (batch) expect(scripted.texts[1]).toContain("only the first of the 2 tool calls");
+    expect(scripted.texts[1]).not.toMatch(/anything you wrote after it/i);
     expect(scripted.texts[1]).not.toContain("Successfully wrote"); // M365 never saw the write
     scripted.queue = [];
   });
