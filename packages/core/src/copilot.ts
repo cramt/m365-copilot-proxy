@@ -1,6 +1,10 @@
+import { resolveModelRoute } from "./backends.js";
+import { createLogger } from "./log.js";
 import { envFlag, optionalEnvFlag } from "./env-flags.js";
 import { JwtClaims } from "./schemas.js";
 import type { MeteredBudget } from "./priority-access.js";
+
+const log = createLogger("copilot");
 
 // Model name → tone mapping.
 // The server VALIDATES tones (an unknown tone errors with "Failed to invoke
@@ -817,13 +821,19 @@ export const PRIORITY_ACCESS_FALLBACK_ENV: Readonly<Partial<Record<MeteredBudget
  * `claude-opus-4.8`), `M365_SONNET_FALLBACK_MODEL` for Sonnet 5.5 (typically
  * `claude-sonnet-5`). Opt-in, because it swaps the model: the response's
  * `model` field then names the one that answered. Ignored when it names a
- * metered model itself. Null for a budget with no such variable.
+ * metered model itself or a different backend. Null for a budget with no such variable.
  */
 export function priorityAccessFallbackModel(budget: MeteredBudget): string | null {
   const name = PRIORITY_ACCESS_FALLBACK_ENV[budget];
   const v = name ? process.env[name]?.trim() : undefined;
-  if (!v || meteredBudgetOf(v)) return null;
-  return v;
+  if (!v) return null;
+  // A fallback reuses the Chat session, even when bare requests default elsewhere.
+  const route = resolveModelRoute(v, "chat");
+  if (route.backend !== "chat") {
+    log.info(`${name} ignored: priority-access fallback requires Chat, got ${route.backend}`);
+    return null;
+  }
+  return meteredBudgetOf(route.model) ? null : route.model;
 }
 
 export function getAvailableModels(): string[] {
