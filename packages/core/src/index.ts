@@ -175,6 +175,25 @@ export {
 } from "./augloop.js";
 
 export {
+  OfficeAgentSession,
+  OFFICE_AGENT_ANNOTATIONS,
+  OFFICE_AGENT_APOLOGIES,
+  OFFICE_AGENT_LONG_TURN_CHARS,
+  OFFICE_AGENT_USER_THROTTLED,
+  adjustmentResult,
+  officeAgentChatSignal,
+  officeAgentEffort,
+  officeAgentModelFor,
+  parseThought,
+  resetOfficeAgentEfforts,
+  restOfMessage,
+  resultOfStatus,
+  type OfficeAgentApp,
+  type OfficeAgentModel,
+  type OfficeAgentSessionOptions,
+} from "./office-agent.js";
+
+export {
   BACKENDS,
   defaultBackend,
   enabledBackends,

@@ -1,0 +1,1041 @@
+import { randomUUID } from "node:crypto";
+import { untilAborted } from "./abort.js";
+import { APOLOGY, AugLoopConnection, SESSION_PROTOCOL, apologyReason, typeHeader, type AugLoopClient, type Json } from "./augloop.js";
+import type { CapturedImage, CopilotStream } from "./copilot.js";
+import { createLogger, trunc } from "./log.js";
+import type { TurnOptions, TurnSession } from "./model.js";
+import { awaitTurnBudget, recordThrottle, recordTurn } from "./turn-budget.js";
+
+const log = createLogger("office-agent");
+
+// --- The Office apps' Copilot agent ------------------------------------------------
+//
+// The Copilot pane of an Office app for the web runs on AugLoop's OfficeAgent
+// workflow (`AugLoop_OfficeAgent_*`; docs/m365-copilot-api.md §15), over the
+// session that augloop.ts keeps. Each app has a model picker and allowances of
+// its own: a turn on its Opus 5.5 or Sonnet 5.5 entry isn't counted by the
+// priority access of Chathub's models. This file is the workflow as any of the
+// apps uses it; what belongs to one app is an OfficeAgentApp.
+//
+// A turn is one `OfficeAgentSignal`: the message, and an AppContext annotation
+// that names the app, the model (`selectedModel`), its reasoning level and the
+// mode. The proxy leaves out what belongs to a document or to the user's
+// tenant: the document's URL, its sensitivity label, the tenant's plugins, and
+// search over the user's files and mail. The server keeps the conversation and
+// finds it by its ID, so a later turn sends only its own message.
+//
+// The agent asks the client to run functions of the app (to read the open
+// document, say), and the proxy answers each with what the app's entry gives
+// for it. The answer comes as `OfficeAgentAnnotation`s: `Chat` ones carry the
+// message in pieces, and `Progress` ones the model's reasoning, as
+// `contentType: "ChainOfActions"` entries or `"ChainOfThought"` steps.
+
+const AGENT = "AugLoop_OfficeAgent_";
+const SIGNAL = `${AGENT}OfficeAgentSignal`;
+const SIGNAL_BASES = ["AugLoop_MicrosoftAiPlugins_PluginFunctionInputSignal", "AugLoop_Signals_Signal"] as const;
+const ANSWER = `${AGENT}OfficeAgentAnnotation`;
+const INVOKE = `${AGENT}OfficeAgentInvokeFunctionAnnotation`;
+const SET_CLP = `${AGENT}OfficeAgentSetClpAnnotation`;
+const ADJUSTED = `${AGENT}OfficeAgentModelSelectionAdjustedAnnotation`;
+const CONTRACT = `${AGENT}OfficeAgentGetModelContractAnnotation`;
+const PERMISSIONS_SIGNAL = `${AGENT}OfficeAgentGetUserPermissionsSignal`;
+const PERMISSIONS = `${AGENT}OfficeAgentUserPermissionsAnnotation`;
+
+/** The OfficeAgent annotations a session activates, as the pane does: its AugLoopClient's `annotations`. */
+export const OFFICE_AGENT_ANNOTATIONS: readonly string[] = [INVOKE, SET_CLP, ANSWER, PERMISSIONS, CONTRACT, ADJUSTED];
+/** Those whose failures the server reports as apologies: its AugLoopClient's `apologies`. */
+export const OFFICE_AGENT_APOLOGIES: readonly string[] = [ANSWER];
+
+// --- An app and its models ------------------------------------------------------------
+
+/** One entry of an app's model picker. */
+export interface OfficeAgentModel {
+  /** The proxy's name for the model, as `<base>(<backend>)` names it. */
+  base: string;
+  /** The entry's model ID, sent as the AppContext's `selectedModel`. */
+  selectedModel: string;
+  /** The reasoning level the entry carries, sent as `reasoningEffort` when the request names none. */
+  effort?: string;
+  /** The lowest level a turn on the entry was answered at, when a turn at a lower one failed; a request's lower level goes as this one. */
+  minEffort?: string;
+  /** The entry's names in the picker, and its family, as the model contract carries them. */
+  label: string;
+  buttonLabel?: string;
+  family: "Claude" | "GPT";
+  /** M365 bills the entry's turns by Copilot credits (the contract's `isUbb`). */
+  credits?: true;
+  /** The app's pane offers the entry; the others the proxy sends on its own. */
+  listed: boolean;
+  /**
+   * False for an entry whose turns go without the pane's Chat mode. In that mode
+   * the agent tells the model that it can change nothing. Word's GPT-6.1 Sol,
+   * GPT-5.6 and GPT-5.5 then answered most of a client's requests to change a file
+   * with "Chat mode can't edit `config.json`" or the like, and its Opus 4.8 most of
+   * those that take a command with "I can't run terminal commands". Without it they
+   * write the client's tool block (docs/hypotheses.md §78 F236, F242). But without
+   * it, and without tools, the agent takes a request to write a text for an edit of
+   * the open document, and asks the client to begin one (F243).
+   */
+  chatMode?: false;
+  /** Tokens (o200k) one turn on it has been seen to carry, in the mode its turns go in; absent when not measured. */
+  window?: number;
+}
+
+/** What an Office app's pane sends that is the app's own. */
+export interface OfficeAgentApp {
+  /** The backend's name in a model ID, for example `word`. */
+  backend: string;
+  /** The app's name as its pane writes it: the AppContext's `app`, the permission check's `agentId` (`Word`). */
+  name: string;
+  /** The app's AugLoop session: its client metadata, flights and annotations. */
+  client: AugLoopClient;
+  /** The models its picker offers, and the ones the proxy sends on its own. */
+  models: readonly OfficeAgentModel[];
+  /** The chat signal's AppContext fields that are the app's own. */
+  context: {
+    clientSurface: string;
+    /** The pane's mode in which the agent answers in chat and edits no document. */
+    interactionMode: string;
+    /** What the pane says its client can show. */
+    clientFeatures: readonly string[];
+  };
+  /** What each function the agent asks the client to run is answered with, by `<namespace>.<functionName>`. */
+  functions: Readonly<Record<string, string>>;
+}
+
+/** The picker's first entry: the server chooses the model, and the model contract has no entry for it. */
+const AUTO = "Auto";
+
+/**
+ * An app's entry for a model: by the proxy's name for it, or by the ID its
+ * turns send. Any other name goes to the agent as `selectedModel` itself, so a
+ * probe can send an ID the table doesn't have.
+ */
+export function officeAgentModelFor(app: OfficeAgentApp, model: string): OfficeAgentModel {
+  const id = model.trim();
+  const known = app.models.find((m) => m.base === id.toLowerCase() || m.selectedModel.toLowerCase() === id.toLowerCase());
+  if (known) return known;
+  return { base: id, selectedModel: id, label: id, family: /claude|opus|sonnet|fable|anthropic/i.test(id) ? "Claude" : "GPT", listed: false };
+}
+
+/** The levels the OfficeAgent workflow takes as `reasoningEffort`, lowest first. */
+const EFFORTS: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * The reasoning level a turn is sent with: the request's `reasoning_effort`
+ * when it is one of the workflow's levels (`minimal` as `low`, and Codex's
+ * `ultra`, its level above `max`, as `max`), else the entry's own; undefined
+ * when neither names one, and the turn then goes without a level. A level
+ * below the entry's lowest (`minEffort`) goes as that one.
+ */
+export function officeAgentEffort(model: OfficeAgentModel, requested: string | undefined): string | undefined {
+  const e = requested?.trim().toLowerCase();
+  const asked = e === "minimal" ? "low" : e === "ultra" ? "max" : e;
+  if (!asked || !EFFORTS.includes(asked)) return model.effort;
+  return model.minEffort && EFFORTS.indexOf(asked) < EFFORTS.indexOf(model.minEffort) ? model.minEffort : asked;
+}
+
+// The pane's picker gives an entry one level and no list of the levels the
+// entry takes. A turn at a level its entry doesn't take ends in the agent's
+// generic failure 6 s later (Word's GPT-6.2 Sol at `none`, 2026-12-21,
+// docs/hypotheses.md §78), and that failed turn took no unit of the allowance.
+// So a level is remembered once a short turn failed that way with it, and the
+// entry's turns go with the entry's own level in its place for a while: a
+// request that is sent again after the failure is the first.
+
+/** How long a level that an entry's turn failed with is left out of its turns. */
+const EFFORT_REFUSAL_MS = 3_600_000;
+/** The generic failure of a turn at least this long isn't taken as a refused level: the turn can be too long for the model. */
+export const OFFICE_AGENT_LONG_TURN_CHARS = 1_000_000;
+/** Until when each level is left out, by `<backend>:<model ID>:<level>`: one process serves one account. */
+const refusedEfforts = new Map<string, number>();
+
+/** Forget the levels that turns failed with (tests). */
+export function resetOfficeAgentEfforts(): void {
+  refusedEfforts.clear();
+}
+
+function effortRefused(app: OfficeAgentApp, model: OfficeAgentModel, level: string): boolean {
+  const key = `${app.backend}:${model.selectedModel}:${level}`;
+  const until = refusedEfforts.get(key);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  refusedEfforts.delete(key);
+  return false;
+}
+
+/** The level a turn on `model` goes with: the request's (officeAgentEffort), or the entry's own in place of one its turns failed with. */
+function turnEffort(app: OfficeAgentApp, model: OfficeAgentModel, requested: string | undefined): string | undefined {
+  const asked = officeAgentEffort(model, requested);
+  return asked && asked !== model.effort && effortRefused(app, model, asked) ? model.effort : asked;
+}
+
+// --- Signals -------------------------------------------------------------------------
+
+/**
+ * The body of the chat signal for one turn, as an app's pane sends it, in its
+ * Chat mode or without it. Left out of what the pane sends: the open document
+ * (`FileUrl`), its sensitivity label (`xMetadata`), and the tenant's plugins
+ * and the pane's skills (`capabilities`). `enterpriseSearch` goes as `false`:
+ * the pane turns it on, and it would let the agent answer from the user's files
+ * and mail.
+ */
+export function officeAgentChatSignal(app: OfficeAgentApp, o: {
+  query: string;
+  selectedModel: string;
+  effort?: string;
+  requestId: string;
+  /** The server's ID for the conversation; empty on its first turn. */
+  conversationId: string;
+  /** The client's own ID for the conversation, the same on each of its turns. */
+  clientConversationId: string;
+  /** Whether the agent may search the web (the pane's switch; on by default there). */
+  webSearch?: boolean;
+  /** False sends the turn without the pane's Chat mode (OfficeAgentModel.chatMode). */
+  chatMode?: boolean;
+}): Json {
+  const chat = o.chatMode !== false;
+  return {
+    conversationId: o.conversationId,
+    clientConversationId: o.clientConversationId,
+    requestId: o.requestId,
+    content: {
+      messageType: "Chat",
+      query: o.query,
+      messageAnnotations: [{
+        id: "app-context",
+        messageAnnotationType: "AppContext",
+        text: "",
+        messageAnnotationSource: "ClientAnnotated",
+        messageAnnotationMetadata: {
+          app: app.name,
+          selectedModel: o.selectedModel,
+          clientSurface: app.context.clientSurface,
+          inferenceMode: "standard",
+          ...(o.effort ? { reasoningEffort: o.effort } : {}),
+          webSearch: o.webSearch !== false,
+          enterpriseSearch: false,
+          isAgentInChatMode: chat,
+          ...(chat ? { interactionMode: app.context.interactionMode } : {}),
+          source: ["keyboard"],
+          clientFeatures: [...app.context.clientFeatures],
+          isConversationHandoff: false,
+        },
+      }],
+      H_: typeHeader(`${AGENT}OfficeAgentMessage`, [`${AGENT}OfficeAgentRequest`]),
+    },
+    capabilities: { skills: [], connectors: [], plugins: [], "vertical-app": [] },
+    isNewConversation: !o.conversationId,
+    isAgentInChatMode: chat,
+  };
+}
+
+// --- The answer -----------------------------------------------------------------------
+
+type TurnResult = { value: string; errorCode?: string; message?: string };
+
+/**
+ * What a message's `completed` annotation adds to its pieces (the texts of its
+ * `working` annotations, joined): nothing when its text is the message again,
+ * the rest of the message when its text is that rest and then the whole message
+ * again, null when it is neither. The texts are compared without their
+ * whitespace, because the repeat can lack some of the spaces that the pieces
+ * have (`count!= 1` for `count != 1`): it did in 55 of 718 replies on 2026-12-21
+ * and 22, and in 185 of 849 on 2026-12-23. The pieces and the rest keep the
+ * model's own.
+ */
+export function restOfMessage(pieces: string, completed: string): string | null {
+  const all = completed.replace(/\s+/g, "");
+  const sent = pieces.replace(/\s+/g, "");
+  if (all === sent) return "";
+  const n = (all.length - sent.length) / 2;
+  if (!Number.isInteger(n) || n <= 0 || all !== all.slice(0, n) + sent + all.slice(0, n)) return null;
+  // The rest ends with its n-th character that isn't whitespace.
+  let seen = 0;
+  for (let i = 0; i < completed.length; i++) {
+    if (!/\s/.test(completed[i]!) && ++seen === n) return completed.slice(0, i + 1);
+  }
+  return null;
+}
+
+/**
+ * A `ChainOfThought` annotation's text: a JSON object with a string `headerText`
+ * and a `text`. Null for any other text, which is taken as it is.
+ */
+export function parseThought(raw: string): { header: string; text: string } | null {
+  if (!raw.trimStart().startsWith("{")) return null;
+  try {
+    const v = JSON.parse(raw);
+    if (typeof v?.headerText !== "string") return null;
+    return { header: v.headerText.trim(), text: typeof v.text === "string" ? v.text : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** The status of the agent's generic failure: `Disengaged` with "Something went wrong. Please try again in a moment or start a new chat." */
+const GENERIC_FAILURE = "AgentDisengaged";
+
+/** The account's own throttle, which its turns on the `chat` backend are under too (turn-budget.ts). */
+export const OFFICE_AGENT_USER_THROTTLED = "error_user_throttled";
+/** The statuses that end a turn with a throttle: the account's, a scenario's or a model's. Only the account's has been seen (2026-12-21 to 23). */
+const THROTTLED = /^error_(?:throttled|user_throttled|scenario_throttled|llm_scenario_throttled|rdx_throttled|metering_enterprise_model_capacity_throttled|metering_enterprise_at_capacity)$/;
+
+/**
+ * A turn's result for a `responseStatus` of the OfficeAgent workflow. `complete` is
+ * `Success`, a throttle `Throttled`, a refusal by the service's policy
+ * `Disengaged`, used-up credits `Forbidden`, and anything else `InternalError`,
+ * which the handler sends once more in a fresh conversation. On the `chat` backend
+ * no turn's result has the values `Disengaged` and `Forbidden`.
+ */
+export function resultOfStatus(app: OfficeAgentApp, status: string, message?: string): TurnResult {
+  if (status === "complete") return { value: "Success" };
+  const detail = message ? { message } : {};
+  if (THROTTLED.test(status)) return { value: "Throttled", errorCode: status, message: message ?? `${app.name}'s agent answered ${status}.` };
+  if (status === "error_metering_consumer_credits_exhausted") return { value: "Forbidden", errorCode: status, message: `The credits for ${app.name}'s agent are used up (error_metering_consumer_credits_exhausted).` };
+  if (/^error_(?:rai|dlp)_policy/.test(status)) return { value: "Disengaged", errorCode: status, ...detail };
+  return { value: "InternalError", errorCode: status || "no_status", ...detail };
+}
+
+/** A used-up allowance in words, from the server's fields: "40 of 40 turns for the day". */
+function allowanceText(r: Json): string {
+  const period = r.limitingPeriod === "weekly" ? "week" : r.limitingPeriod === "monthly" ? "month" : "day";
+  const unit = r.allowanceType === "credits" ? "credits" : "turns";
+  const counts = typeof r.usedAllowance === "number" && typeof r.totalAllowance === "number" ? `${r.usedAllowance} of ${r.totalAllowance} ${unit} ` : "";
+  return `${counts}for the ${period}`;
+}
+
+/**
+ * What an `OfficeAgentModelSelectionAdjustedAnnotation` means for the turn it
+ * comes on. The server sends one when another model would answer in place of
+ * the one asked for (`effectiveSelection` names it: `auto`), and as a warning
+ * before an allowance runs out (`effectiveSelection: "unchanged"`), which is
+ * null here. A used-up turn allowance ends the turn `OutOfCredits`, as a used-up
+ * priority access does on the `chat` backend, and a model billed by credits that
+ * the account can't pay with ends it `Forbidden`.
+ */
+export function adjustmentResult(app: OfficeAgentApp, b: Json): TurnResult | null {
+  const effective = typeof b.effectiveSelection === "string" ? b.effectiveSelection : "";
+  if (!effective || effective === "unchanged") return null;
+  const requested = typeof b.requestedModelId === "string" && b.requestedModelId ? b.requestedModelId : "the model asked for";
+  const reason = typeof b.reason === "string" && b.reason ? b.reason : "model_selection_adjusted";
+  if (reason === "billing_access_denied" || reason === "credit_exhausted") {
+    return { value: "Forbidden", errorCode: reason, message: `M365 bills ${app.name}'s ${requested} by Copilot credits, and the signed-in account can't pay with them (${reason}); the server would have answered with ${effective}.` };
+  }
+  if (b.allowanceType === "turn" || /turn_limit$/.test(reason)) {
+    return { value: "OutOfCredits", errorCode: reason, message: `${app.name}'s allowance for ${requested} is used up: ${allowanceText(b)} (${reason}); the server would have answered with ${effective}.` };
+  }
+  return { value: "InternalError", errorCode: reason, message: `${app.name}'s agent would have answered with ${effective} in place of ${requested} (${reason}).` };
+}
+
+/** The items a message's operations carry. */
+function itemsOf(m: Json): Json[] {
+  return (Array.isArray(m.ops) ? m.ops : []).flatMap((o: Json) => (Array.isArray(o?.items) ? o.items : []));
+}
+
+/** The bodies of the items a message's operations carry. */
+function itemBodies(m: Json): Json[] {
+  return itemsOf(m).map((i: Json) => i?.body ?? {});
+}
+
+// --- One turn's stream ------------------------------------------------------------------
+
+/**
+ * How long a turn waits for the agent's first annotation, from its signal or from
+ * the last time that its session was connected to again. It came 1.0 to 36 s after
+ * the signal on 505 first turns of a conversation on 2026-12-21 and 22 (median
+ * 2.9 s, 90% within 3.7 s), and 1.3 to 35 s on 408 turns of 2026-12-23 (median
+ * 3.0 s, 90% within 3.6 s). On 12 more turns, whose sessions had taken the signal,
+ * none came in the time waited, 5 minutes once and this long on the others
+ * (docs/hypotheses.md §78 F233). Past this the turn is sent again on a new session,
+ * FIRST_ANSWER_SENDS times in all. The cancel of a turn that is stopped before that
+ * annotation waits as long for it, since the server ignores an earlier one
+ * (AugLoopConnection.cancelSignal).
+ */
+const FIRST_ANSWER_MS = 60_000;
+const FIRST_ANSWER_SENDS = 2;
+/**
+ * The apology an app's pane answers by sending the turn's signal again, once,
+ * when nothing of the turn has come yet. One came 10.5 s after a turn's signal
+ * on 2026-12-21, and the turn sent again was answered (docs/hypotheses.md §78).
+ */
+const APOLOGY_SENT_AGAIN = "NetworkError";
+/**
+ * A turn with no frame from the agent for this long is given up, and its signal
+ * cancelled. A model whose reply comes in one piece sends nothing while it
+ * works: 87 s for a reply of 28,892 characters, 422 s for a logic puzzle on
+ * Word's `Opus5`, and between 15 and 25 minutes for that puzzle on `Opus48`
+ * (docs/hypotheses.md §78). A turn of one sentence on `Auto` once had nothing
+ * for 221 s, and was then answered (F233). A model can work longer than that,
+ * so the limit is hours: a client that stops waiting ends the turn before it,
+ * and the service has a timeout of its own (`error_workflow_timeout`).
+ */
+const TURN_SILENCE_MS = 3 * 3_600_000;
+/**
+ * After the proxy's cancel the agent sends `canceled`, and then a `Progress` of
+ * `contentType: "ConversationReady"` (0.25 s and 0.4 s after it, §78); wait this
+ * long for each. After a cancel at the turn's first annotation came neither, but
+ * an apology, up to 5 s later: the stream then ends without it.
+ */
+const CANCEL_GRACE_MS = 3_000;
+
+/** One turn of an app's agent as the CopilotStream that a turn of the `chat` backend is. */
+class OfficeAgentTurn implements CopilotStream {
+  images: CapturedImage[] = [];
+  throttle = null;
+  scores = null;
+  metering = null;
+  credits = null;
+  apology = false;
+  contentOrigin: string | null = null;
+  messageType: string | null = null;
+  messageId: string | null = null;
+  turnCount: number | null = null;
+  turnState: string | null = null;
+  result: TurnResult | null = null;
+  reasoning = "";
+  conversationLost = false;
+
+  /** The answer so far: the messages before the current one, and the current one's pieces. */
+  private base = "";
+  private pieces = "";
+  private currentMessage: string | null = null;
+  /** The reasoning step whose pieces are still coming, and the whole steps seen. */
+  private stepId: string | null = null;
+  private readonly steps = new Set<string>();
+  /** The entries of the turn's ChainOfActions, by segment and ID: each one's type, and how much of its thought is in `reasoning`. */
+  private readonly entries = new Map<string, { type: string; shown: string }>();
+  private emitted = "";
+  private queue: string[] = [];
+  private waiting: { resolve: (r: IteratorResult<string>) => void; reject: (e: Error) => void } | null = null;
+  private done = false;
+  private error: Error | null = null;
+
+  constructor(private readonly onReasoning?: (delta: string) => void) {}
+
+  /** The answer as the model wrote it, without the whitespace at its end. */
+  get fullText(): string {
+    return (this.base + this.pieces).trimEnd();
+  }
+
+  get hasContent(): boolean {
+    return this.fullText.length > 0;
+  }
+
+  get finished(): boolean {
+    return this.done;
+  }
+
+  /** One `Chat` annotation's text: a `working` one's is the next piece of its message, a `completed` one's ends it. */
+  chat(text: string, status: string, messageId: string | null): void {
+    if (messageId !== this.currentMessage) {
+      if (this.pieces.trim()) this.base = `${(this.base + this.pieces).replace(/\s+$/, "")}\n\n`;
+      this.pieces = "";
+      this.currentMessage = messageId;
+    }
+    if (status === "working") this.pieces += text;
+    // No piece came: the text is the whole message, or, for one that begins with `[^`, before which the pieces stop, that message twice.
+    else if (!this.pieces.trim()) this.pieces = (/^\s*\[\^/.test(text) ? restOfMessage("", text) : null) ?? text;
+    else {
+      const rest = restOfMessage(this.pieces, text);
+      if (rest !== null) this.pieces += rest;
+      else {
+        log.info(`The completed text (${text.length} chars) is neither the message's pieces (${this.pieces.length} chars) again nor its rest and the message — keeping the longer`);
+        if (text.length > this.pieces.length) this.pieces = text;
+      }
+    }
+    this.flush();
+  }
+
+  /** One `ChainOfThought` annotation. Those with one `messageId` are pieces of one step. */
+  thought(raw: string, id: string): void {
+    const parsed = parseThought(raw);
+    const text = parsed ? parsed.text : raw;
+    // An annotation with the last step's ID carries the next piece of that step.
+    if (id && id === this.stepId) {
+      this.addReasoning(text);
+      return;
+    }
+    // One without an ID is a whole step, and one already shown is left out.
+    if (!id) {
+      if (this.steps.has(raw)) return;
+      this.steps.add(raw);
+    }
+    this.stepId = id || null;
+    const body = id ? text.trimStart() : text.trim();
+    const step = parsed?.header ? (body ? `**${parsed.header}**\n\n${body}` : `**${parsed.header}**`) : body;
+    if (step) this.addReasoning(this.reasoning ? `\n\n${step}` : step);
+  }
+
+  /**
+   * One `ChainOfActions` annotation: a JSON object whose `upserts` each carry
+   * fields of one entity, to be merged by the entity's ID with those that came
+   * before. An entry of `entryType: "thought"` carries the model's reasoning
+   * in `thought`, whole so far in each upsert that has the field; its
+   * `headerText` ("Thinking") is the server's and is left out. The other
+   * entities describe the agent's own steps (a search, a document read) and
+   * carry no text of the model's.
+   */
+  actions(raw: string): void {
+    let v: Json;
+    try { v = JSON.parse(raw); } catch { return; }
+    if (!v || !Array.isArray(v.upserts)) return;
+    const segment = typeof v.segmentId === "string" ? v.segmentId : "";
+    for (const u of v.upserts) {
+      if (typeof u?.id !== "string" || typeof u.data !== "string") continue;
+      let data: Json;
+      try { data = JSON.parse(u.data); } catch { continue; }
+      if (!data || typeof data !== "object") continue;
+      const key = `${segment}\u0000${u.id}`;
+      const entry = this.entries.get(key) ?? { type: "", shown: "" };
+      this.entries.set(key, entry);
+      if (typeof data.entryType === "string") entry.type = data.entryType;
+      const text = typeof data.thought === "string" ? data.thought : typeof data.text === "string" ? data.text : null;
+      if (entry.type !== "thought" || text === null || !text.startsWith(entry.shown)) continue;
+      const delta = text.slice(entry.shown.length);
+      if (!delta) continue;
+      // An entry's first text starts a new paragraph of the reasoning.
+      this.addReasoning(!entry.shown && this.reasoning ? `\n\n${delta}` : delta);
+      entry.shown = text;
+    }
+  }
+
+  private addReasoning(delta: string): void {
+    if (!delta) return;
+    this.reasoning += delta;
+    try { this.onReasoning?.(delta); } catch {}
+  }
+
+  /** Stream what the answer has gained: the text is only ever extended. */
+  private flush(): void {
+    const text = this.fullText;
+    if (text.length <= this.emitted.length || !text.startsWith(this.emitted)) return;
+    const delta = text.slice(this.emitted.length);
+    this.emitted = text;
+    if (this.waiting) {
+      const w = this.waiting;
+      this.waiting = null;
+      w.resolve({ value: delta, done: false });
+    } else this.queue.push(delta);
+  }
+
+  /** Remove what the turn wrote: another model's answer, or a failed turn's. */
+  discard(): void {
+    this.base = "";
+    this.pieces = "";
+  }
+
+  finish(err?: Error): void {
+    if (this.done) return;
+    if (!err) this.flush();
+    this.done = true;
+    if (err) this.error = err;
+    if (this.waiting) {
+      const w = this.waiting;
+      this.waiting = null;
+      if (err) w.reject(err); else w.resolve({ value: undefined as never, done: true });
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<string> {
+    return {
+      next: (): Promise<IteratorResult<string>> => {
+        if (this.queue.length) return Promise.resolve({ value: this.queue.shift()!, done: false });
+        if (this.error) return Promise.reject(this.error);
+        if (this.done) return Promise.resolve({ value: undefined as never, done: true });
+        return new Promise((resolve, reject) => { this.waiting = { resolve, reject }; });
+      },
+    };
+  }
+}
+
+// --- The session --------------------------------------------------------------------------
+
+export interface OfficeAgentSessionOptions {
+  /** A token for AugLoop (AUGLOOP_SCOPE). Defaults to getTokenForScope. */
+  getToken?: () => Promise<string>;
+  /** How long a turn waits for the agent's first annotation before it is sent again on a new session (default 60 s). */
+  firstAnswerMs?: number;
+  /** After how long without a frame a turn that was answered is given up (default 3 hours). */
+  turnSilenceMs?: number;
+  /** The session's client, for a probe that sends other flights. Default: the app's. */
+  client?: AugLoopClient;
+  /** Whether the agent may search the web, as the pane's switch sets it. Default: on. */
+  webSearch?: boolean;
+  /** Fields to add to each chat signal's body: for a probe of what the server reads there. */
+  signalFields?: Json;
+  /** The server's ID of a conversation to go on with, in place of a new one: for a probe. */
+  conversationId?: string;
+  /** Every frame of the session's connections, without its tokens: for probes that keep them. */
+  onFrame?: (dir: "send" | "recv", frame: string) => void;
+}
+
+/**
+ * A conversation with an Office app's Copilot agent, driven like the `chat`
+ * backend's ModelSession: string in, stream out, the history kept on the server.
+ */
+export class OfficeAgentSession implements TurnSession {
+  readonly sessionId: string = randomUUID();
+  private readonly opts: OfficeAgentSessionOptions;
+  /** The proxy's own ID for the conversation: the signal's `clientConversationId`. */
+  private clientId: string = randomUUID();
+  /** The server's ID for it, from its first answer on. */
+  private serverId = "";
+  private connection: AugLoopConnection | null = null;
+  private turns = 0;
+  /** Turns go one at a time: each waits for the one before it to end. */
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    readonly app: OfficeAgentApp,
+    options: OfficeAgentSessionOptions = {},
+  ) {
+    this.opts = options;
+    if (options.conversationId) this.serverId = options.conversationId;
+  }
+
+  /** The proxy's ID for the current conversation. */
+  get conversationId(): string {
+    return this.clientId;
+  }
+
+  /** The server's ID for the current conversation; empty until its first turn is answered. */
+  get serverConversationId(): string {
+    return this.serverId;
+  }
+
+  /** Turns sent in the current conversation. */
+  get turnCount(): number {
+    return this.turns;
+  }
+
+  /** Begin another conversation. For between turns: a turn that is going on would set its own conversation's ID again (follow). */
+  newConversation(): void {
+    this.clientId = randomUUID();
+    this.serverId = "";
+    this.turns = 0;
+  }
+
+  reset(): void {}
+
+  async refreshAgent(): Promise<boolean> {
+    return false;
+  }
+
+  /** The pool is removing this conversation. */
+  close(): void {
+    const c = this.connection;
+    this.connection = null; // first: a turn that hasn't begun is sent again when its connection closes by itself
+    c?.close();
+  }
+
+  private async connect(signal?: AbortSignal): Promise<AugLoopConnection> {
+    const c = this.connection;
+    // A reconnect needs the session's anonymous token, which lasts a day: past it, a new session. The
+    // same once its Entra ID token has run out, which its refreshes then have failed to replace.
+    if (c?.alive && !c.anonymousTokenExpiresWithin(10 * 60_000) && Date.now() < c.tokenExpiresAt) return c;
+    c?.close();
+    const opened = await AugLoopConnection.open({ client: this.opts.client ?? this.app.client, getToken: this.opts.getToken, signal, onFrame: this.opts.onFrame });
+    this.connection = opened;
+    this.askPermissions(opened);
+    return opened;
+  }
+
+  /** Ask what the account may use, as the pane does when it opens. The answer goes to the log, where it can explain a refusal. */
+  private askPermissions(c: AugLoopConnection): void {
+    const requestId = randomUUID();
+    const unlisten = c.listen((m) => {
+      if (m.annotationType !== PERMISSIONS) return;
+      const body = itemBodies(m).find((b) => b.requestId === requestId);
+      if (!body) return;
+      unlisten();
+      const flags = Object.entries(body).filter(([k, v]) => typeof v === "boolean" && k.startsWith("is")).map(([k, v]) => `${k}=${v}`).join(", ");
+      log.info(`${this.app.name}'s agent, the account's permissions: ${flags || "none named"}`);
+    }, () => unlisten());
+    try {
+      c.signal(PERMISSIONS_SIGNAL, SIGNAL_BASES, { requestId, xMetadata: { agentId: this.app.name } }, requestId);
+    } catch {
+      unlisten();
+    }
+  }
+
+  /** `waitForBudget` waits until the account's turn budget can afford one more turn: the turn may be sent a second time (sendAgain). */
+  async run(
+    text: string,
+    model: string = AUTO,
+    signal?: AbortSignal,
+    _useAgent?: boolean,
+    images: string[] = [],
+    waitForBudget: () => Promise<{ waitedMs: number }> = () => awaitTurnBudget({ signal }),
+    turn: TurnOptions = {},
+  ): Promise<CopilotStream> {
+    if (images.length > 0) {
+      text += `\n\n(Note: ${images.length === 1 ? "an attached file" : `${images.length} attached files`} could not be passed on: this backend doesn't take attachments. Don't describe ${images.length === 1 ? "it" : "them"}; say ${images.length === 1 ? "it" : "they"} didn't arrive.)`;
+    }
+    let release!: () => void;
+    const ended = new Promise<void>((r) => { release = r; });
+    const previous = this.chain;
+    this.chain = previous.then(() => ended, () => ended);
+    try {
+      await untilAborted(previous.catch(() => {}), signal);
+      return await this.startTurn(text, officeAgentModelFor(this.app, model), signal, waitForBudget, turn, release);
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
+  private async startTurn(
+    text: string,
+    model: OfficeAgentModel,
+    signal: AbortSignal | undefined,
+    waitForBudget: () => Promise<{ waitedMs: number }>,
+    turn: TurnOptions,
+    release: () => void,
+  ): Promise<CopilotStream> {
+    const app = this.app;
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const effort = turnEffort(app, model, turn.reasoningEffort);
+    let c = await this.connect(signal);
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+    const n = this.turns++;
+    log.info(`${app.name} turn ${n}: selectedModel=${model.selectedModel}${effort ? `, reasoningEffort=${effort}` : ""}, cid=${this.serverId || "new"}, text=${JSON.stringify(trunc(text, 200))} (${text.length} chars)`);
+    recordTurn(); // what that line is to the turn budget (turn-budget.ts)
+
+    const out = new OfficeAgentTurn(turn.onReasoning);
+    out.turnCount = this.turns;
+    out.contentOrigin = `${app.name}/${model.selectedModel}`;
+
+    const firstAnswerMs = this.opts.firstAnswerMs ?? FIRST_ANSWER_MS;
+    const turnSilenceMs = this.opts.turnSilenceMs ?? TURN_SILENCE_MS;
+    // What changes when the turn is sent again.
+    let requestId = "";
+    let signalItem = "";
+    let signalMessage = "";
+    let sentAt = Date.now();
+    /** How many sessions the turn has gone to. */
+    let sessions = 1;
+    let resending = false;
+    /** The turn's signal has been sent again after an apology (APOLOGY_SENT_AGAIN). */
+    let sentAfterApology = false;
+    let unlisten = () => {};
+    let letGo = () => {};
+    /** The items of the session already read, by ID and sequence number. */
+    const seenItems = new Set<string>();
+    /** The agent has sent something for this turn's request. */
+    let answered = false;
+    let lastFrame = Date.now();
+    let stopped = false;
+    /** The turn is stopped, and its cancel waits for its first annotation. */
+    let cancelDue = false;
+    /** The agent has said the conversation takes its next turn (after a stop). */
+    let ready = false;
+
+    const finish = (err?: Error) => {
+      if (out.finished) return;
+      clearInterval(watch);
+      letGo();
+      unlisten();
+      signal?.removeEventListener("abort", onAbort);
+      if (!out.turnState) out.turnState = out.result?.value === "Success" ? "Completed" : "Failed";
+      const status = out.result?.value ?? (err ? `error: ${err.message}` : stopped ? "stopped" : "no result");
+      log.info(`${app.name} turn ${n} ended: ${status}${out.result?.errorCode ? ` (${out.result.errorCode})` : ""}, ${out.fullText.length} chars${out.reasoning ? `, reasoning ${out.reasoning.length} chars` : ""}`);
+      out.finish(err);
+      // A stopped turn's conversation takes the next turn once the agent says it is ready.
+      if (stopped && !ready && c.alive) {
+        const request = requestId;
+        const timer = setTimeout(() => { stopListening(); release(); }, CANCEL_GRACE_MS);
+        timer.unref?.();
+        const stopListening = c.listen((m) => {
+          if (m.annotationType !== ANSWER || !itemBodies(m).some((b) => b.requestId === request && b.content?.contentType === "ConversationReady")) return;
+          clearTimeout(timer);
+          stopListening();
+          release();
+        }, () => { clearTimeout(timer); release(); });
+      } else release();
+    };
+
+    const cancel = () => {
+      stopped = true;
+      cancelDue = false;
+      try { c.cancelSignal(SIGNAL, signalItem); } catch {}
+    };
+
+    /** Cancel the turn and end its stream: when the agent says it has stopped, or CANCEL_GRACE_MS later. */
+    const stop = () => {
+      cancel();
+      setTimeout(() => finish(), CANCEL_GRACE_MS).unref?.();
+    };
+
+    const onAbort = () => {
+      if (stopped || out.finished) return;
+      log.info(`Request aborted — stopping ${app.name} turn ${n}`);
+      stopped = true;
+      if (c.withdraw(signalMessage)) ready = true; // it still waited for a new socket: the server has nothing of the turn
+      if (ready || resending) finish(); // resending: the signal sent first is given up already, and no other has gone
+      else if (answered) stop();
+      else cancelDue = true;
+    };
+
+    /** The agent sent something for the turn. */
+    const heard = () => {
+      answered = true;
+      lastFrame = Date.now();
+      if (cancelDue) stop();
+    };
+
+    const end = (result: TurnResult, messageType: string | null = null) => {
+      if (result.errorCode === OFFICE_AGENT_USER_THROTTLED) recordThrottle();
+      out.result = result;
+      if (messageType) out.messageType = messageType;
+      if (result.value !== "Success") out.discard();
+      finish();
+    };
+
+    /**
+     * Take the conversation ID the server names. Another one than the turn was sent
+     * into means that the turn is the first of a new conversation, read without the
+     * history. The server hasn't been seen to do that: it answered an ID it doesn't
+     * have under that ID, without history, and nothing in the annotations said so
+     * (docs/hypotheses.md §78 F232).
+     */
+    const follow = (id: unknown) => {
+      if (typeof id !== "string" || !id) return;
+      if (id === this.serverId) return;
+      const lost = !!this.serverId;
+      if (lost) log.info(`${app.name}'s agent answered turn ${n} in conversation ${id}, not in ${this.serverId}: it no longer has that one`);
+      this.serverId = id;
+      if (!lost || out.conversationLost) return;
+      out.conversationLost = true;
+      // Known from the turn's first annotation, before the model has answered:
+      // the caller can stop the turn there and send the history instead.
+      try { turn.onConversationLost?.(); } catch (e) { log.error("onConversationLost failed:", (e as Error).message); }
+    };
+
+    const onAnswer = (b: Json) => {
+      follow(b.conversationId);
+      const content: Json = b.content ?? {};
+      const status: string = typeof content.status === "string" ? content.status : "";
+      const type: string = content.messageType ?? "";
+      if (type === "Progress" && content.contentType === "ConversationReady") {
+        ready = true;
+        return;
+      }
+      if (type === "Progress" && content.contentType === "ChainOfThought" && typeof content.text === "string" && content.text) {
+        out.thought(content.text, typeof content.messageId === "string" ? content.messageId.trim() : "");
+        return;
+      }
+      if (type === "Progress" && content.contentType === "ChainOfActions" && typeof content.text === "string") {
+        out.actions(content.text);
+        return;
+      }
+      if (type === "Disengaged") {
+        // The workflow's one shape for a stop, a refusal and a failure: its status says which.
+        // One that the service cancelled by itself has failed: what came of its reply isn't the whole.
+        const why = [content.responseStatus, b.responseStatus, content.errorCode].find((s): s is string => typeof s === "string" && s !== "") ?? "";
+        if (stopped && why !== OFFICE_AGENT_USER_THROTTLED) { finish(); return; } // the turn budget needs to know of a throttle also when nobody waits for the turn
+        const message = typeof content.text === "string" && content.text ? content.text : undefined;
+        const result = why.startsWith("error_") ? resultOfStatus(app, why, message) : { value: "InternalError", errorCode: why || "Disengaged", ...(message ? { message } : {}) };
+        // The generic failure of a short turn that named a level of its own: the entry doesn't take the level.
+        if (why === GENERIC_FAILURE && effort && effort !== model.effort && !out.hasContent && text.length < OFFICE_AGENT_LONG_TURN_CHARS) {
+          refusedEfforts.set(`${app.backend}:${model.selectedModel}:${effort}`, Date.now() + EFFORT_REFUSAL_MS);
+          log.info(`${app.name}'s ${model.selectedModel} failed a turn at reasoningEffort=${effort} (${why}): for ${EFFORT_REFUSAL_MS / 60_000} min its turns go ${model.effort ? `at ${model.effort}` : "without a level"} instead`);
+        }
+        end(result, result.value === "Disengaged" ? "Disengaged" : null);
+        return;
+      }
+      if (type === "RequireHumanInTheLoop") {
+        cancel();
+        end({ value: "InternalError", errorCode: "RequireHumanInTheLoop", message: `${app.name}'s agent asked for an approval, which the proxy can't give.` });
+        return;
+      }
+      if (type === "Chat" && (status === "working" || status === "completed") && typeof content.text === "string" && content.text) {
+        out.chat(content.text, status, typeof content.messageId === "string" ? content.messageId : null);
+      }
+      if (type === "Chat" && status === "completed") end({ value: "Success" });
+      else if (status === "failed" || status === "error") end(resultOfStatus(app, typeof content.responseStatus === "string" ? content.responseStatus : status, typeof content.text === "string" ? content.text : undefined));
+    };
+
+    const onMessage = (m: Json) => {
+      if (m.H_?.T_ === `${SESSION_PROTOCOL}ErrorResponse` && m.messageId === signalMessage) {
+        finish(new Error(`AugLoop refused the chat signal: ${m.code ?? ""} ${m.error ?? ""}`.trim()));
+        return;
+      }
+      const at: string = typeof m.annotationType === "string" ? m.annotationType : "";
+      if (!at.startsWith(AGENT)) return;
+      for (const item of itemsOf(m)) {
+        if (out.finished) return; // an item before this one has ended the turn
+        // Each item once. A session connected to again has its annotations
+        // activated again, and the server may then send the ones it has a
+        // second time: a piece read twice would double the reply's text.
+        const b: Json = item?.body ?? {};
+        if (typeof item?.id === "string" && item.id) {
+          const key = `${item.id}:${b.M_?.seq ?? ""}`;
+          if (seenItems.has(key)) continue;
+          seenItems.add(key);
+        }
+        const correlation = b.workflowExecutionCorrelation;
+        // An apology in place of an annotation: the workflow failed the signal it names.
+        if (b.H_?.T_ === APOLOGY) {
+          const path: unknown = b.scopeItemReference?.referencedPath;
+          if (!Array.isArray(path) || path.at(-1) !== signalItem) continue;
+          const reason = apologyReason(b.errorCode);
+          log.info(`AugLoop's workflow failed the chat signal of turn ${n} (${reason}): ${trunc(JSON.stringify(b), 300)}`);
+          if (stopped) { finish(); return; }
+          if (reason === APOLOGY_SENT_AGAIN && !answered && !sentAfterApology) {
+            sentAfterApology = true;
+            void sendAgain("its signal failed before the agent answered", false);
+            return;
+          }
+          answered = true;
+          const message = `AugLoop's workflow for ${app.name}'s agent failed the turn's signal and sent an apology in place of an answer (${reason}).`;
+          end(reason === "WorkflowExecutionThrottled" ? { value: "Throttled", errorCode: `apology_${reason}`, message } : { value: "InternalError", errorCode: `apology_${reason}`, message });
+          return;
+        }
+        if (at === ANSWER) {
+          if (b.requestId !== requestId) continue;
+          heard();
+          onAnswer(b);
+        } else if (at === INVOKE && correlation) {
+          if (b.invokeMetadata?.requestId !== requestId) continue;
+          heard();
+          follow(b.invokeMetadata.conversationId); // a later turn's first annotation is this one
+          const fn = `${b.namespace ?? ""}.${b.functionName ?? ""}`;
+          const known: string | undefined = app.functions[fn];
+          if (known === undefined) log.info(`${app.name}'s agent asked the client to run ${fn} (${trunc(String(b.argumentsJson ?? ""), 200)}) — answered that no document is open`);
+          const content = known ?? `There is no document open here, so ${fn} has nothing to return.`;
+          c.respond(correlation, { items: [{ contentType: "text/plain", content }], H_: typeHeader(`${AGENT}OfficeAgentInvokeFunctionResultResponse`, []) });
+        } else if (at === SET_CLP && correlation) {
+          lastFrame = Date.now();
+          c.respond(correlation, { success: true, H_: typeHeader(`${AGENT}OfficeAgentSetClpResponseObject`, []) });
+        } else if (at === ADJUSTED) {
+          if (b.requestId !== requestId) continue;
+          heard();
+          follow(b.conversationId);
+          log.info(`${app.name}'s agent adjusted the model selection: ${trunc(JSON.stringify(b), 400)}`);
+          const result = adjustmentResult(app, b);
+          if (!result || out.finished) continue;
+          // Another model would answer: stop the turn, as the pane's Stop does, and keep nothing of it.
+          log.info(`${app.name}'s agent would answer with ${b.effectiveSelection} in place of ${model.selectedModel} — stopping the turn`);
+          cancel();
+          end(result);
+        }
+      }
+    };
+
+    /** Send the turn's signal over `connection`, as a request of its own. */
+    const send = (connection: AugLoopConnection) => {
+      // Item IDs are a session's own.
+      if (connection !== c) seenItems.clear();
+      c = connection;
+      letGo = c.hold();
+      requestId = randomUUID();
+      out.messageId = requestId;
+      sentAt = lastFrame = Date.now();
+      unlisten = c.listen(onMessage, () => {
+        // Closed with nothing of the turn answered (a socket that couldn't be
+        // replaced, a session its slice no longer had): the turn goes to a new
+        // session, as after one that stays silent. Not when it was closed (close()).
+        if (!answered && !stopped && !out.finished && sessions < FIRST_ANSWER_SENDS && this.connection === c) {
+          void sendAgain("its connection closed before the agent answered", true);
+          return;
+        }
+        // An error also when part of the reply has come: the caller takes a stream that ends without one for the whole.
+        finish(stopped ? undefined : new Error("The AugLoop connection closed during the turn"));
+      });
+      const sent = c.signal(SIGNAL, SIGNAL_BASES, {
+        ...officeAgentChatSignal(app, {
+          query: text,
+          selectedModel: model.selectedModel,
+          effort,
+          requestId,
+          conversationId: this.serverId,
+          clientConversationId: this.clientId,
+          webSearch: this.opts.webSearch,
+          chatMode: model.chatMode,
+        }),
+        ...this.opts.signalFields,
+      });
+      signalItem = sent.itemId;
+      signalMessage = sent.messageId;
+    };
+
+    /** Close the turn's session, whose agent answers nothing, so that no other turn waits for it. */
+    const dropSession = () => {
+      if (this.connection === c) this.connection = null;
+      c.close();
+    };
+
+    /**
+     * The agent sent nothing for the turn: send it again, on a new session when
+     * `anew`. A session's workflows now and then never answer, though the server
+     * took the signal (docs/hypotheses.md §78). The account's throttle may count
+     * the second signal too, so it waits for the turn budget and is recorded, as
+     * a turn that ModelSession sends again is. Nothing is sent once the request
+     * was aborted meanwhile.
+     */
+    const sendAgain = async (why: string, anew: boolean) => {
+      resending = true;
+      log.info(`Turn ${n} of ${app.name}'s agent: ${why} — sending it again`);
+      unlisten();
+      letGo();
+      unlisten = () => {};
+      letGo = () => {};
+      if (anew) {
+        try { c.cancelSignal(SIGNAL, signalItem); } catch {}
+        dropSession();
+        sessions++;
+      }
+      try {
+        await waitForBudget();
+        const next = await this.connect(signal);
+        if (out.finished) return;
+        log.info(`${app.name} turn ${n}: sent again${anew ? " on a new session" : ""}`);
+        recordTurn();
+        send(next);
+      } catch (err: any) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        resending = false;
+      }
+    };
+
+    // A turn given up is cancelled first, as the pane cancels the signal it stops
+    // waiting for: the agent would otherwise go on with a turn nobody reads.
+    const giveUp = (why: string) => {
+      cancel();
+      finish(new Error(why));
+    };
+
+    const watch = setInterval(() => {
+      if (out.finished || resending) return;
+      // The wait begins again on a new socket: without one nothing that the agent sends can arrive.
+      const since = answered ? null : c.connectedSince;
+      if (since !== null && Date.now() - Math.max(sentAt, since) > firstAnswerMs) {
+        if (!cancelDue && sessions < FIRST_ANSWER_SENDS) {
+          void sendAgain(`nothing came for it in ${Math.round((Date.now() - sentAt) / 1000)} s`, true);
+          return;
+        }
+        if (cancelDue) { cancel(); finish(); }
+        else giveUp(`${app.name}'s agent sent nothing for the turn in ${Math.round(firstAnswerMs / 1000)} s, on ${sessions} sessions`);
+        dropSession();
+        return;
+      }
+      if (Date.now() - lastFrame > turnSilenceMs) {
+        giveUp(`${app.name}'s agent sent nothing for ${Math.round(turnSilenceMs / 60_000)} min`);
+      }
+    }, Math.min(5_000, Math.max(10, Math.floor(Math.min(firstAnswerMs, turnSilenceMs) / 4))));
+    watch.unref?.();
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      send(c);
+    } catch (err: any) {
+      this.turns--;
+      finish(err instanceof Error ? err : new Error(String(err)));
+      throw err;
+    }
+    return out;
+  }
+}

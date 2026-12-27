@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 type Json = Record<string, any>;
 
 const SESSION = "AugLoop_Session_Protocol_";
+const AGENT = "AugLoop_OfficeAgent_";
 
 export interface FakeAugLoop {
   /** The endpoint, for M365_AUGLOOP_URL. */
@@ -175,4 +176,123 @@ export async function fakeAugLoop(): Promise<FakeAugLoop> {
     });
   });
   return fake;
+}
+
+/** One turn of the fake agent: what it sends for a chat signal. */
+export interface FakeTurn {
+  /** Take the signal and send nothing for it, as a session whose workflows don't answer. */
+  silent?: boolean;
+  /** Fail the signal: an apology with this `errorCode` in place of an answer, after the turn's first `Progress` annotation when `begun`. */
+  apology?: { errorCode: number; begun?: boolean };
+  /** The server's ID for the conversation; default: the one the signal names, or `server-conversation-1`. */
+  conversationId?: string;
+  /** Ask the client to run the app's function before answering (as every chat-only turn of Word's agent was seen to). Default true. */
+  readsDocument?: boolean;
+  /** `Progress` annotations sent before the text: `[contentType, text, messageId?]`. */
+  progress?: Array<[contentType: string, text: string, messageId?: string]>;
+  /** The texts of the `working` Chat annotations, in order. */
+  pieces?: string[];
+  /** The `completed` Chat annotation's text; default: the pieces joined. Null sends no `completed`. */
+  completed?: string | null;
+  /** A `Disengaged` message with this `responseStatus`, after `pieces` and in place of the `completed` annotation. `beside` puts the status beside `content`, where the account's throttle comes. */
+  disengaged?: { responseStatus?: string; status?: string; text?: string; beside?: true };
+  /** An OfficeAgentModelSelectionAdjustedAnnotation sent before the text. */
+  adjusted?: Json;
+  /** `Progress` annotations sent after the text and before `completed`. */
+  late?: Array<[contentType: string, text: string, messageId?: string]>;
+}
+
+/**
+ * An Office app's agent on a fake AugLoop: it answers the permissions signal,
+ * and each chat signal with the next of `turns`. `reads` names the function the
+ * agent asks the client to run before it answers.
+ */
+export function fakeOfficeAgent(
+  fake: FakeAugLoop,
+  turns: FakeTurn[],
+  reads: { namespace: string; functionName: string } = { namespace: "testapp", functionName: "read_document" },
+) {
+  const state = {
+    /** The chat signals received, in order. */
+    chats: [] as Json[],
+    /** What the client answered each request to run a function with. */
+    functionResults: [] as Json[],
+    cancelled: [] as string[],
+  };
+  let n = 0;
+  /** The chat signals whose turns have begun, by their items, each with the ID of the conversation that it is answered in. */
+  const begun = new Map<string, Json>();
+  fake.onCancel = (_type, itemId) => {
+    // The service takes one cancel for a signal, and ignores one that comes before the turn's first annotation.
+    const chat = state.cancelled.includes(itemId) ? undefined : begun.get(itemId);
+    state.cancelled.push(itemId);
+    if (chat) fake.annotate(`${AGENT}OfficeAgentAnnotation`, { requestId: chat.requestId, conversationId: chat.conversationId, content: { messageType: "Disengaged", status: "canceled", text: "" }, responseStatus: "error_query_canceled" });
+  };
+  fake.onSignal = (type, body, itemId) => {
+    if (type === `${AGENT}OfficeAgentGetUserPermissionsSignal`) {
+      fake.annotate(`${AGENT}OfficeAgentUserPermissionsAnnotation`, { requestId: body.requestId, isAnthropicAvailable: true, isCopilotWebSearchEnabled: true });
+      return;
+    }
+    if (type !== `${AGENT}OfficeAgentSignal`) return;
+    state.chats.push(body);
+    const turn = turns[n++] ?? { pieces: ["ok"] };
+    if (turn.silent) return;
+    const requestId: string = body.requestId;
+    const conversationId = turn.conversationId ?? (body.conversationId || "server-conversation-1");
+    const answer = (content: Json, beside: Json = {}) => {
+      begun.set(itemId, { ...body, conversationId });
+      fake.annotate(`${AGENT}OfficeAgentAnnotation`, { requestId, conversationId, content, ...beside });
+    };
+    if (turn.apology) {
+      if (turn.apology.begun) answer({ messageType: "Progress", status: "working", text: "" });
+      fake.annotate(`${AGENT}OfficeAgentAnnotation`, {
+        H_: { T_: "AugLoop_Core_Apology", B_: ["AugLoop_Core_Annotation"] },
+        annotationTypeName: `${AGENT}OfficeAgentAnnotation`,
+        errorCode: turn.apology.errorCode,
+        consecutiveFailuresCount: 1,
+        scopeItemReference: { referencedPath: ["Signal", type, itemId] },
+      });
+      return;
+    }
+    const progress = (list: FakeTurn["progress"] = []) => {
+      for (const [contentType, text, messageId] of list) answer({ messageType: "Progress", status: "working", contentType, text, ...(messageId ? { messageId } : {}) });
+    };
+    const reply = () => {
+      if (turn.adjusted) fake.annotate(`${AGENT}OfficeAgentModelSelectionAdjustedAnnotation`, { requestId, conversationId, ...turn.adjusted });
+      progress(turn.progress);
+      const messageId = `final-${n}`;
+      const pieces = turn.pieces ?? [];
+      for (const text of pieces) answer({ messageType: "Chat", status: "working", contentType: "AssistantMessage", messageId, text });
+      if (turn.disengaged) {
+        const { status = "completed", text = "", responseStatus, beside } = turn.disengaged;
+        const why = responseStatus ? { responseStatus } : {};
+        answer({ messageType: "Disengaged", status, text, ...(beside ? {} : why) }, beside ? why : {});
+        return;
+      }
+      progress(turn.late);
+      if (turn.completed !== null) answer({ messageType: "Chat", status: "completed", messageId, text: turn.completed ?? pieces.join("") });
+    };
+    // A conversation's first turn begins with this annotation, a later one with the request for the function.
+    if (!body.conversationId) answer({ messageType: "Progress", status: "working", text: "" });
+    if (turn.readsDocument === false) {
+      reply();
+      return;
+    }
+    fake.onClientResponse = (m) => {
+      state.functionResults.push(m);
+      fake.onClientResponse = () => {};
+      reply();
+    };
+    begun.set(itemId, { ...body, conversationId });
+    fake.annotate(`${AGENT}OfficeAgentInvokeFunctionAnnotation`, {
+      id: `call-${n}`,
+      namespace: reads.namespace,
+      functionName: reads.functionName,
+      argumentsJson: "{}",
+      timeoutMs: 60_000,
+      invokeMetadata: { conversationId, requestId },
+      workflowExecutionCorrelation: { callerMessageId: `caller-${n}`, workflowExecutionId: `execution-${n}` },
+    });
+  };
+  return state;
 }

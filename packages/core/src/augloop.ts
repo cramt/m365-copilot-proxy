@@ -298,6 +298,11 @@ export class AugLoopConnection {
     return !this.closed && (this.reconnecting || this.socket?.ws.readyState === WebSocket.OPEN);
   }
 
+  /** Since when the session has had its present socket: 0 for its first one, null while it has none. */
+  get connectedSince(): number | null {
+    return this.reconnecting || this.socket?.ws.readyState !== WebSocket.OPEN ? null : this.reconnectedAt;
+  }
+
   /** The session's key, once the main endpoint has named it. */
   get sessionKey(): string | null {
     return this.session?.sessionKey ?? null;

@@ -724,7 +724,7 @@ It looks like the gate failing open now and then. The proxy doesn't use it: hamm
 
 **Web UI at 0.** The same refusal text, plus a card "**Upgrade to keep going** — You've reached your daily chat limit. Upgrade your plan to get more Copilot features and usage." with an Upgrade button. The client builds it from the final frame's `result.errorCode` (`TotalTurnDailyLimitUpsell`, behind the flag `enableTotalTurnDailyLimitUpsell`, AAD accounts only). No `MeteringInfo` frame, no `throttling.meteringLimitAlerts`. Adding the web client's opt-in variants `feature.EnableMeteringThrottleChatRequest` and `feature.EnableFreeMSA_AADUser100TurnLimit` to the WS query doesn't change the refusal.
 
-**Not this limit.** `PerUserThrottled` ("We're temporarily unable to respond to this volume of requests") is the thread-rate bucket of hypotheses §24 F58 (~100 turns, refilling ~1.6 a minute, then a ~1 h hold). A turn that M365 refuses itself takes one from it as an answered turn does (hypotheses §78 F237). All 25 occurrences in the study's proxy log came in one burst on 2026-10-14 (11:28–12:01Z). None have come since.
+**Not this limit.** `PerUserThrottled` ("We're temporarily unable to respond to this volume of requests") is the thread-rate bucket of hypotheses §24 F58 (~100 turns, refilling ~1.6 a minute, then a ~1 h hold). A turn that M365 refuses itself takes one from it as an answered turn does, and so does a turn on Word's Copilot agent (§15), which the throttle refuses too (hypotheses §78 F237, F238). All 25 occurrences in the study's proxy log came in one burst on 2026-10-14 (11:28–12:01Z). None have come since.
 
 **Other limits the client knows about** (bundles from 2026-11-22). Upsell reasons: `MaxTotalTurn TotalTurnDailyLimit ReasoningTurnLimit ConversationTurnLimit MaxDailyUsage MaxPromptPerSession MaxCharactersPerQuery MaxOneFileUploadPerPrompt FileSizeLimit MaxGPTImageAnalysis MaxGPTImageAnalysisUpgrade`. Result codes: `TotalTurnDailyQuotaExhausted`, `ReasoningTurnExhausted`, `ConversationTurnLimitReached` (also `turns >= maxTurns` on the conversation), and `creditScenario` values `TotalTurn` and `ImageKnowledge` ("Max GPT Image analysis per account"). The flag `enableFreeAadUser100TurnLimit` adds the variant `feature.EnableFreeMSA_AADUser100TurnLimit`, which suggests a 100-turn per-conversation cap for free AAD users. The study's tenant has the consumptive-billing flags on in its loki config (`PLGSDKConsumptiveBilling`, `EnableConsumptiveBillingCostCommand`, `EnableConsumptiveBillingCreditRequestScenarios`). Whether they are what sets its allowance to 50 is open (hypotheses §61 H61b).
 
@@ -1052,6 +1052,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
 | `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals (§15) |
+| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: a turn's annotations (§15) |
 | `packages/core/src/agent.ts` | Copilot Studio agent create/publish, BAP env discovery |
 | `packages/core/src/schemas.ts` | Zod schemas for SignalR frames & JWT claims |
 | `packages/proxy-lib/src/handler.ts` | OpenAI ↔ M365 translation, `SessionPool`, delta mode, tool-call parsing, one-call-per-turn, empty-response fail-fast |
@@ -1359,9 +1360,12 @@ tiers (hypotheses §48 F136).
 
 The Copilot pane of an Office app for the web doesn't use Chathub. The app's editor holds a session with
 AugLoop, Office's service for in-document features, over one WebSocket, and the pane's agent runs there as
-the OfficeAgent workflow (`AugLoop_OfficeAgent_*`). `packages/core/src/augloop.ts` is the session. Word's web
-client was observed on 2026-12-21 at 06:11Z, in a session with one turn, and the agent was probed on a
-premium account from that day to 2026-12-26 (hypotheses §78).
+the OfficeAgent workflow (`AugLoop_OfficeAgent_*`). `packages/core/src/augloop.ts` is the session, and
+`office-agent.ts` the workflow as any app would use it. Word's web client was observed on 2026-12-21 at
+06:11Z, in a session with one turn, and the agent was probed on a premium account from that day to 2026-12-26
+and on a non-premium one on 2026-12-23 and 26 (hypotheses §78). Where no account is named, what follows was
+seen on a premium account, and what is dated 2026-12-23 or 26 on a premium or a non-premium one (§78 says
+which).
 
 **Token.** Scope `https://augloop.office.com/v2/.default`, which the proxy's MSAL client gets silently
 (`getTokenForScope`). The token is encrypted (five parts, `alg: dir`), so the client reads nothing from it.
@@ -1399,11 +1403,12 @@ items. Word's session sent 176 flights.
   `existingTokenProvisionResponse {tokenType: 1}`, which says the session still has its Entra ID token. When
   the answer lacks that field, the client sends the token again, and `forceReconnect: true` means that the
   session no longer exists. The annotations are activated again, and the server then sends those that came
-  while there was no socket (hypotheses §78 F233). The proxy tries this three times for a session that
-  nothing depends on, with waits of 3 s in all, and ten times while a turn goes on or a message waits, with
-  waits of 2.5 minutes in all. A connect that gets no answer takes 30 s more. The server answers each cancel,
-  and each answer to a workflow's request, with the message's `messageId` (after a median of 0.05 and 0.23
-  s); one that has no answer yet when the socket closes goes again on the new one.
+  while there was no socket (hypotheses §78 F233); the proxy reads each annotation once, by its item's ID and
+  sequence number (`body.M_.seq`). The proxy tries this three times for a session that nothing depends on,
+  with waits of 3 s in all, and ten times while a turn goes on or a message waits, with waits of 2.5 minutes
+  in all. A connect that gets no answer takes 30 s more. The server answers each cancel, and each answer to a
+  workflow's request, with the message's `messageId` (after a median of 0.05 and 0.23 s); one that has no
+  answer yet when the socket closes goes again on the new one.
 - **The Entra ID token is replaced** 4 minutes before it expires (`tokenExpirationSeconds`), with another
   `TokenProvisionMessage`; a token that comes with less than 4 minutes left is asked for again in 30 s, at
   most 3 times. The proxy replaced one 6 minutes into a turn that had begun 10 minutes before its session's
@@ -1435,3 +1440,149 @@ An apology's `errorCode` is a number: 0 `LambdaExecutionUnhandledError`, 1 `Lamb
 `UnexpectedError`, 20 `WorkflowNotActivated`. Seen on 2026-12-21 and 22: 0, 0.8 s after a chat signal with a
 field the workflow doesn't have; 3 twice on one session, 12.4 s after its permissions signal and 10.5 s after
 a chat signal; and 9, 0.05 to 9.3 s after a cancel.
+
+### The OfficeAgent workflow
+
+Its signals have the base types `AugLoop_MicrosoftAiPlugins_PluginFunctionInputSignal` and
+`AugLoop_Signals_Signal`. A client activates six annotation types: `OfficeAgentAnnotation` (with
+apologies), `OfficeAgentInvokeFunctionAnnotation`, `OfficeAgentSetClpAnnotation`,
+`OfficeAgentUserPermissionsAnnotation`, `OfficeAgentGetModelContractAnnotation` and
+`OfficeAgentModelSelectionAdjustedAnnotation`.
+
+**What the account may use.** `OfficeAgentGetUserPermissionsSignal {requestId, xMetadata: {agentId:
+"Word"}}` is answered with an `OfficeAgentUserPermissionsAnnotation`: `isAnthropicAvailable`,
+`isOpenAiSubprocessorAvailable`, `isCopilotWebSearchEnabled`, `isCopilotFileUploadEnabled`,
+`isCopilotFrontierEnabled`, `isEUDataBoundary`, `allowedModelProvidersGuids` and more. The pane asks when
+it opens, and so does each session of the proxy.
+
+**A turn** is one `OfficeAgentSignal`:
+
+```jsonc
+{
+  "conversationId": "",                 // the server's ID, from its first answer on; empty on a first turn
+  "clientConversationId": "<uuid>",     // the client's own, the same on every turn
+  "requestId": "<uuid>",
+  "content": {
+    "messageType": "Chat",
+    "query": "<the message>",
+    "messageAnnotations": [{
+      "id": "app-context", "messageAnnotationType": "AppContext", "text": "",
+      "messageAnnotationSource": "ClientAnnotated",
+      "messageAnnotationMetadata": {
+        "app": "Word", "selectedModel": "Opus55", "clientSurface": "word-user",
+        "inferenceMode": "standard", "reasoningEffort": "medium",        // a level only when one is set
+        "webSearch": true, "enterpriseSearch": false,
+        "isAgentInChatMode": true, "interactionMode": "app_read_only",
+        "source": ["keyboard"],
+        "clientFeatures": ["ChainOfActionsSegmentV1", "ChainOfActionsSearchDetailsV1", "ReviewingChanges"],
+        "isConversationHandoff": false
+      }
+    }],
+    "H_": {"T_": "AugLoop_OfficeAgent_OfficeAgentMessage", "B_": ["AugLoop_OfficeAgent_OfficeAgentRequest"]}
+  },
+  "capabilities": {"skills": [], "connectors": [], "plugins": [], "vertical-app": []},
+  "isNewConversation": true,
+  "isAgentInChatMode": true
+}
+```
+
+The pane also sends the open document (a `FileUrl` annotation), its sensitivity label and timings
+(`xMetadata`), the tenant's plugins and its own skills (`capabilities`), and `enterpriseSearch: true`.
+The proxy sends none of them. `reasoningEffort` takes `none`, `low`, `medium`, `high`, `xhigh` and `max`;
+a turn at a level its model doesn't take ends in the agent's generic failure (below). A signal with a field
+the workflow doesn't have (`excludeFromChatHistory`, tried 2026-12-21) is answered with an apology 0.8 s
+later, and no turn runs.
+
+The answer arrives as annotations that carry the turn's `requestId`, in this order on an ordinary turn:
+
+| annotation | what it carries |
+|---|---|
+| `OfficeAgentAnnotation`, `content: {messageType: "Progress", status: "working", text: ""}` | the first annotation of a conversation's first turn, a median of 2.9 s after the signal on 505 turns of 2026-12-21 and 22 (1.0 to 36 s, 90% within 3.7 s), and the server's `conversationId`. A later turn had none of this kind: the row below was its first, after a median of 2.6 s (194 turns). Over both, the first annotation came after a median of 3.0 s on 408 turns of 2026-12-23 (1.3 to 35 s, 90% within 3.6 s) |
+| `OfficeAgentInvokeFunctionAnnotation` `{id, namespace, functionName, argumentsJson, timeoutMs, invokeMetadata: {conversationId, requestId}, workflowExecutionCorrelation}` | the agent asks the client to run a function of the app. The client answers with an `AugLoop_Session_Protocol_ExecutionCorrelatedClientResponse {workflowExecutionCorrelation, finalResponse: true, content: {items: [{contentType: "text/plain", content}], H_: OfficeAgentInvokeFunctionResultResponse}}`, `messageId: "cst-1-<n>"` |
+| `…content: {messageType: "Progress", contentType: "ChainOfActions", text}` | `text` is JSON: `{version, responseStatus: "streaming" \| "complete", segmentId, rootRequestId, upserts: [{id, parentId?, type: "entry" \| "action" \| "branch", sortIndex, data}]}`. Each upsert's `data` is JSON too, fields to merge into the entity of that `id`. An entry of `entryType: "thought"` carries the model's reasoning in `thought`, whole so far in each upsert that has the field, under `headerText: "Thinking"`. The server changes the text: each run of spaces has become one space, and a path `internal artifact`, so code in it is no longer what the model wrote (hypotheses §78 F240) |
+| `…content: {messageType: "Progress", contentType: "ChainOfThought", text, messageId?}` | another form of the reasoning, seen on turns whose signal had no `clientFeatures`: `text` is JSON `{headerText, text}`; annotations with one `messageId` are pieces of one step |
+| `…content: {messageType: "Chat", status: "working", contentType: "AssistantMessage", messageId: "final-<uuid>", text}` | a piece of the reply. The replies of `Gpt5Slot12`, `GPT6-sol`, `GPT56` and `GPT55` come in many pieces, and so do Auto's on a non-premium account. Those of the Sonnet 5.5 entry, `Opus55`, `Opus5` and `Opus48` come in one, when the reply is complete, and so do Auto's on a premium account: a reply of 28,892 characters arrived whole 87 s after the signal, with nothing between (in the Chat mode). Of 100 such replies that ended in a code block, 51 had its closing fence in a second piece, within 0.3 s |
+| `…content: {messageType: "Chat", status: "completed", messageId, text, suggestedResponses}` | the end of the turn. `text` is the whole reply again, without some of the spaces of its pieces in 185 of 849 replies (`count!= 1` for `count != 1`; 2026-12-23), so the proxy takes the pieces. In 15 of 1,567 replies of 2026-12-21 to 23 the pieces stopped before a `[^` in the reply's code, and this `text` was the rest of the reply and then the whole of it again: the proxy adds the rest (`restOfMessage`). A reply that began with a `[^` had no pieces, and this `text` held it twice (2 turns on `GPT56` and 1 on `GPT6-sol`, 2026-12-26): the proxy takes it once. `text` is empty when the model has written its reply into its reasoning (a `thought` entry) and not as a message (hypotheses §78 F240). After a web search `sourceAttributions` lists what was found: `{sourceType: "CITATION", providerDisplayName, seeMoreUrl, searchQuery, isCitedInResponse, referenceMetadata}`, where `referenceMetadata` is JSON whose `entityId` (`web_3b53c14a`) is the one that a mark in the text names (`【1-3b53c14a】`). The proxy passes the marks on and not the list |
+| `…content: {messageType: "Disengaged", status, text, responseStatus}` | the turn ended without a reply: a stop (`status: "canceled"`, "Operation cancelled"), a refusal or a failure. `error_user_throttled` came as a `responseStatus` beside `content`, not in it |
+| `OfficeAgentModelSelectionAdjustedAnnotation` `{requestId, conversationId, reason, requestedModelId, effectiveSelection, limitingPeriod, allowanceType, usedAllowance?, totalAllowance?}` | another model answers in place of the one asked for (`effectiveSelection: "auto"`), or an allowance is about to run out (`"unchanged"`: it came with a turn once 90% was used, at 68 of 75 for the week on `Gpt5Slot12` and `Opus48` and at 36 of 40 for the day, and not with every later one; 2026-12-23). `reason`: `opus_turn_limit`, `turn_limit_approaching`, `credit_exhausted`, `billing_access_denied` |
+
+Two more kinds of message are handled, and haven't been seen on a turn (2026-12-21 to 26). An
+`OfficeAgentSetClpAnnotation` is a request to the client, as the one to run a function is, and the proxy
+answers its `workflowExecutionCorrelation` with `{success: true}` (`OfficeAgentSetClpResponseObject`). An
+`OfficeAgentAnnotation` of `messageType: "RequireHumanInTheLoop"` asks for an approval. The proxy can't give
+one, so it cancels the turn, which ends as a failed one.
+
+Known values of `responseStatus`: `complete`, `error_internal_error`, `error_query_canceled`,
+`error_workflow_timeout`, `error_throttled`, `error_user_throttled`, `error_scenario_throttled`,
+`error_llm_scenario_throttled`, `error_llm_error`, `error_rdx_throttled`, `error_rdx_validation_error`,
+`error_metering_consumer_credits_exhausted`, `error_metering_enterprise_at_capacity`,
+`error_metering_enterprise_model_capacity_throttled`, `error_image_generation_quota_exceeded`,
+`error_dlp_policy_violation` and `error_rai_policy_violation`. `resultOfStatus` maps them to a turn's result:
+`complete` to `Success`, the throttles to `Throttled`, used-up credits to `Forbidden`, the policy ones to
+`Disengaged` and the rest to `InternalError`. Seen so far, besides `complete`: two that this list doesn't
+have, and `error_user_throttled`. `RequestFailed` came 0.7 s after a signal with `inferenceMode: "fast"`,
+with the text "Fast mode is not available on this route." (n=1). `AgentDisengaged` is the agent's generic
+failure, with the text "Something went wrong. Please try again in a moment or start a new chat.": 9 to 28 s
+after the signal for a turn longer than the model reads, 6 to 11 s after it for a turn at a reasoning level
+the model doesn't take, and once, 11 s after it, for a short turn without a level, which was answered when it
+was sent again (2026-12-23). A turn that failed so took no unit of its model's allowance. And
+`error_user_throttled`, with the same text, 3 to 21 s after the signal: the account's throttle, the one that
+Chathub answers with `PerUserThrottled` (§7). It first came at 16:49:28Z on 2026-12-21, after 460 turns on
+the agent since 12:24Z (191 in the hour before) and turns in a Chathub session that weren't counted, and then
+ended every turn on every model tried (`GPT56`, `Gpt5Slot12`, `Opus48`, `Auto`) for between 42 and 73
+minutes: a turn at 17:31Z was refused, and the next one sent, at 18:02Z, was answered. On 2026-12-22 turns on
+Chathub caused the throttle, and the agent refused the turns sent to it then in the same way. A throttle that
+the agent's turns cause refuses the `chat` backend's turns too. The one of 2026-12-23, on a non-premium
+account, lasted between 60 and 75 minutes: a turn sent 60 minutes after the one before it was still refused
+(hypotheses §78 F238, H78d).
+
+After a cancel the server sends `Disengaged` with `status: "canceled"` (0.25 s later during a long reply, 3.5
+s later when the cancel went with the agent's request for the document) and then a `Progress` of
+`contentType: "ConversationReady"`; the proxy sends the conversation's next turn after it. A turn that is
+cancelled before its first annotation goes on: each of four on `Auto`, cancelled 1.8 s after its signal, did,
+and a second cancel after that annotation didn't stop the two that it was sent for. Six turns whose one
+cancel was sent with the first annotation, or up to 0.3 s after it, got nothing more but a
+`WorkflowExecutionCancelled` apology, 0.05 to 5.1 s after the cancel (2026-12-22, hypotheses §78 F232). So
+when a client disconnects before anything of its turn has come, the proxy holds the turn's cancel until its
+first annotation, up to 60 s after the signal. The server kept a turn that was stopped 300 characters into
+its reply: the conversation's next turn knew what it had asked for. It didn't keep one that was stopped
+before any of its reply had come, and saved no chat for it (2026-12-26, n=2 and 1).
+
+**A signal that gets no answer, or an apology.** One session took a chat signal (a `SyncResponse` came) and
+sent no annotation for it in 5 minutes, nor for its permissions signal; three more sent none in the 60 s
+waited (of 707 chat signals of 2026-12-21 and 22), and on another the first annotation came after 36 s. Of
+1,122 signals of 2026-12-23 nine got none in 60 s: each was the first of its session, and six of them were
+sent within eight minutes (hypotheses §78 F233). Word's pane waits 5 minutes for a turn's first annotation,
+then cancels the signal and shows an error. The proxy waits 60 s, from the signal or from the last time it
+connected to the session again, then cancels the signal, closes the session and sends the turn again on a new
+one, once. When a turn's signal gets a `NetworkError` apology before any annotation of the turn, the pane
+sends the turn again once, under a new signal ID in the same conversation, and so does the proxy; any other
+apology fails the turn. A session that closes before anything of a turn has come is treated as one that stays
+silent: the turn goes again on a new session, once.
+
+**A turn that has begun** can then be silent for a long time: an entry whose reply comes in one piece sends
+nothing between the agent's request for the document and the reply. Two turns on the ID `Opus48` with a logic
+puzzle got that request after 4 and 5 s and nothing more in 15 minutes, and each went on, on the server, to a
+complete reply 15 to 25 and 18 to 24 minutes after its signal, when it also took its unit of the allowance.
+The proxy waits 3 hours for a turn's next frame, then cancels its signal and gives it up; a client that stops
+waiting ends the turn before that. A turn whose socket was terminated 3 minutes into it got its reply, 19
+minutes later, on the socket that the proxy had then opened to the session (n=1). Two turns whose session
+couldn't be reached for 61 and 122 s got their whole replies after that, the second one's written meanwhile
+(2026-12-23). Two whose socket was terminated between two pieces of the reply got the pieces that were still
+to come on the new one, none left out and none twice (2026-12-26). No turn of more than 75 minutes has been
+tried: at that age the server closed a socket.
+
+**Conversations.** The server keeps the conversation: a later turn names its `conversationId` and sends only
+its own message. A turn sent from a new session, in another process, into a conversation whose chat had been
+deleted from history still had the conversation's earlier messages, and so did turns sent 9.6, 20.6, 30.0 and
+44.0 hours after a conversation's last one (2026-12-23, n=1 each). A turn that names an ID the server doesn't
+have is answered without history, under that ID and with the same annotations as any later turn (n=2), so
+nothing tells the client that a conversation is gone. Should the annotations name another conversation than
+the turn's (not seen in over 180 turns), `OfficeAgentSession` takes that for a lost history, and tells its
+caller before the reply comes (`TurnOptions.onConversationLost`). The server keeps a conversation as it is
+only up to some length. With the turn that takes it past that, the server puts a summary of its own in place
+of everything before that turn, and no annotation says so. On Word's `Auto`, in the Chat mode, this came
+between 1.71M and 1.79M characters of source code and docs (423,000 and 443,000 o200k tokens) and between
+1.24M and 1.50M of dense logs (482,000 and 582,000). In text of the first kind it came on Word's Sonnet 5.5
+between 1.63M and 2.04M characters, and on its GPT-6.1 Sol between 3.06M and 3.14M (2026-12-22, hypotheses
+§78 F234).
