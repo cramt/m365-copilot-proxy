@@ -10,8 +10,8 @@
 // So "it didn't error" is NOT evidence a tone works — require DeepLeo.
 //
 // A tone can also be dead on ONE entitlement and live on another: Claude_Opus
-// deflects with the BotConnection apology under the default included scenario
-// and serves normally under `scenario=OfficeWebPaidCopilot`. Cells below carry
+// used to deflect with the BotConnection apology under the default included scenario
+// and serve normally under `scenario=OfficeWebPaidCopilot`. Cells below carry
 // their own scenario so that difference is visible in one sweep rather than
 // being misfiled as a dead tone (which is what the old F23 "Opus 0/3" was, and
 // then again what §12.15's "Gpt_5_6_Chat is dead" was — that one was gated too,
@@ -54,9 +54,10 @@ const TONES = [
   { tone: "Gpt_6_Chat", note: "REJECTED outright — validator error, not the 5.6 deflection" },
   // One tone, TWO models: Sonnet 4.6 on included, Sonnet 5.5 on paid (it was
   // Sonnet 5 until 2026-10-06, docs §26). Sonnet 5 moved to `Claude_Sonnet_5`,
-  // which is Sonnet 4.6 on included. All cells read LIVE with this `pong`
-  // prompt — LIVE says a model answered, not which one; a self-ID prompt is
-  // what tells them apart.
+  // which is Sonnet 4.6 on included. On a premium account all cells read LIVE
+  // with this `pong` prompt — LIVE says a model answered, not which one; a
+  // self-ID prompt is what tells them apart. A non-premium account gets
+  // ClaudeUnavailableForLicense.
   { tone: "Claude_Sonnet", note: "included scenario: Claude Sonnet 4.6 (2025-08)", ...INCLUDED },
   { tone: "Claude_Sonnet", note: "PAID scenario: Claude Sonnet 5.5 (model ID claude-sonnet-5.5, cutoff 2026-06 as of 2026-12-15, §72) — spends its priority access", ...PAID },
   { tone: "Claude_Sonnet_5", note: "PAID scenario: Claude Sonnet 5 (model ID claude-sonnet-5, 2026-01)", ...PAID },

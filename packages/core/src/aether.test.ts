@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -186,23 +186,63 @@ describe("AetherSession", () => {
       gone.add({ session: "c1", mode: "cowork", at: now });
       gone.add({ session: "code-c2", mode: "code", at: now });
       gone.add({ session: "too-old", mode: "cowork", at: now - 8 * 24 * 3_600_000 });
-      new RuntimeLedger(dir, process.ppid).add({ session: "theirs", mode: "cowork", at: now });
+      gone.stop();
+      const running = new RuntimeLedger(dir, process.ppid);
+      running.add({ session: "theirs", mode: "cowork", at: now });
+      running.stop();
 
       expect(await trackRuntimeConversations({ dir, getToken: async () => token })).toBe(2);
       expect(await trackRuntimeConversations({ dir, getToken: async () => token })).toBe(2);
       const deletes = calls.filter((c) => c.method === "DELETE");
       expect(deletes.map((c) => c.url)).toEqual([`${RUNTIME}/v1/conversations/c1`, `${RUNTIME}/v1/conversations/code-c2`]);
       expect(deletes[1].headers["x-container-type"]).toBe("copilot");
-      expect(readdirSync(dir)).toEqual([`${process.ppid}.json`]);
+      const theirs = readdirSync(dir);
+      expect(theirs).toEqual([expect.stringMatching(`^${process.ppid}-`)]);
 
       const session = new AetherSession({ mode: "cowork", getToken: async () => token, discardDelayMs: 0 });
       await drain(await session.run("hi"));
-      const own = JSON.parse(readFileSync(join(dir, `${process.pid}.json`), "utf8"));
+      const [file] = readdirSync(dir).filter((name) => !theirs.includes(name));
+      const own = JSON.parse(readFileSync(join(dir, file), "utf8"));
       expect(own.conversations.map((e: { session: string }) => e.session)).toEqual([session.conversationId]);
       session.close();
-      await vi.waitFor(() => expect(readdirSync(dir)).toEqual([`${process.ppid}.json`]));
+      await vi.waitFor(() => expect(readdirSync(dir)).toEqual(theirs));
     } finally {
       resetRuntimeTracking();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deletes dead same-namespace leftovers at once even when a container file requires waiting, and deduplicates sessions", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { calls, fetchImpl } = fakeRuntime([]);
+    vi.stubGlobal("fetch", fetchImpl);
+    const dir = mkdtempSync(join(tmpdir(), "runtime-ledger-"));
+    try {
+      const now = Date.now();
+      const gone1 = new RuntimeLedger(dir, 2147483647);
+      gone1.add({ session: "dup-session", mode: "cowork", at: now });
+      gone1.stop();
+      const gone2 = new RuntimeLedger(dir, 2147483646);
+      gone2.add({ session: "dup-session", mode: "cowork", at: now });
+      gone2.stop();
+      writeFileSync(
+        join(dir, `${process.pid}-container.json`),
+        JSON.stringify({ pid: process.pid, where: "another container", written: now, conversations: [{ session: "container-left", mode: "code", at: now }] }),
+      );
+
+      const swept = trackRuntimeConversations({ dir, getToken: async () => token });
+      // Immediate dead same-namespace leftover is deleted before the 5-minute wait finishes.
+      await vi.waitFor(() => expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([`${RUNTIME}/v1/conversations/dup-session`]));
+
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(await swept).toBe(2);
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([
+        `${RUNTIME}/v1/conversations/dup-session`,
+        `${RUNTIME}/v1/conversations/container-left`,
+      ]);
+    } finally {
+      resetRuntimeTracking();
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   });

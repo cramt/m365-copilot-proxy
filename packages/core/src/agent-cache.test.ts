@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -7,6 +7,20 @@ vi.mock("@azure/msal-node", () => ({ PublicClientApplication: class {
   getTokenCache() { return { getAllAccounts: async () => [{}], deserialize: () => {}, serialize: () => "{}" }; }
   async acquireTokenSilent() { return { accessToken: "synthetic-token" }; }
 } }));
+// Each test imports its modules again after vi.resetModules(). The first import transforms and loads
+// the whole graph, which takes 3–11 s on Windows under load and would use up a test's 5 s; later ones
+// only re-evaluate it. Pay that once here, under a home of its own: auth.ts makes its config dir on import.
+beforeAll(async () => {
+  const home = fs.mkdtempSync(join(tmpdir(), "agent-cache-warm-"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  try {
+    await import("./model.js");
+  } finally {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}, 120_000);
 let root: string;
 beforeEach(() => {
   vi.resetModules();

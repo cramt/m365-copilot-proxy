@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { generateOpenClawConfig, startForOpenClaw, type ProxyHandle } from "./index.js";
-import { getAvailableModels } from "@m365-copilot/core";
+import { getAvailableModels, getToneForModel } from "@m365-copilot/core";
 
 // --- Sample tools for integration tests ---
 
@@ -79,6 +79,25 @@ describe("generateOpenClawConfig", () => {
     expect(models.find((m) => m.id === "gpt-5.6-quick")?.reasoning).toBe(false);
     expect(models.find((m) => m.id === "think-deeper")?.reasoning).toBe(true);
     expect(models.find((m) => m.id === "quick")?.reasoning).toBe(false);
+  });
+
+  it.each([
+    ["gpt-5.5-think-deeper", "GPT-5.5 Think Deeper"],
+    ["gpt-6.2-sol", "GPT-6.2 Sol (premium)"],
+    ["gpt-6.2-astra", "GPT-6.2 Astra (premium)"],
+    ["gpt-6-astra", "GPT-6 Astra (premium)"],
+  ])("marks %s as a reasoning model, named %s (#212)", (id, name) => {
+    const models = generateOpenClawConfig().models.providers.m365.models;
+    expect(models.find((m) => m.id === id)).toMatchObject({ name, reasoning: true });
+  });
+
+  it("marks every _Reasoning tone and no _Chat tone as a reasoning model (#212)", () => {
+    const models = generateOpenClawConfig().models.providers.m365.models;
+    const wrong = models.filter(({ id, reasoning }) => {
+      const tone = getToneForModel(id);
+      return (tone.endsWith("_Reasoning") && !reasoning) || (tone.endsWith("_Chat") && reasoning);
+    });
+    expect(wrong.map((m) => m.id)).toEqual([]);
   });
 
   it("names the two Opus models apart — one tone, two models (§24, §36)", () => {

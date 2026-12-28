@@ -92,11 +92,12 @@ export function createWamAuth(options: {
     if (hint && result.account?.username.toLowerCase() !== hint) {
       throw new Error("The selected WAM account does not match M365_LOGIN_HINT.");
     }
-    if (result.account?.nativeAccountId) {
+    const accountId = result.account?.nativeAccountId;
+    if (accountId && accountId !== savedId) {
       mkdirSync(dirname(options.accountFile), { recursive: true });
       writeFileSync(
         options.accountFile,
-        JSON.stringify({ clientId: options.clientId, accountId: result.account.nativeAccountId }),
+        JSON.stringify({ clientId: options.clientId, accountId }),
         { mode: 0o600 },
       );
     }

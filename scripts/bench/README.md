@@ -50,12 +50,12 @@ Every task is a fresh M365 conversation, and every turn draws on the account's t
 bucket of ~100 turns that refills at ~1.6 a minute fits all seven `PerUserThrottled` onsets on record,
 premium and non-premium accounts alike (hypotheses §24 F58). The first throttled task stops the
 run (`[bench] THROTTLED`, exit 3; pi-reliability: `[pi-rel] THROTTLED`, exit 3) and phase-sweep stops
-the sweep: everything after it would fail the same way and keep the throttle alive. Wait it out; a
+the sweep: everything after it would fail the same way until the throttle ends. Wait it out; a
 fresh login doesn't clear it. `--task-gap S` (phase-sweep: `TASK_GAP=S`) slows a run down by a fixed gap.
 
 To avoid the throttle instead, set **`M365_AVOID_THROTTLING=1`** (off by default). The bench then waits
 before every task (and every real-pi run) until the proxy's debug logs say the bucket covers a whole
-task plus a reserve of 20 turns, and for 75 minutes of quiet after a throttled turn (`turn-budget.mjs`).
+task plus a reserve of 20 turns, and for 75 minutes after a throttled turn (`turn-budget.mjs`).
 A long sweep then runs at the bucket's refill rate, ~1.6 turns a minute once the bucket is low. It needs a
 proxy with `M365_DEBUG=1`, which phase-sweep always sets; turns it can't see (the web client, another
 host, a proxy without debug logs) aren't counted. `node scripts/bench/turn-budget.mjs status` shows

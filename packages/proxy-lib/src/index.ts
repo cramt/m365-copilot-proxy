@@ -1,4 +1,4 @@
-import { type Backend, type ModelSessionOptions, defaultBackend, enabledBackends, formatModelId, getAvailableModels, listModelEntries, resolveModelRoute, runtimeCatalog } from "@m365-copilot/core";
+import { type Backend, type ModelSessionOptions, defaultBackend, enabledBackends, formatModelId, getAvailableModels, isRuntimeBackend, listModelEntries, resolveModelRoute, runtimeCatalog } from "@m365-copilot/core";
 import { ChatCompletionRequest } from "./schemas.js";
 import { SessionPool, handleChatCompletion } from "./handler.js";
 import { ImageGenerationRequest, handleImageGeneration } from "./images.js";
@@ -53,17 +53,17 @@ const MAX_OUTPUT_TOKENS = Number(process.env.M365_MAX_OUTPUT_TOKENS) || 1_000_00
 
 /** Build the OpenAI-compatible `GET /v1/models` payload: every Chat model ID, as
  *  before, then one ID per model on each enabled backend (M365_BACKENDS), named
- *  `<model>(<backend>)[_<window>][_credit]` (core backends.ts). A suffixed ID
- *  advertises the window it names, when measured. Cowork and Code list what the
- *  agent runtime's catalog has now (kept 10 min; the built-in table when it
- *  can't be read). */
+ *  `<model>(<backend>)[_<window>][_credit]` (core backends.ts), an Office app's
+ *  without the window. Each of those advertises the window measured for it, when
+ *  there is one. Cowork and Code list what the agent runtime's catalog has now
+ *  (kept 10 min; the built-in table when it can't be read). */
 export async function buildModelsPayload() {
   const created = Math.floor(Date.now() / 1000);
   const backends = enabledBackends();
   // Read once for the whole list: a bad M365_DEFAULT_BACKEND logs once, not once per model.
   const bareBackend = defaultBackend();
-  const catalog = backends.some((b) => b !== "chat") ? await runtimeCatalog() : null;
-  // Chat turns take images; the agent runtime's don't yet (AetherSession passes no attachments).
+  const catalog = backends.some(isRuntimeBackend) ? await runtimeCatalog() : null;
+  // Chat turns take images; the agent runtime's and an Office app's agent's don't (their sessions pass no attachments).
   const entry = (id: string, window: number, backend: Backend, extra: Record<string, unknown> = {}) => ({
     id,
     object: "model",
@@ -88,6 +88,7 @@ export async function buildModelsPayload() {
           x_m365_backend: m.backend,
           x_m365_model: m.base,
           x_m365_uses_credits: m.credits,
+          ...(m.officeModel ? { x_m365_office_model: m.officeModel } : {}),
           ...(m.window ? { x_m365_measured_window: m.window } : {}),
         }),
       ),

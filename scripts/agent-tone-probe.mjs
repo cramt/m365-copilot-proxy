@@ -5,8 +5,8 @@
 // attached (threadLevelGptId + gpts[], exactly what session.ts sends on a tool
 // request), does the tone still reach the model it names? June 2026 said no for
 // Claude — agent + Claude_Sonnet self-identified as GPT-5 (API doc §5). On
-// 2026-10-01 the answer depended on the ACCOUNT: a premium account gets Claude
-// through the agent, a non-premium one gets a dead route (hypotheses §22). So
+// 2026-10-01 the answer depended on the ACCOUNT: a premium account got Claude
+// through the agent, a non-premium one got a dead route (hypotheses §22). So
 // say which account a result came from.
 //
 // Attaching the agent adds failure modes tone-probe never sees, so a reply is
@@ -95,8 +95,10 @@ export const DEFAULT_CELLS = [
   { tone: "Gpt_5_6_Chat", note: "gpt-5.6 — paid scenario", ...PAID },
   { tone: "Gpt_5_6_Reasoning", note: "gpt-5.6-think-deeper" },
   { tone: "Gpt_6_Reasoning", note: "gpt-6-think-deeper (was dead with agent; on 2026-12-15 served GPT 5.5 2024-06 with agent on both scenarios on premium, §72)" },
-  // Serves with the agent on a premium account, dead route on a non-premium
-  // one (#23) — the proxy learns which at runtime (PREMIUM_ONLY_AGENT_TONES).
+  // GPT-6 Sol and GPT-6.1 Sol serve with the agent on a premium account. On a
+  // non-premium one they were a dead route in October (§23 F49, §27 F68), which the
+  // proxy learns at runtime (PREMIUM_ONLY_AGENT_TONES); M365 now refuses them there
+  // by licence, with the agent too (§49 F146, #237).
   { tone: "Gpt_6_Sol_Reasoning", note: "gpt-6-sol — agent only on a premium account" },
   { tone: "Gpt_61_Sol_Reasoning", note: "gpt-6.1-sol — agent only on a premium account", ...INCLUDED },
   // Paid-scenario GPT-6/6.2 tones that serve with the agent on a premium

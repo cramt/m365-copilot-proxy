@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { CapturedImage } from "@m365-copilot/core";
 import { renderImagesMarkdown, withoutInlineImages, type RenderImagesDeps } from "./chat-images.js";
 
@@ -23,7 +23,8 @@ describe("renderImagesMarkdown", () => {
     const dir = join(await mkdtemp(join(tmpdir(), "chat-images-")), "nested");
     const md = await renderImagesMarkdown([image("https://a.invalid/1")], { kind: "file", dir }, deps);
     const path = /^!\[generated image\]\((.+)\)$/.exec(md)?.[1];
-    expect(path).toMatch(new RegExp(`^${dir}/m365-image-2026-12-05T12-59-20-690Z-[0-9a-f]{8}\\.png$`));
+    expect(dirname(path!)).toBe(dir);
+    expect(basename(path!)).toMatch(/^m365-image-2026-12-05T12-59-20-690Z-[0-9a-f]{8}\.png$/);
     expect(await readFile(path!)).toEqual(bytes);
     expect(md).not.toContain("base64");
   });

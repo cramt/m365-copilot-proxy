@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { METERED_BUDGETS } from "../packages/core/dist/index.mjs";
 import {
-  allowanceOf, budgetRows, failureOf, formatBudgetTable, formatHeader, formatOtherKeys, otherKeys, readMetering,
+  DEFAULT_TONE, allowanceOf, budgetRows, failureOf, formatBudgetTable, formatHeader, formatOtherKeys, otherKeys, readMetering, reportOf,
 } from "./metering.mjs";
 
 // The budgets as METERED_BUDGETS lists them on 2026-11-27, so that a budget added there later doesn't
@@ -56,15 +56,26 @@ describe("budgetRows and otherKeys", () => {
     ClaudeOpusQuery: 100,
   }));
 
-  it("gives one row per budget, with undefined for a key the map doesn't have", () => {
+  it("gives one row per budget the map has, with undefined for the one key of the two it doesn't have", () => {
     expect(budgetRows(metering, BUDGETS)).toEqual([
       { label: "Opus", dailyKey: "ClaudeOpusQueryDaily", weeklyKey: "ClaudeOpusQuery75", daily: 40, weekly: 61 },
       { label: "Sonnet 5.5", dailyKey: "ClaudeSonnet55QueryDaily", weeklyKey: "ClaudeSonnet55QueryWeekly", daily: undefined, weekly: 147 },
     ]);
   });
 
-  it("reads METERED_BUDGETS by default", () => {
-    expect(budgetRows(metering).map((row) => row.label)).toEqual(Object.values(METERED_BUDGETS).map((b) => b.label));
+  it("leaves out a budget with neither key in the map", () => {
+    const none = readMetering(raw({ ClaudeSonnet55QueryDaily: 80, ClaudeSonnet55QueryWeekly: 150 }));
+    expect(budgetRows(none, BUDGETS).map((row) => row.label)).toEqual(["Sonnet 5.5"]);
+  });
+
+  it("reads METERED_BUDGETS by default: the Word budgets of the account's own map, and no other", () => {
+    const labels = (allowances) => budgetRows(readMetering(raw(allowances))).map((row) => row.label);
+    const all = Object.fromEntries(Object.values(METERED_BUDGETS).flatMap((b) => [[b.daily, 1], [b.weekly, 1]]));
+    expect(labels(all)).toEqual(Object.values(METERED_BUDGETS).map((b) => b.label));
+    // A premium account's map on 2026-12-22 has no key of these three, and a non-premium account's has them at 0.
+    const { GPT62AstraQueryDailyWord: _a, GPT62AstraQueryWeeklyWord: _b, GPT63AstraQueryDailyWord: _c, GPT63AstraQueryWeeklyWord: _d, GPT63SupernovaQueryDailyWord: _e, GPT63SupernovaQueryWeeklyWord: _f, ...premium } = all;
+    expect(labels(all).filter((l) => !labels(premium).includes(l))).toEqual(["Word GPT-6.2 Astra", "Word GPT-6.3 Astra", "Word GPT-6.3 Supernova"]);
+    expect(labels({ GPT63SupernovaQueryDailyWord: 0, GPT63SupernovaQueryWeeklyWord: 0 })).toEqual(["Word GPT-6.3 Supernova"]);
   });
 
   it("lists every key that no budget reads, sorted by key", () => {
@@ -89,11 +100,11 @@ describe("formatBudgetTable", () => {
   });
 
   it("prints - for a key the map doesn't have, and widens a column for a wider value", () => {
-    const metering = readMetering({ ClaudeOpusQueryDaily: { remainingAllowance: 12345678 } });
+    const metering = readMetering(raw({ ClaudeOpusQueryDaily: 12345678, ClaudeSonnet55QueryWeekly: 147 }));
     expect(formatBudgetTable(budgetRows(metering, BUDGETS)).split("\n")).toEqual([
       "Budget         Daily  Weekly  Keys (daily / weekly)",
       "Opus        12345678       -  ClaudeOpusQueryDaily / ClaudeOpusQuery75",
-      "Sonnet 5.5         -       -  ClaudeSonnet55QueryDaily / ClaudeSonnet55QueryWeekly",
+      "Sonnet 5.5         -     147  ClaudeSonnet55QueryDaily / ClaudeSonnet55QueryWeekly",
     ]);
   });
 });
@@ -163,5 +174,24 @@ describe("failureOf", () => {
   it("gives the connection's error, with or without a result", () => {
     expect(failureOf({ result: null, error: "timeout" })).toBe("no result, timeout");
     expect(failureOf({ result: { value: "Success" }, error: "socket hang up" })).toBe("Success, socket hang up");
+  });
+});
+
+describe("reportOf", () => {
+  // As M365 answered the default tone on 2026-12-22, on a premium and on a non-premium account.
+  const refusal = { result: { value: "InvalidRequest", errorCode: "InputTokenLimitExceeded", message: "Sorry, I wasn't able to respond to that." }, contentOrigin: "BotConnection", error: null };
+  const unlicensed = { result: { value: "ForbiddenRequest", errorCode: "InvalidCopilotLicense" }, contentOrigin: "BotConnection", error: null };
+  const throttled = { result: { value: "Throttled", errorCode: "PerUserThrottled" }, contentOrigin: "BotConnection", error: null };
+
+  it("takes M365's own refusal of the default tone as the end it should have", () => {
+    expect(reportOf(refusal, DEFAULT_TONE)).toBeNull();
+    expect(reportOf(unlicensed, DEFAULT_TONE)).toBeNull();
+  });
+
+  it("reports a throttled turn, a broken connection, and any failure of another tone", () => {
+    expect(reportOf(throttled, DEFAULT_TONE)).toBe("Throttled, PerUserThrottled");
+    expect(reportOf({ result: null, contentOrigin: null, error: "timeout" }, DEFAULT_TONE)).toBe("no result, timeout");
+    expect(reportOf(unlicensed, "Magic")).toBe("ForbiddenRequest, InvalidCopilotLicense");
+    expect(reportOf({ result: { value: "Success" }, contentOrigin: "DeepLeo", error: null }, "Magic")).toBeNull();
   });
 });

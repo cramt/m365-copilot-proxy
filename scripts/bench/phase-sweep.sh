@@ -63,9 +63,10 @@
 # `node scripts/bench/turn-budget.mjs status` shows where the bucket stands.
 #
 # The sweep stops at the first throttled bench task or pi run (FAILED says where);
-# the throttle only lifts once the account stops starting conversations. It stops
-# the same way when the model's priority-access budget runs out (Opus 5.5); a
-# real-pi arm doesn't see that one, and analyze-arms marks its runs.
+# M365 refuses every turn until the throttle ends (an end 60-75 minutes after its
+# first refused turn fits every case timed so far, #237). The sweep stops the same
+# way when the model's priority-access budget runs out (Opus 5.5); a real-pi arm
+# doesn't see that one, and analyze-arms marks its runs.
 #
 # One sweep per account at a time: two would spend the same turn budget and
 # throttle each other. Sweeps on several accounts on one host need a PORT each:
@@ -275,8 +276,8 @@ for i in "${!names[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$name" "$penv" "$arm" "$kind" "$model" \
       "$start" "$(date -u +%FT%TZ)" "$RESULT" >> "$ARCHIVE/manifest.tsv"
     echo "$label : $RESULT" >> "$ARCHIVE/summary.txt"
-    # A throttled account fails every later arm the same way, and each attempt
-    # keeps the throttle alive (2026-10-04: 26 min of throttled tasks, §24).
+    # A throttled account fails every later arm the same way until the throttle
+    # ends (2026-10-04: 26 min of throttled tasks, §24).
     if [ -n "$THROTTLED" ]; then
       die "throttled in $label — stopping the sweep; re-run the remaining arms once the throttle has lifted"
     fi

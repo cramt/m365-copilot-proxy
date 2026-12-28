@@ -126,8 +126,8 @@ export function messagesToChat(req: MessagesRequest): ChatBody {
     ...(tools.length ? { tools } : {}),
     ...(toolChoice && tools.length ? { tool_choice: toolChoice } : {}),
     ...(key ? { prompt_cache_key: key } : {}),
-    // Claude Code's effort: the agent runtime's (Cowork, Code) reasoning effort, and on Chat the
-    // thinking level of a tone that has levels.
+    // Claude Code's effort: the reasoning effort of the agent runtime (Cowork, Code) and of an Office
+    // app's agent, and on Chat the thinking level of a tone that has levels.
     ...(req.output_config?.effort ? { reasoning_effort: req.output_config.effort } : {}),
   });
 }

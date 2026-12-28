@@ -693,8 +693,8 @@ export function currentFramingVariant(toneDefault?: string): string {
  *  sandbox turns either way), 3 turns per real-pi run, 10/10 (docs §25 F61, F63).
  *
  *  `Gpt_6_Sol_Reasoning` (gpt-6-sol) defaults to `relay_batch` on BOTH of its
- *  paths (#23, docs §23, §28). Agent-less (any non-premium account) it has a
- *  sandbox of its own (`bash -lc …` in /mnt/data, /home/oai) that
+ *  paths (#23, docs §23, §28). Agent-less (any non-premium account in October)
+ *  it has a sandbox of its own (`bash -lc …` in /mnt/data, /home/oai) that
  *  M365_NO_CODE_INTERPRETER doesn't remove; the `<system>`-tagged framings sent it
  *  there on ~every first turn and scored 0–6/10, relay 60/60. With the agent
  *  (premium) there's no sandbox, but those framings confabulate "I can't access
@@ -835,6 +835,7 @@ const TRANSCRIPT_STYLES: Record<string, TranscriptStyle> = {
   terse_user: USER_VOICE_STYLE,
   relay: USER_VOICE_STYLE,
   relay_batch: USER_VOICE_STYLE,
+  relay_answer: USER_VOICE_STYLE,
 };
 export function transcriptStyleForVariant(variant: string): TranscriptStyle {
   return TRANSCRIPT_STYLES[variant] ?? SYSTEM_STYLE;
@@ -857,21 +858,34 @@ function narrationAsk(): "sentence" | "comment" | null {
   return mode === "sentence" || mode === "comment" ? mode : null;
 }
 
-/** The relays' request for a block: `what` names it ("a single ```bash block"), and
- *  M365_NARRATE adds the sentence or comment to say beside it — only for a shell block
- *  (`shell`), the one a comment can open. The sentence is asked for in the first
- *  person: asked what it was "about to do", after a failed run the model told the
- *  user to run the block in their own PowerShell window (3 of 3, §64 F183). */
+/** What `relay`, `relay_batch` and `relay_answer` ask a reply to be: `what` names the
+ *  block ("a single ```bash block"), and M365_NARRATE adds the sentence or comment to
+ *  say beside it — only for a shell block (`shell`), the one a comment can open. The
+ *  sentence is asked for in the first person: asked what it was "about to do", after a
+ *  failed run the model told the user to run the block in their own PowerShell window
+ *  (3 of 3, §64 F183). */
 function blockRequest(what: string, shell: boolean): string {
   const others = "(or one of the other tool blocks below)";
   switch (shell ? narrationAsk() : null) {
     case "sentence":
-      return `reply with one short sentence in the first person about your next step ("I'll …"), then ${what} ${others}`;
+      return `one short sentence in the first person about your next step ("I'll …"), then ${what} ${others}`;
     case "comment":
-      return `reply with just ${what} ${others}, opening it with a one-line # comment that says what it does`;
+      return `just ${what} ${others}, opening it with a one-line # comment that says what it does`;
     default:
-      return `reply with just ${what} ${others}`;
+      return `just ${what} ${others}`;
   }
+}
+
+/** The note of `relay_batch` and `relay_answer`: `ask` is how it asks for a block, and
+ *  `end` how a reply without one is asked for. It asks for a script, so without a shell
+ *  tool it is `relay`'s note. */
+function batchNote(tools: ToolDef[], ask: string, end: string): string {
+  if (!findShellTool(tools)) return FRAMING_VARIANTS.relay(tools);
+  return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
+
+${ask} I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. Each round trip takes me a while, so put as much as you can into one block: a script can look at the files, make the change and check the result all at once. The files the task mentions are already there. ${end}
+
+${toolsBlock(tools)}`;
 }
 
 /** Shared `<tools>` definition block — identical across every framing variant so
@@ -1207,7 +1221,7 @@ ${toolsBlock(tools)}`;
     const lang = findShellTool(tools) ? "bash" : "<tool_name>";
     return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal, one command at a time. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
 
-Each time you want something run or looked at, ${blockRequest(`the command in a single \`\`\`${lang} block`, lang === "bash")}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. The files the task mentions are already there, so it's best to start by looking at them. When the task is complete, tell me in a sentence instead of sending a block.
+Each time you want something run or looked at, reply with ${blockRequest(`the command in a single \`\`\`${lang} block`, lang === "bash")}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. The files the task mentions are already there, so it's best to start by looking at them. When the task is complete, tell me in a sentence instead of sending a block.
 
 ${toolsBlock(tools)}`;
   },
@@ -1222,12 +1236,21 @@ ${toolsBlock(tools)}`;
   // had no tools but its own sandbox ones — 3/7 shell-less checks, relay 6/6
   // (§25 H25b).
   relay_batch(tools) {
-    if (!findShellTool(tools)) return FRAMING_VARIANTS.relay(tools);
-    return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
+    return batchNote(tools, `Each time you want something run, reply with ${blockRequest("a single ```bash block", true)}.`,
+      "When the task is complete, tell me in a sentence instead of sending a block.");
+  },
 
-Each time you want something run, ${blockRequest("a single ```bash block", true)}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. Each round trip takes me a while, so put as much as you can into one block: a script can look at the files, make the change and check the result all at once. The files the task mentions are already there. When the task is complete, tell me in a sentence instead of sending a block.
-
-${toolsBlock(tools)}`;
+  // relay_batch with the block as the answer to each of the user's messages, and
+  // not as what to reply with when a command is wanted. The default on Word's
+  // Copilot agent (defaultFramingOf in the handler). Under relay_batch its GPT-5.6,
+  // GPT-6.2 Sol and, on a non-premium account, Auto wrote the whole block into their
+  // reasoning in 8 of 99 turns and ended them with an empty reply, and 8 replies of
+  // 11 on its Auto, GPT-5.6, Sonnet 5.5 and Opus 5.5 were a call that runs a command
+  // which the user had only asked to read (docs §78 F240). Without the last
+  // sentence, a request for a commit message got a `printf` of one.
+  relay_answer(tools) {
+    return batchNote(tools, `Your answer to each of my messages is ${blockRequest("a single ```bash block", true)}: what I should run next.`,
+      "Once the output shows that the task is complete, your answer is one sentence that says so, with no block. And when I only ask you for words (an explanation, an opinion, a text, a command that I only want to read), your answer is just those words, with no block.");
   },
 };
 
@@ -1248,7 +1271,7 @@ const FENCE_LINE = /^([ \t]*)(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
 // level only, where they can't be mistaken for nesting: prose then an opener on
 // one line ("Running it: ```bash"), and a closer glued to the last line of the
 // body ("ls -la```").
-const FENCE_OPEN_MIDLINE = /(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
+const FENCE_OPEN_MIDLINE = /(?<!`)(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
 const FENCE_CLOSE_GLUED = /[^`\s](`{3,})[ \t]*$/;
 // A <tool_response> element, as the proxy writes a tool's result and as a model
 // writes one that it invents or quotes: its opening tag anywhere, the tag at
@@ -1300,7 +1323,9 @@ function fenceLine(line: string): FenceLine | null {
   if (!m) return null;
   const [, indent, run, after] = m;
   if (run[0] === "`" && after.includes("`")) return null;
-  return { indent: indent.length, char: run[0], len: run.length, info: after.split(/[ \t]/)[0], bare: after === "" };
+  // A model puts a zero-width character after the backticks of a sample's fence lines; alone, it is no info string (#195).
+  const bare = /^[\u200B\u200C\u200D\u2060\uFEFF]*$/.test(after);
+  return { indent: indent.length, char: run[0], len: run.length, info: bare ? "" : after.split(/[ \t]/)[0], bare };
 }
 
 /** Scans after which a longer opener no longer nests (scanFences). A scan can
@@ -1436,7 +1461,19 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       }
     } else {
       const top = stack[stack.length - 1];
-      if (f && f.char === top.char && f.bare && f.len >= top.len) {
+      // Inside a tool block whose body leaves a shell heredoc open, a bare fence
+      // line is part of the heredoc text, not the closing fence (#196).
+      const bareCloses =
+        f &&
+        f.char === top.char &&
+        f.bare &&
+        f.len >= top.len &&
+        !(
+          stack.length === 1 &&
+          isTool(open.info) &&
+          openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, offset - 1)))
+        );
+      if (bareCloses) {
         const popped = stack.pop()!;
         if (stack.length === 0) {
           blocks.push({
@@ -2471,7 +2508,24 @@ export function textAfterFirstToolFence(
   leftOut: readonly LeftOutBlock[] = [],
   written: string = text,
   lineOf: readonly number[] = [],
+  passedCalls?: number,
 ): string | null {
+  // For a batch, measure prose after the last call sent to the client.
+  // Omitted calls get their own notice. Preserve the prose between them.
+  if (passedCalls !== undefined) {
+    const calls = toolFences(text, specs, undefined, leftOut);
+    const last = calls[passedCalls - 1];
+    if (last) {
+      const at = (offset: number) => offsetInWritten(text, offset, written, lineOf);
+      let cursor = at(last.end);
+      let prose = "";
+      for (const call of calls.slice(passedCalls)) {
+        prose += written.slice(cursor, at(call.start));
+        cursor = at(call.end);
+      }
+      return prose + written.slice(cursor);
+    }
+  }
   const first = findFirstToolFence(text, specs, leftOut);
   return first ? written.slice(offsetInWritten(text, first.end, written, lineOf)) : null;
 }

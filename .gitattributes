@@ -1,0 +1,2 @@
+# Keep Node shebangs readable by the Vitest transform on CRLF checkouts.
+scripts/*.mjs text eol=lf
