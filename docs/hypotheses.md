@@ -1431,6 +1431,31 @@ incompressible output exceeds ~3.5k tokens in one turn.
 clean-looking truncation. (3) Large inputs are forwarded as-is (no client-side
 chunking added). See "Probe → proxy actions" below.
 
+**Correction (Dec 14 2026): pi does not continue a "length" stop, it drops it.** pi 1.10
+reads a `length` stop whose `usage.output` is under the model's `maxTokens` (16384 by
+default) as a context overflow (`isRecoverableLength`): it omits the answer, compacts and
+retries once. With nothing to compact it ends with **no output, nothing on stderr,
+exit 0**. This is not limited to a one-message `pi -p` run: in the review of #213, two
+short prompts with the long answer to the second ended the same way, and a session with
+something to compact spent two more M365 turns, each in a new conversation. Seen live: a
+12,151-char GPT-6.3 Astra review vanished while 11,653 chars the same morning came through;
+reproduced offline against a fake OpenAI server (0 M365 turns): `length` + estimated usage →
+empty; `length` + usage at the asked limit → the whole answer, "Response was truncated" on
+stderr, exit 1, one call. **Fix:** a `length` answer reports `completion_tokens` = the
+request's `max_completion_tokens` (or `max_tokens`) when that is above the estimate, and the
+schema keeps `max_completion_tokens` (test: "reports the client's output limit as reached").
+**Second half (same day, live):** the fix alone still lost a 39,939-char and a 93,513-char
+Astra answer, because `compat.supportsUsageInStreaming: false`, which the README's
+`models.json` and the repo's pi scripts set, makes pi send no `include_usage`: the stream
+carried no usage, and pi recorded 0 output (session file: `stopReason: length`,
+`usage.output: 0`, then a `context_edit` dropping it). A streamed `length` answer now carries
+its usage even unasked. **pi still drops the answer in two cases** (review of #213): when its
+context is nearly full, because it then asks for less than `maxTokens`, which the proxy
+doesn't know (a 383,000-char prompt: `max_completion_tokens` 13,979); and under
+`M365_REPORT_USAGE=0`, unless `M365_OUTPUT_CHAR_CEILING=0` is set too. The Astra answers came
+from `gpt-6.3-astra` on a premium account; their scenario, and whether the tool agent was on,
+were not recorded. See H69e for complete answers above the ceiling.
+
 **Raw data.** `scripts/input-size-out/<ts>/`, `scripts/output-ceiling-out/<ts>/`.
 
 ---
@@ -8228,6 +8253,7 @@ main's cut, which the replay shows for each of those calls.
 | 12. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a four-backtick opener that never closes, and after the call an info-less four-backtick block | ran | ran | ran, with the text after the call, up to that block's last line, in the command or the file |
 | 13. a ```` ```bash ```` heredoc or a ```` ```write_file ```` body holding a tool opener at least three backticks longer than the call's fence (```` ``````bash ````) that never closes | ran | ran | asked again; the reason, that the call's closing ```` ``` ```` never came on a line of its own, doesn't fit |
 | 14. a ```` ```python ```` block holding a ````` ````bash ````` opener that never closes, the block's ```` ``` ````, then a ```` ```bash ```` call | ran | ran | asked again: "it was inside a ```` ```python ```` block that was never closed" |
+| 15. a non-empty ```` ```bash ```` call whose closer is glued to the next ```` ```bash ```` opener (```` ``````bash ````) | — | asked again | split into adjacent calls; identical calls collapse to one, distinct calls remain separate |
 
 **Fix** (`scanFences`, `unclosedToolCall`, `unreadableToolFence` in `fenced.ts`):
 - Inside an open fence, an opener with an info string, the same character and at least the length of the
@@ -8245,12 +8271,15 @@ main's cut, which the replay shows for each of those calls.
   exceeded the call stack), so after 8 scans a longer opener no longer nests, as on main. No reply in the
   replay below takes a second scan.
   Not one that names a tool inside a block that isn't a tool, which is the call after that block (shape 1
-  with ````` ````bash `````), nor one whose run inside a tool block holds a closer and an opener:
-  ```` ``````write_file ```` is a closer glued to the next call's opener, and read as body it wrote the
-  fence text into the file (shape 10). An info-less block of that length after the call does close the
-  opener, and the call then ends at that block's last line (shape 12). The two exceptions also keep open a
-  lone ```` ``````bash ```` line in a heredoc (shape 13), and a ````` ````bash ````` line in a python block
-  that the model then closed with ```` ``` ```` (shape 14). Main ran both; now both are asked about.
+  with ````` ````bash `````), nor a glued run inside a non-shell tool block:
+  ```` ``````write_file ```` remains body and is asked about (shape 10). A non-empty shell call with
+  a doubled run ```` ``````bash ```` is split into the first block and the next opener; only identical
+  adjacent parsed calls collapse. A distinct second command remains a second call. Empty first blocks
+  and runs inside an open heredoc are not split, so they stay unreadable and are asked about. An info-less
+  block of that length after the call does close the opener, and the call then ends at that block's last
+  line (shape 12). The two exceptions also keep open a lone ```` ``````bash ```` line in a heredoc
+  (shape 13), and a ````` ````bash ````` line in a python block that the model then closed with
+  ```` ``` ```` (shape 14). Main ran both; now both are asked about.
 - A tool fence still open at the end of the reply inside a block that isn't a tool is the call when its body
   ends in a native-call closer (F57's end marker), as before #71 (shape 1).
 - When the reply ends inside a block that isn't a tool and a tool fence opens in that block's body,
@@ -9085,9 +9114,11 @@ scenario): the prediction is falsified. With the option on, the 3 answers are on
 and 18,374 from `claude-opus-4.8` (with the tool agent; 3,085 words; 93 s). On the build of `82177f0`, with
 the option off, the answers to the same request are complete too: 17,128 characters from `claude-sonnet`,
 37,314 from `gpt-5.5-think-deeper` (`Gpt_5_5_Reasoning`, with the tool agent) and 56,249 from `m365-copilot`
-(`magic`, with the tool agent, F9's own tone). The proxy ended each of the 6 as `length`. **Open:** the same
-request on other tones and on the paid scenario, and what a client does with `length` on an answer that is
-complete.
+(`magic`, with the tool agent, F9's own tone). The proxy ended each of the 6 as `length`. Three `gpt-6.3-astra`
+answers of 36,177, 39,939 and 93,513 characters (Dec 14, a premium account, route not recorded) also ended
+above F9's range; whether they were complete was not checked. What pi 1.10 does with `length`: F9's
+correction. **Open:** the same request on other tones and on the paid scenario, and what other clients do
+with `length` on an answer that is complete.
 
 ## 70. Dec 14 2026 — GPT-6.3 Astra (`Gpt_63_Astra_Reasoning`): premium accounts only, no metering key there, and its framing
 
@@ -11300,6 +11331,18 @@ words under `relay_answer`, whose last sentence names such a command. **Probe:**
 the bench's tools on `claude-opus-5.5`, `claude-sonnet-4.6`, `gpt-6.1-sol` and `gpt-5.6-think-deeper`, under
 each of the two framings, and then the bench under `relay_answer` for a model that ran one. **Falsified** if
 every model answers in words under `relay_batch`.
+
+## 79. Dec 25 2026 — Explicit registered-skill references in OpenCode prompts
+
+### H79a — skill-aware relay framing improves explicit skill selection (🟡 small sample)
+
+**Hypothesis:** For GPT-6.1 Sol behind OpenCode's fenced-tool proxy, a generic instruction to resolve explicit registered-skill references before other tools improves skill use for prose, `@skill-id`, and `$skill-id`, and respects already-attached skill instructions without a redundant reload.
+
+**Observed, OpenCode v2.5.1 / `m365/gpt-6.1-sol`:** With baseline `relay`, direct `$dev-deliver 1` and `@dev-deliver 1` each led to shell calls instead of loading the skill; prose naming the skill and an explicit instruction to call the skill tool passed. With experimental `relay_skill_explicit`, direct `$dev-deliver 1`, `@dev-deliver 1`, and prose naming the skill each called `skill` first, made no shell calls, and followed the skill's current input gate (one run per form). A T3 Code run with the skill already attached also followed its gate without tool calls (one run). `relay_skill`'s `$` arm was inconclusive after account-level `PerUserThrottled` retries. The later focused `relay_skill_explicit` tests passed after the throttle cleared.
+
+**Caveats:** This is a task/model-specific, n=1-per-form live result, not a general reliability estimate. The three framings alter prompt text only; no native skill semantics are added. The generic framing must defer workflow-specific rules to the invoked/attached skill. It must not encode `dev-deliver`'s issue-reference policy.
+
+**Falsification / next test:** On a rested account, repeat the three explicit-reference forms with at least two unrelated registered skills and fresh sessions; test attached instructions separately from tool loading. Include ordinary `$HOME`/`$PATH` requests and non-skill tasks. Falsify if explicit references still use unrelated tools before the skill, or if normal variable/task prompts spuriously select skills. Do not promote this to `prompt-engineering.md` or a model-wide default until repeated real-harness results show no regression.
 
 ## 80. Dec 22 2026 — Opus 5.6 and Sonnet 5.6: on the agent runtime both, on Chat Sonnet only
 
