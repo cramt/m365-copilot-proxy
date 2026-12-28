@@ -185,6 +185,16 @@ export {
 } from "./augloop.js";
 
 export {
+  deleteChatConversationWhenStored,
+  deleteChatConversations,
+  deleteCopilotChats,
+  listCopilotChats,
+  readCopilotHistory,
+  type CopilotHistory,
+  type HistoryList,
+} from "./copilot-history.js";
+
+export {
   OfficeAgentSession,
   OFFICE_AGENT_ANNOTATIONS,
   OFFICE_AGENT_APOLOGIES,
@@ -201,6 +211,7 @@ export {
   officeAgentChatSignal,
   officeAgentContractSignal,
   officeAgentEffort,
+  officeAgentHistoryList,
   officeAgentModelFor,
   officeAgentRefuses,
   officeAgentUsedUp,

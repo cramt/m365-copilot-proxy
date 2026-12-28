@@ -354,6 +354,41 @@ chat in Copilot history, which the proxy deletes 5 seconds after the conversatio
 last turn. On startup it deletes the ones of the last 7 days that a stopped proxy
 left (`M365_SAVE_HISTORY=1` keeps them).
 
+M365 stores a temporary chat too. The sidebar doesn't show it, and the list that
+the history serves has it. Without a manual deletion, temporary chats are not
+deleted any sooner than chats that are not temporary. The proxy deletes none of
+the chats of its conversations on the `chat` backend, except the chat of a turn
+that it sends for a metering map. These commands show what an account's history
+has, and delete it:
+
+```bash
+node scripts/delete-conversations.mjs --dry-run   # counts by surface, deletes nothing
+node scripts/delete-conversations.mjs             # asks once, then deletes
+```
+
+It deletes every conversation of M365 Copilot Chat (the ones that the `chat`
+backend opened over Chathub or StreamHub, temporary and saved, and the ones that
+you had yourself in the Copilot app or on the web) and every chat of Word's and
+of Excel's Copilot agent, the ones that you had yourself in an app's pane among
+them. `--only chat,word,excel` names the surfaces, and with `--yes` it doesn't
+ask first. `--since 2026-12-27` takes only the conversations that the history
+dates from 00:00 UTC of that day on, your own among them. A time needs its zone
+(`2026-12-27T10:00:00-08:00`). On a premium account a conversation opened since
+about 2026-12-18 had the time of its latest answered turn as its date, so one
+that was opened earlier than the time you name and answered since is taken too.
+One opened until 2026-12-16 had the time of its first request. On a non-premium
+account the script deleted about 17 conversations a second. It leaves the chats
+of other clients (PowerPoint's agent, Outlook) and the Cowork and Code tasks. A
+deletion can't be undone, and it ends a `chat` conversation on the server: a
+proxy that is running sends such a conversation's whole history again, in a new
+conversation, at its next turn. That takes one more turn, or one for each part
+of a history that is too long for one turn (`M365_TURN_CHUNK_BYTES`). When the
+conversation had opened with a turn of 200,000 characters or more, the proxy
+also sends that model's histories in smaller parts for 24 hours, as after an
+opening that was too long for M365 to keep. A conversation with Word's or
+Excel's agent continues without its chat
+([hypotheses §83 F258](docs/hypotheses.md)).
+
 ### 5a. Use with Claude Code or Codex
 
 Point them straight at the proxy. Claude Code speaks Anthropic Messages, which the proxy serves
@@ -1144,8 +1179,8 @@ too, and in every test did so as it answered `Auto`. So a Chat name that the tab
   restarted, that takes five minutes, as it does for Cowork and Code. The proxy that
   `m365-openclaw-setup --start` runs keeps no such list, so a chat that it leaves when it stops stays. A
   chat whose deletion fails three times is asked for again only after another turn in its conversation, or
-  when a proxy starts after this one has stopped. Nothing else is deleted, and the agent keeps the
-  conversation itself: turns sent after the deletion of its chat still had its messages.
+  when a proxy starts after this one has stopped. The proxy deletes no other chat of Word's agent, and the
+  agent keeps the conversation itself: turns sent after the deletion of its chat still had its messages.
   `M365_SAVE_HISTORY=1` keeps the chats.
 - **What is left of Word's allowances** is in each `/v1/chat/completions` response of a model that has one
   (in a streamed one with `stream_options.include_usage`): `usage.x_m365_word_opus55_daily_remaining` or

@@ -615,6 +615,25 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   the secret code"), and that answer is not a refusal of the Chat mode's kind: with the task's line named
   `BUILD_TAG` in place of `SECRET_CODE` the four GPT entries called a tool in 12 requests of 12, and with
   `SECRET_CODE` in 7 of 12.
+- **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
+  ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
+  `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents
+  (a conversation of M365 Copilot Chat has a `tone`, an app's chat a `copilotReferenceId`), up to 1,000 a
+  page with `syncState` for the next (`core/src/copilot-history.ts`, API doc §8, §83 F258). Without a manual
+  deletion, a temporary chat is not deleted any sooner than one that is not temporary. The proxy deletes
+  none of the chats of its conversations on the `chat` backend: the server no longer has a conversation
+  whose chat is deleted, and the proxy then sends the whole history again in a new conversation, which takes
+  one more turn, or one for each part of a long history. It handles the loss as that of an opening too long
+  for M365 to keep: when the conversation had opened with a turn of 200,000 characters or more, it sends
+  that model's histories in smaller parts for 24 hours (`noteUnkeptOpening`). So the time to delete is after
+  a conversation's last turn, and the proxy doesn't know which turn is the last (§83 H83a). It does delete
+  the chat of a turn that it sends only for a metering map (`readMetering`).
+  `scripts/delete-conversations.mjs` deletes every conversation of M365 Copilot Chat and every chat of
+  Word's and of Excel's agent (`--dry-run` first; never on an account whose owner hasn't asked
+  for it: it deletes the user's own chats too). `DeleteConversation` deletes the conversations of one
+  request one after another, about 0.4 s each, and several requests at the same time: send 10 a request and
+  several requests at once, and give a request that names more than about 40 conversations more time than
+  the 15 s that the proxy gives a request of its own deletions.
 - **A tool turn is stopped once the model's own `<tool_response>` after a call runs past 2,000 chars**
   (#65, `runBuffered` in `handler.ts`): waiting for M365 to finish let invented continuations run for
   minutes, past pi's timeout. Not at the tag itself: M365 keeps the whole message, Sonnet 4.6 seems to

@@ -472,14 +472,33 @@ describe("the metering map (§78 F237)", () => {
         messages: [{ author: "bot", text: "Sorry, I wasn't able to respond to that.", messageId: "m1", contentOrigin: "BotConnection" }],
       },
     }];
-    expect(await readMetering(TOKEN)).toEqual({ ClaudeOpusQueryDaily: 40, ...word });
+    const deleteChat = vi.fn(async () => true);
+    expect(await readMetering(TOKEN, deleteChat)).toEqual({ ClaudeOpusQueryDaily: 40, ...word });
     expect(fake.state.sockets).toHaveLength(1);
     const [ws] = fake.state.sockets;
+    // M365 stores a temporary chat too: the turn's own chat is deleted afterwards, by the ID that its
+    // connection named.
+    expect(deleteChat).toHaveBeenCalledTimes(1);
+    expect(deleteChat).toHaveBeenCalledWith(new URL(ws.url).searchParams.get("ConversationId"));
+    expect(new URL(ws.url).searchParams.get("ConversationId")).toMatch(/^[0-9a-f-]{36}$/);
     const url = new URL(ws.url);
     expect(url.pathname).toContain("/m365Copilot/Chathub/");
     expect(Object.fromEntries(["scenario", "licenseType", "disableMemory"].map((k) => [k, url.searchParams.get(k)]))).toEqual({ scenario: "OfficeWebPaidCopilot", licenseType: "Premium", disableMemory: "1" });
     expect(ws.sent.find((f: any) => f.target === "chat").arguments[0].tone).toBe("Grok_Auto");
     expect(allowancesLeft("word")).toEqual(word);
+  });
+
+  it("readMetering has the turn's chat deleted when the turn fails once it had a connection: M365 can have stored it", async () => {
+    fake.state.script = [];
+    const deleteChat = vi.fn(async () => true);
+    const reading = readMetering(TOKEN, deleteChat);
+    reading.catch(() => {});
+    await vi.waitFor(() => expect(fake.state.sockets[0]?.sent.some((f: any) => f.target === "chat")).toBe(true));
+    const [ws] = fake.state.sockets;
+    ws.emit("error", new Error("read ECONNRESET"));
+    await expect(reading).rejects.toThrow("WebSocket error: read ECONNRESET");
+    expect(deleteChat).toHaveBeenCalledTimes(1);
+    expect(deleteChat).toHaveBeenCalledWith(new URL(ws.url).searchParams.get("ConversationId"));
   });
 
   it("is taken from any turn that carries one", async () => {
