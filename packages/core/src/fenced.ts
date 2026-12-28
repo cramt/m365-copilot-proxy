@@ -828,6 +828,8 @@ const TRANSCRIPT_STYLES: Record<string, TranscriptStyle> = {
   honest: USER_VOICE_STYLE,
   terse_user: USER_VOICE_STYLE,
   relay: USER_VOICE_STYLE,
+  relay_skill: USER_VOICE_STYLE,
+  relay_skill_explicit: USER_VOICE_STYLE,
   relay_batch: USER_VOICE_STYLE,
   relay_answer: USER_VOICE_STYLE,
 };
@@ -887,6 +889,11 @@ ${toolsBlock(tools)}`;
 export function toolsBlock(tools: ToolDef[]): string {
   const defs = tools.map((t) => renderFencedTemplate(deriveFencedSpec(t))).join("\n\n");
   return `<tools>\n${defs}\n</tools>`;
+}
+
+function insertBeforeLast(text: string, needle: string, insert: string): string {
+  const at = text.lastIndexOf(needle);
+  return at < 0 ? text : text.slice(0, at) + insert + text.slice(at);
 }
 
 const FRAMING_VARIANTS: Record<string, FramingBuilder> = {
@@ -1220,6 +1227,36 @@ Each time you want something run or looked at, reply with ${blockRequest(`the co
 ${toolsBlock(tools)}`;
   },
 
+  // `relay_skill` retains relay's tested sandbox routing but describes OpenCode's
+  // registered-skill path instead of asking the model to find skill files.
+  relay_skill(tools) {
+    const relay = FRAMING_VARIANTS.relay(tools);
+    if (!tools.some((tool) => tool.function.name === "skill")) return relay;
+    const definitions = toolsBlock(tools);
+    const skillNote = "When an <available_skills> list is included in the harness instructions and a listed skill clearly applies, use the provided `skill` tool with that skill's ID to load its instructions. Do not search the filesystem to rediscover registered skill files.";
+    return insertBeforeLast(relay, definitions, `${skillNote}\n\n`);
+  },
+
+  // Explicit registered-skill requests take precedence when a loader is provided.
+  // Pre-attached instructions remain authoritative without a redundant load.
+  relay_skill_explicit(tools) {
+    const relay = FRAMING_VARIANTS.relay(tools);
+    const definitions = toolsBlock(tools);
+    const hasLoader = tools.some((tool) => tool.function.name === "skill");
+    if (!hasLoader) return relay;
+    const instruction = [
+      "The terminal relay applies to shell execution on the user's project, not to client-provided tools.",
+      "Use client-provided tools directly for their intended purposes, including web search, repository search, and skill loading. Do not substitute shell commands or scripts when an appropriate client tool is available.",
+      "Before using unrelated tools, resolve explicit requests for registered agent skills.",
+      "A request may name a registered skill in natural language or use @skill-id or $skill-id.",
+      "Match the exact identifier against the client-provided skill registry; ordinary variables such as $HOME or $PATH are not skill requests.",
+      "If the client has already supplied complete instructions for the requested skill, follow them without loading the skill again.",
+      "Otherwise, use the client-provided skill loader to load the exact registered skill before proceeding.",
+      "Follow the selected skill's prerequisites, required inputs, and execution constraints before taking other actions.",
+      "If a requested skill is unavailable, explain the limitation rather than substituting an unrelated skill.",
+    ].join("\n");
+    return insertBeforeLast(relay, definitions, `${instruction}\n\n`);
+  },
   // Turn-saving relay (issue #18). Opus 5.5's priority-access budget counts
   // TURNS (§24 F55). `relay_batch` — relay asking outright for as much as fits
   // in each block — is the default for Claude_Opus (2.30 turns per bench task
