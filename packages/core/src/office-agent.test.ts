@@ -19,6 +19,7 @@ import {
   officeAgentEffort,
   officeAgentModelFor,
   officeAgentUsedUp,
+  readOfficeAgentContract,
   refreshOfficeAgentAllowance,
   parseThought,
   resetOfficeAgentChatTracking,
@@ -1329,6 +1330,37 @@ describe("OfficeAgentSession", () => {
       expect(allowancesLeft("word")).toEqual({ ClaudeOpus55QueryWeeklyWord: 0 });
       expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toMatchObject({ window: "week", message: expect.stringContaining("the model contract's count of Word Opus 5.5") });
       expect(officeAgentUsedUp(METERED, "claude-opus-5")).toBeNull();
+    });
+
+    it("reads every allowance from the contract without a turn: the picker's entries, then a model of each allowance outside the picker", async () => {
+      const state = agent([], { Opus55: used(16), Opus5: used(43, 75, "weekly"), sonnet55: used(17, 80), "fable-id": UNPAID, "sol-id": { availabilityState: "disabled_by_usage", restriction: { reason: "sol_turn_limit", limitingPeriod: "daily", allowanceType: "turn", usedAllowance: 40, totalAllowance: 40 } } });
+      const entries = await readOfficeAgentContract(METERED, { getToken: async () => "entra-token" });
+      // Three asks on one connection, which is closed after them: the picker's entries, `Opus5` for the allowance
+      // that it shares with `Opus48`, and the ID outside the table that counts on a third.
+      expect(state.contracts.map((c) => c.models.map((e: any) => e.modelId).filter((id: string) => !METERED.models.some((m) => m.listed && m.selectedModel === id)))).toEqual([[], ["Opus5"], ["sonnet55"]]);
+      await fake.until(() => fake.openSockets() === 0, "the connection's close");
+      expect(fake.of("SessionInitMessage")).toHaveLength(1);
+      expect(state.chats).toHaveLength(0);
+      expect(entries.map((e) => e.modelId)).toEqual(["sonnet-id", "Opus55", "fable-id", "sol-id", "old-sol-id", "Opus5", "sonnet55"]);
+      expect(entries.find((e) => e.modelId === "Opus55")).toEqual({ modelId: "Opus55", base: "claude-opus-5.5", state: "available", credits: false, budget: "word-opus-5.5", count: { period: "daily", unit: "turns", used: 16, total: 40, left: 24 } });
+      expect(entries.find((e) => e.modelId === "Opus5")).toEqual({ modelId: "Opus5", base: "claude-opus-5", state: "available", credits: false, budget: "word-opus", count: { period: "weekly", unit: "turns", used: 43, total: 75, left: 32 } });
+      expect(entries.find((e) => e.modelId === "sonnet55")).toEqual({ modelId: "sonnet55", state: "available", credits: false, budget: "word-sonnet-5.5", count: { period: "daily", unit: "turns", used: 17, total: 80, left: 63 } });
+      expect(entries.find((e) => e.modelId === "fable-id")).toEqual({ modelId: "fable-id", base: "claude-fable-5.2", state: "disabled_by_billing", reason: "billing_access_denied: not_entitled", credits: false });
+      expect(entries.find((e) => e.modelId === "sol-id")).toMatchObject({ state: "disabled_by_usage", reason: "sol_turn_limit", count: { period: "daily", used: 40, total: 40, left: 0 } });
+      expect(entries.find((e) => e.modelId === "sonnet-id")).toEqual({ modelId: "sonnet-id", base: "claude-sonnet-5.5", state: "available", credits: false });
+      // The counts are kept as a turn's ask keeps them.
+      expect(allowancesLeft("word")).toEqual({ ClaudeOpus55QueryDailyWord: 24, ClaudeOpusQueryWeeklyWord: 32, ClaudeSonnet55DailyWord: 63 });
+    });
+
+    it("rejects when the server answers an ask with `success: false`, and closes its connection", async () => {
+      agent([]);
+      const answers = fake.onSignal;
+      fake.onSignal = (type, body, itemId) => {
+        if (type.endsWith("GetModelContractSignal")) fake.annotate(`${AGENT}OfficeAgentGetModelContractAnnotation`, { requestId: body.requestId, success: false });
+        else answers(type, body, itemId);
+      };
+      await expect(readOfficeAgentContract(METERED, { getToken: async () => "entra-token" })).rejects.toThrow("success: false");
+      await fake.until(() => fake.openSockets() === 0, "the connection's close");
     });
 
     it("sends no reading turn for a model that the contract refuses", async () => {

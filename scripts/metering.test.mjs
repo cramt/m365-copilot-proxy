@@ -1,9 +1,12 @@
 // metering.mjs's offline parts: reading the metering map, the two lines above the table, the budget
-// table, the list of the other keys and what stderr says about a failed turn. No M365 turns.
+// table, the list of the other keys, the table of a model contract and what stderr says about a
+// failed turn and about a chat that may be left. No M365 turns.
 import { describe, expect, it } from "vitest";
 import { METERED_BUDGETS } from "../packages/core/dist/index.mjs";
+import { datedAt, parseOptions, selectConversations } from "./delete-conversations.mjs";
 import {
-  DEFAULT_TONE, allowanceOf, budgetRows, failureOf, formatBudgetTable, formatHeader, formatOtherKeys, otherKeys, readMetering, reportOf,
+  DEFAULT_TONE, allowanceOf, budgetRows, chatLeftMessage, contractRows, failureOf, formatBudgetTable, formatContract, formatHeader, formatOtherKeys, otherKeys,
+  readMetering, reportOf,
 } from "./metering.mjs";
 
 // The budgets as METERED_BUDGETS lists them on 2026-11-27, so that a budget added there later doesn't
@@ -149,6 +152,68 @@ describe("formatOtherKeys", () => {
 
   it("says so when there are none", () => {
     expect(formatOtherKeys([]).split("\n")).toEqual(["Other keys (no budget in METERED_BUDGETS)", "  (none)"]);
+  });
+});
+
+describe("contractRows and formatContract", () => {
+  // Entries as core's readOfficeAgentContract gives them: three of a picker, and two outside it.
+  const entries = [
+    { modelId: "sonnet-id", base: "claude-sonnet-5.5", state: "available", credits: false, budget: "sonnet-5.5", count: { period: "daily", unit: "turns", used: 2, total: 80, left: 78 } },
+    { modelId: "fable-id", base: "claude-fable-5.2", state: "disabled_by_billing", reason: "billing_access_denied: not_entitled", credits: true },
+    { modelId: "sol-id", base: "gpt-6.1-sol", state: "available", credits: false },
+    { modelId: "Opus5", base: "claude-opus-5", state: "disabled_by_usage", reason: "opus_turn_limit", credits: false, budget: "opus", count: { period: "weekly", unit: "turns", used: 75, total: 75, left: 0 } },
+    { modelId: "astra-id", state: "disabled_by_usage", reason: "credit_exhausted", credits: true, count: { period: "monthly", unit: "credits", used: 500, total: 500, left: 0 } },
+  ];
+  const ids = new Map([["sonnet-id", "claude-sonnet-5.5(word)"], ["fable-id", "claude-fable-5.2(word)_credit"], ["sol-id", "gpt-6.1-sol(word)"], ["Opus5", "claude-opus-5(word)"]]);
+
+  it("gives one row per entry, in the order given: the proxy's ID, the state with its reason, the count and the budget's label", () => {
+    expect(contractRows(entries, ids, BUDGETS)).toEqual([
+      { model: "claude-sonnet-5.5(word)", id: "sonnet-id", state: "available", left: 78, total: 80, period: "daily", budget: "Sonnet 5.5" },
+      { model: "claude-fable-5.2(word)_credit", id: "fable-id", state: "disabled_by_billing (billing_access_denied: not_entitled)", left: undefined, total: undefined, period: undefined, budget: undefined },
+      { model: "gpt-6.1-sol(word)", id: "sol-id", state: "available", left: undefined, total: undefined, period: undefined, budget: undefined },
+      { model: "claude-opus-5(word)", id: "Opus5", state: "disabled_by_usage (opus_turn_limit)", left: 0, total: 75, period: "weekly", budget: "Opus" },
+      { model: undefined, id: "astra-id", state: "disabled_by_usage (credit_exhausted)", left: 0, total: 500, period: "monthly credits", budget: undefined },
+    ]);
+  });
+
+  it("reads METERED_BUDGETS by default, and knows no proxy ID without a list", () => {
+    const [row] = contractRows([{ modelId: "Opus55", state: "available", credits: false, budget: "excel-opus-5.5", count: { period: "daily", unit: "turns", used: 7, total: 40, left: 33 } }]);
+    expect(row).toEqual({ model: undefined, id: "Opus55", state: "available", left: 33, total: 40, period: "daily", budget: METERED_BUDGETS["excel-opus-5.5"].label });
+  });
+
+  it("prints the rows under the app and the time of the ask, the counts right-aligned, - for what a row doesn't have", () => {
+    expect(formatContract({ app: "Word", askedAt: "2026-12-22T03:16:02.118Z", rows: contractRows(entries, ids, BUDGETS) }).split("\n")).toEqual([
+      "Word's model contract, asked 2026-12-22T03:16:02.118Z",
+      "Model                          ID         State                                                      Left   Of  Period           Budget",
+      "claude-sonnet-5.5(word)        sonnet-id  available                                                    78   80  daily            Sonnet 5.5",
+      "claude-fable-5.2(word)_credit  fable-id   disabled_by_billing (billing_access_denied: not_entitled)     -    -  -                -",
+      "gpt-6.1-sol(word)              sol-id     available                                                     -    -  -                -",
+      "claude-opus-5(word)            Opus5      disabled_by_usage (opus_turn_limit)                           0   75  weekly           Opus",
+      "-                              astra-id   disabled_by_usage (credit_exhausted)                          0  500  monthly credits  -",
+    ]);
+  });
+
+  it("says so when the contract answered with no entry", () => {
+    expect(formatContract({ app: "Excel", askedAt: "2026-12-27T09:00:00.000Z", rows: [] })).toBe("Excel's model contract, asked 2026-12-27T09:00:00.000Z\n(no entry)");
+  });
+});
+
+describe("chatLeftMessage", () => {
+  const message = chatLeftMessage(new Date("2026-12-28T11:02:11.950Z"));
+
+  it("gives a command that takes the turn's chat, also when the history dates it in whole seconds", () => {
+    const [, command] = message.match(/`node scripts\/delete-conversations\.mjs ([^`]+)`/);
+    const options = parseOptions(command.split(" "));
+    expect(options).toEqual({ only: ["chat"], since: Date.parse("2026-12-28T11:02:11Z"), dryRun: false, yes: false });
+    const ofTurn = { conversationId: "turn", tone: DEFAULT_TONE, createTimeUtc: Date.parse("2026-12-28T11:02:11Z") };
+    const before = { conversationId: "before", tone: "Magic", createTimeUtc: Date.parse("2026-12-28T11:02:10Z") };
+    expect(datedAt(ofTurn)).toBeLessThan(Date.parse("2026-12-28T11:02:11.950Z"));
+    expect(selectConversations({ chat: [ofTurn, before], apps: {}, others: [] }, options)).toEqual([{ name: "chat", chats: [ofTurn] }]);
+  });
+
+  it("says that the command deletes the other conversations answered since then too, and how to count them first", () => {
+    expect(message).toContain("and with it every other conversation of M365 Copilot Chat that was answered since then, the user's own and those of a running proxy included.");
+    expect(message).toContain("With `--dry-run` it counts them and deletes nothing.");
   });
 });
 

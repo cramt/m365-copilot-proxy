@@ -629,6 +629,84 @@ function askContract(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAge
   });
 }
 
+/** What an app's model contract says of one model (readOfficeAgentContract). */
+export interface OfficeAgentContractEntry {
+  /** The model's ID, as a turn's `selectedModel` has it. */
+  modelId: string;
+  /** The proxy's name for the model (`claude-opus-5.5`), where the app's table has the ID. */
+  base?: string;
+  /** `available`, or why not: `disabled_by_billing`, `disabled_by_usage`. */
+  state: string;
+  /** Why the contract restricts it: `restriction.reason`, and after `: ` the denial's reason (`restriction.accessDenied.reason`) where it has one. */
+  reason?: string;
+  /** M365 bills its turns by Copilot credits (`isUbb`). */
+  credits: boolean;
+  /** The allowance that the proxy counts the model's turns on (METERED_BUDGETS), where it has one. */
+  budget?: MeteredBudget;
+  /** The count that the entry carries: of turns or of credits, for one of the allowance's periods (in Word's contract the one that has fewer turns left, docs/hypotheses.md §78 F239). */
+  count?: { period: string; unit: string; used: number; total: number; left: number };
+}
+
+/**
+ * The models to ask an app's contract about besides its picker's entries, so
+ * that the answers have every allowance that a model ID is known for: for each
+ * allowance that no entry of the picker counts on, the first model of the
+ * app's table that does, or else the first ID outside the table
+ * (`otherBudgets`).
+ */
+function modelsOfOtherAllowances(app: OfficeAgentApp): OfficeAgentModel[] {
+  const found = new Map<MeteredBudget, OfficeAgentModel | null>();
+  for (const m of app.models) if (m.budget && m.listed) found.set(m.budget, null);
+  for (const m of app.models) if (m.budget && !found.has(m.budget)) found.set(m.budget, m);
+  for (const [id, budget] of Object.entries(app.otherBudgets ?? {})) if (!found.has(budget)) found.set(budget, officeAgentModelFor(app, id));
+  return [...found.values()].filter((m): m is OfficeAgentModel => m !== null);
+}
+
+/**
+ * Ask an app's model contract what the account may use, and what is left of
+ * its allowances: about the picker's entries, as the app's pane asks when it
+ * opens, and then about the models of modelsOfOtherAllowances, since an answer
+ * has the picker's entries and the entry of the model that the ask names. The
+ * asks go on one connection of their own, one after another; none runs a
+ * model, and the account's throttle didn't count the asks of Word's contract
+ * (docs/hypotheses.md §78 F239). The answers are kept as a turn's ask keeps
+ * them. Resolves to one entry for each model ID answered, in the order asked.
+ * Rejects when the connection or an ask fails.
+ */
+export async function readOfficeAgentContract(app: OfficeAgentApp, options: { getToken?: () => Promise<string>; client?: AugLoopClient; onFrame?: (dir: "send" | "recv", frame: string) => void } = {}): Promise<OfficeAgentContractEntry[]> {
+  /** The IDs answered, in the order of the asks and of each answer's entries. */
+  const answered: string[] = [];
+  const c = await AugLoopConnection.open({ client: options.client ?? app.client, getToken: options.getToken, onFrame: options.onFrame });
+  try {
+    const picker = app.models.find((m) => m.selectedModel === AUTO) ?? app.models[0];
+    for (const model of [picker, ...modelsOfOtherAllowances(app)]) {
+      const asked = Date.now();
+      await askContract(app, c, model);
+      for (const [id, kept] of contracts.get(app.backend) ?? []) if (kept.at >= asked && !answered.includes(id)) answered.push(id);
+    }
+  } finally {
+    c.close();
+  }
+  const out: OfficeAgentContractEntry[] = [];
+  for (const modelId of answered) {
+    const entry: Json = contracts.get(app.backend)?.get(modelId)?.entry ?? {};
+    const known = officeAgentModelFor(app, modelId);
+    const u: Json = entry.usageDetails ?? entry.restriction ?? {};
+    const counted = typeof u.usedAllowance === "number" && typeof u.totalAllowance === "number";
+    const reason = [entry.restriction?.reason, entry.restriction?.accessDenied?.reason].filter((r) => typeof r === "string" && r).join(": ");
+    out.push({
+      modelId,
+      ...(app.models.includes(known) ? { base: known.base } : {}),
+      state: String(entry.availabilityState ?? ""),
+      ...(reason ? { reason } : {}),
+      credits: entry.isUbb === true,
+      ...(known.budget ? { budget: known.budget } : {}),
+      ...(counted ? { count: { period: String(u.limitingPeriod ?? ""), unit: u.allowanceType === "credits" ? "credits" : "turns", used: u.usedAllowance, total: u.totalAllowance, left: Math.max(0, u.totalAllowance - u.usedAllowance) } } : {}),
+    });
+  }
+  return out;
+}
+
 /**
  * Have the contract say again what it says of a model, unless it did so in the last
  * 5 minutes (the pane keeps an answer that long), or an ask still waits for its
