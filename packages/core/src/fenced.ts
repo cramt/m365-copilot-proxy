@@ -361,6 +361,8 @@ export interface FencedToolSpec {
   headerParams: string[];
   /** The free-form param carried as the fence body (mutually exclusive with editPair). */
   bodyParam?: string;
+  /** True when the tool's schema lists `bodyParam` in `required`. */
+  bodyRequired?: boolean;
   /** An (old → new) pair rendered as a SEARCH/REPLACE diff. */
   editPair?: { search: string; replace: string };
   /** Codex Code Mode's `exec`, presented to the model as a shell: the body is a
@@ -375,6 +377,9 @@ export interface FencedToolSpec {
 /** Derive how a single OpenAI tool maps onto the fenced shape. */
 export function deriveFencedSpec(tool: ToolDef): FencedToolSpec {
   const name = tool.function.name;
+  const required = Array.isArray(tool.function.parameters?.required)
+    ? tool.function.parameters.required
+    : [];
   if (isCodeModeExecTool(tool)) {
     return {
       name,
@@ -382,6 +387,7 @@ export function deriveFencedSpec(tool: ToolDef): FencedToolSpec {
       parameterTypes: { input: "string" },
       headerParams: [],
       bodyParam: "input",
+      ...(required.includes("input") ? { bodyRequired: true } : {}),
       bodyLabel: "command",
       codeModeShell: "auto",
     };
@@ -423,6 +429,7 @@ export function deriveFencedSpec(tool: ToolDef): FencedToolSpec {
     description,
     parameterTypes,
     bodyParam,
+    ...(bodyParam && required.includes(bodyParam) ? { bodyRequired: true } : {}),
     headerParams: props.filter((p) => p !== bodyParam),
   };
 }
@@ -2008,6 +2015,7 @@ function parseFencedInner(spec: FencedToolSpec, inner: string): Record<string, u
     args[spec.editPair.search] = sr[1];
     args[spec.editPair.replace] = sr[2];
   } else if (spec.bodyParam !== undefined) {
+    if (spec.bodyRequired && rest.trim() === "") return null;
     args[spec.bodyParam] = spec.codeModeShell ? toCodeModeInput(rest, spec.codeModeShell) : rest;
   }
 
@@ -2697,7 +2705,12 @@ function unreadableToolFenceIn(
     if (!spec) continue;
     const stripped = stripNativeCloser(block.inner, spec.name, block.info);
     if (parseFencedInner(spec, stripped ?? block.inner)) return null;
-    found ??= { name: block.info, reason: spec.editPair ? "its SEARCH/REPLACE markers are missing" : "it could not be read", at: block.start };
+    const reason = spec.editPair
+      ? "its SEARCH/REPLACE markers are missing"
+      : spec.bodyRequired
+        ? `its ${spec.bodyLabel ?? spec.bodyParam} is empty`
+        : "it could not be read";
+    found ??= { name: block.info, reason, at: block.start };
   }
   const open = unclosedToolCall(scan, specs, text.length);
   if (open && parseFencedInner(open.spec, open.inner)) return null;
