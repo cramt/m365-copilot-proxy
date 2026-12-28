@@ -401,10 +401,12 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   adds fields to the chat signal, `--then <text>` sends a second turn in the conversation, `--resume <id>`
   sends into a conversation that exists, whose chat then stays in Copilot history, and `--history` lists the
   app's chats there, the user's own among them. `--contract` asks about the picker's entries, and about each
-  model named besides. `node scripts/metering.mjs` reads the same allowances from Chathub (the `…Word`
-  keys), with a turn that the throttle counts. `--app excel` asks Excel's agent with the same options: its
-  models are sent without the Chat mode unless `--chat-mode on` is given, a made-up ID is the control as
-  for Word, and its allowances are in no map, so only `--app excel --contract` shows them (§82 F250).
+  model named besides. `node scripts/metering.mjs` prints what the model contracts say of each of Word's and
+  Excel's allowances that the proxy has a model ID for, and reads Word's allowances from Chathub besides (the
+  `…Word` keys), with a turn that the throttle counts; with `--contracts-only` it sends none. `--app excel`
+  asks Excel's agent with the same options: its models are sent without the Chat mode unless `--chat-mode on`
+  is given, a made-up ID is the control as for Word, and its allowances are in no map, so only the contract
+  shows them (§82 F250).
 - **Read:** per turn the result, the time from its signal to the first text and to the end, the number of
   deltas that the text came in and the reasoning's length; the counts from `--contract` before and after, or
   from `metering.mjs`. A reply in the made-up ID's words says nothing about the entry; a dated question that

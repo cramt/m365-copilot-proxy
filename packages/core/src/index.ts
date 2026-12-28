@@ -216,6 +216,7 @@ export {
   officeAgentRefuses,
   officeAgentUsedUp,
   parseThought,
+  readOfficeAgentContract,
   refreshOfficeAgentAllowance,
   resetOfficeAgentChatTracking,
   resetOfficeAgentContracts,
@@ -224,6 +225,7 @@ export {
   resultOfStatus,
   trackOfficeAgentChats,
   type OfficeAgentApp,
+  type OfficeAgentContractEntry,
   type OfficeAgentModel,
   type OfficeAgentSessionOptions,
 } from "./office-agent.js";

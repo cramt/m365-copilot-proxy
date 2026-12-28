@@ -487,12 +487,14 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `Grok_Auto` turn for the map, which the throttle counts like any other (§78 F237), goes only for a model
   with a `budget` in `word-agent.ts` (`gpt-6.2-astra` and `gpt-6.3-astra`, billed by credits, have one too)
   that the contract, asked on that UTC day, serves without a count of turns while it counts other entries
-  (`refreshOfficeAgentAllowance`, `readDue`): no account tried had one. When you need a count, ask the
-  contract and send no turn for the map. A count is of the time its turn or ask was sent, not of its
-  arrival: a map asked for as a turn ended came without that turn. **Nothing waits for the model contract,
-  or for a map:** a request acts on what is known then. A model that is used up gets no turn to ask with, so
-  `refreshOfficeAgentAllowance` has the contract asked about it, on a connection of its own: without that,
-  and without turns on other models, a wrong count of 0 would refuse the model until 00:00 UTC.
+  (`refreshOfficeAgentAllowance`, `readDue`): no account tried had one. When you need a count, ask
+  the contract and send no turn for the map: `readOfficeAgentContract` does it, and
+  `scripts/metering.mjs` prints both apps' answers, with `--contracts-only` and no turn at all. A
+  count is of the time its turn or ask was sent, not of its arrival: a map asked for as a turn ended
+  came without that turn. **Nothing waits for the model contract, or for a map:** a request acts on
+  what is known then. A model that is used up gets no turn to ask with, so
+  `refreshOfficeAgentAllowance` has the contract asked about it, on a connection of its own: without
+  that, and without turns on other models, a wrong count of 0 would refuse the model until 00:00 UTC.
   Keys differ between accounts (the `…Word` keys of GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.3 Supernova, at
   0, only on some), so a key that is missing, or two that are both 0, say nothing about a model. An
   allowance is used up when one of its two counts is at 0 and the other is above 0, or when the contract's
@@ -587,14 +589,14 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `finance_agent_client.discover_capabilities` in every turn without the Chat mode. The contract's entries
   have no `entryId` (`contractEntryIds: false`). **Excel's agent has its own counters for the allowances, and
   no key of Chathub's map has them** (`inMap: false` in `METERED_BUDGETS`): no turn is ever sent to read them,
-  `scripts/metering.mjs` doesn't print them, and only the model contract shows them, with the count of the
-  day (`scripts/office-agent-probe.mjs --app excel --contract [<ID>]`, no turn). The proxy refuses a turn
-  once that count, less its own turns since, is at 0 (`exhaustionOfAllowance`), as for Word's models, unless
-  the account can pay with Copilot credits. On a premium account Sonnet 5.5 (80 a day), Opus 5.5 (40), GPT-6.2
-  Sol (40), `gpt-6.1-sol(excel)` (40) and `claude-opus-5(excel)` (40, with the IDs `Opus45` to `Opus48`) count
-  each answered turn, which the account's owner may need in Excel itself, so don't sweep the metered entries
-  there; `auto(excel)`, `gpt-5.6(excel)` and `gpt-5.5(excel)` count on none. `gpt-6.1-sol(excel)` is metered,
-  and `gpt-6.1-sol(word)` isn't. A non-premium account's contract names no allowance, the agent's turns take
+  and only the model contract shows them, with the count of the day, which `scripts/metering.mjs` prints
+  for each allowance (with `--contracts-only` it sends no turn at all). The proxy refuses a turn once that
+  count, less its own turns since, is at 0 (`exhaustionOfAllowance`), as for Word's models, unless the account
+  can pay with Copilot credits. On a premium account Sonnet 5.5 (80 a day), Opus 5.5 (40), GPT-6.2 Sol (40),
+  `gpt-6.1-sol(excel)` (40) and `claude-opus-5(excel)` (40, with the IDs `Opus45` to `Opus48`) count each
+  answered turn, which the account's owner may need in Excel itself, so don't sweep the metered entries there;
+  `auto(excel)`, `gpt-5.6(excel)` and `gpt-5.5(excel)` count on none. `gpt-6.1-sol(excel)` is metered, and
+  `gpt-6.1-sol(word)` isn't. A non-premium account's contract names no allowance, the agent's turns take
   none of its daily `chat` turns, and the agent answers when those are used up (§82 F250). **Every entry
   is sent without the pane's Chat mode** (`chatMode: false` in `excel-agent.ts`), because in it, on a
   non-premium account, `gpt-5.5` answered four bench tasks of five with a sentence such as "I can't edit your
@@ -627,13 +629,13 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   for M365 to keep: when the conversation had opened with a turn of 200,000 characters or more, it sends
   that model's histories in smaller parts for 24 hours (`noteUnkeptOpening`). So the time to delete is after
   a conversation's last turn, and the proxy doesn't know which turn is the last (§83 H83a). It does delete
-  the chat of a turn that it sends only for a metering map (`readMetering`).
-  `scripts/delete-conversations.mjs` deletes every conversation of M365 Copilot Chat and every chat of
-  Word's and of Excel's agent (`--dry-run` first; never on an account whose owner hasn't asked
-  for it: it deletes the user's own chats too). `DeleteConversation` deletes the conversations of one
-  request one after another, about 0.4 s each, and several requests at the same time: send 10 a request and
-  several requests at once, and give a request that names more than about 40 conversations more time than
-  the 15 s that the proxy gives a request of its own deletions.
+  the chat of a turn that it sends only for a metering map (`readMetering`), as `scripts/metering.mjs`
+  deletes the chat of its own turn. `scripts/delete-conversations.mjs` deletes every conversation of M365
+  Copilot Chat and every chat of Word's and of Excel's agent (`--dry-run` first; never on an account whose
+  owner hasn't asked for it: it deletes the user's own chats too). `DeleteConversation` deletes the
+  conversations of one request one after another, about 0.4 s each, and several requests at the same time:
+  send 10 a request and several requests at once, and give a request that names more than about 40
+  conversations more time than the 15 s that the proxy gives a request of its own deletions.
 - **A tool turn is stopped once the model's own `<tool_response>` after a call runs past 2,000 chars**
   (#65, `runBuffered` in `handler.ts`): waiting for M365 to finish let invented continuations run for
   minutes, past pi's timeout. Not at the tag itself: M365 keeps the whole message, Sonnet 4.6 seems to

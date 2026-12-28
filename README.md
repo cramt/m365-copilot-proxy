@@ -772,11 +772,13 @@ What the proxy does about it:
   `node scripts/metering.mjs` inside `nix develop`: it prints the budgets that the account has (Opus,
   Sonnet 5.5, GPT-6.1 Sol, GPT-6.2 Sol and those of
   [Word's Copilot agent](#words-copilot-agent-as-a-backend-word)) and every other allowance M365 reports
-  for it. Those of [Excel's agent](#excels-copilot-agent-as-a-backend-excel) are in no map that M365 sends,
-  and that section says how to read them. The script sends one Chathub turn, on the `Grok_Auto` tone. No
-  model answers that turn and it lowers none of them, but it counts towards the account's throttle as any
-  turn does: with `M365_AVOID_THROTTLING=1` the script waits for the turn budget first, and sends no turn
-  when it would have to wait longer than 15 minutes.
+  for it. After that it prints what the model contracts of Word's agent and of
+  [Excel's agent](#excels-copilot-agent-as-a-backend-excel) say of each of their allowances that the proxy has
+  a model ID for, which costs no turn: Excel's allowances are in no map that M365 sends. The script sends one
+  Chathub turn, on the `Grok_Auto` tone. No model answers that turn and it lowers none of them, but it counts
+  towards the account's throttle as any turn does: with `M365_AVOID_THROTTLING=1` the script waits for the
+  turn budget first, and sends no turn when it would have to wait longer than 15 minutes. With
+  `--contracts-only` it prints the contracts' part alone, and sends no turn at all.
 - **Says when it's used up:** M365 ends the turn with a refusal (*"You've used your available priority
   access to the Opus model for today…"*), which the proxy turns into **HTTP 429**
   (`code: priority_access_exhausted`, `param: day|week`) with a `Retry-After` to the reset — on the
@@ -1204,10 +1206,9 @@ too, and in every test did so as it answered `Auto`. So a Chat name that the tab
 
   The request doesn't wait for the contract: a response carries what was known when its turn ended, and the
   first one of a process can come without a count. A turn takes its unit when it ends, however long it was,
-  and a failed turn or one that was stopped takes none. `node scripts/metering.mjs` prints the same
-  allowances from one Chathub turn. `node scripts/office-agent-probe.mjs --contract` prints the
-  contract's count of each model in Word's picker without a turn, and with `claude-opus-5` behind it the
-  one of Opus 5 and 4.8 too.
+  and a failed turn or one that was stopped takes none. `node scripts/metering.mjs` prints what the contract
+  says of each of Word's allowances that the proxy has a model ID for, and the map's two counts of each of
+  Word's allowances that the map has, from one Chathub turn; with `--contracts-only` it sends no turn.
 
   An account may have no such counts: a non-premium account's contract named no allowance for any entry of
   the picker. As long as the contract's last answer, of that day or an earlier one, names none (the
@@ -1403,13 +1404,12 @@ is no entry for Opus 4.8: the agent's ID `Opus48`, which Word's agent answers, f
   last turn, as on Word's backend. `M365_SAVE_HISTORY=1` keeps the chats.
 - **What is left of Excel's allowances** is in each `/v1/chat/completions` response of a model that has one:
   `usage.x_m365_excel_opus55_daily_remaining` and so on ([the names](#usage--context-window--in-responses)).
-  The counts are in none of the maps that Chathub sends, so the proxy sends no turn to read them and
-  `scripts/metering.mjs` doesn't print them. They come from Excel's model contract, which the proxy asks as it
-  asks Word's contract, and from the proxy's own turns since. `node scripts/office-agent-probe.mjs --app excel
-  --contract` prints the contract's count of each model in Excel's picker without a turn, and with
-  `claude-opus-5` or `gpt-6.1-sol` behind it the count of that one too. The proxy's session sends the flights
-  of Excel's own session that name a model's allowance, so its turns count as the pane's turns do: over the
-  day of the tests each of the five counts rose by the number of answered turns on its models.
+  The counts are in none of the maps that Chathub sends, and the proxy sends no turn to read them. They come
+  from Excel's model contract, which the proxy asks as it asks Word's contract, and from the proxy's own turns
+  since. `node scripts/metering.mjs --contracts-only` prints what the contract says of each of Excel's
+  allowances, without a turn. The proxy's session sends the flights of Excel's own session that name a
+  model's allowance, so its turns count as the pane's turns do: over the day of the tests each of the five
+  counts rose by the number of answered turns on its models.
 - **A used-up allowance is a 429**, and a credit-billed entry that the account can't pay for a 403, as on
   Word's backend. The proxy answers the 429 once the contract's count, less its own turns since, is at 0,
   unless the account can pay with Copilot credits. Once the day's 40 turns were used up (2026-12-20, a premium
