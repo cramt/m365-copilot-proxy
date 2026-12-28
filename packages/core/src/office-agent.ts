@@ -158,11 +158,18 @@ function allowanceKey(app: OfficeAgentApp, model: OfficeAgentModel): string {
  * Have what is left of a model's allowance found out for later requests, where no
  * turn of the agent's does it. Returns at once.
  *
- * - A Chathub turn reads a map when neither a map nor the app's model contract has
- *   given the counts (metering.ts says when). It waits for the day's first ask of
- *   the contract about the model to end, and doesn't go when the contract, as it
- *   last answered, named no allowance: a non-premium account's names none, and its
- *   counts are then not used (docs/hypotheses.md §78 F229).
+ * - The app's model contract has the count of a model that it counts, and a
+ *   turn has it asked again once its last answer is 5 minutes old
+ *   (contractEntryFor): no turn is sent here for such a model.
+ * - A Chathub turn reads a map only for a model whose entry the contract, asked
+ *   on this UTC day, has as `available` and without a count, on an account whose
+ *   contract counts other entries (metering.ts says when). A premium account's
+ *   contract counted every model of Word's agent that has an allowance here and
+ *   that it served, and a non-premium account's contract counted none
+ *   (docs/hypotheses.md §83 F256): that turn goes on no account tried. It waits
+ *   for the day's first answer of the contract about the model, and none goes
+ *   after a failed ask: a request that comes a minute or more after it has the
+ *   contract asked again.
  * - A caller sends no turn on a model that is used up (officeAgentUsedUp), so the
  *   model has none to ask the contract with. The contract is then asked on a
  *   connection of its own, at most once in the pane's 5 minutes (a minute after an
@@ -183,9 +190,9 @@ export function refreshOfficeAgentAllowance(
   if (!m.budget) return;
   const { budget } = m;
   const read = () => {
-    if (contractHasNoAllowances(app)) return;
-    const counted = contractCount(todays(contracts.get(app.backend)?.get(m.selectedModel))?.entry) !== null;
-    refreshAllowances(budget, how.read ?? (async () => readMetering(await getToken())), counted, Date.now(), how.spare);
+    const entry = todays(contracts.get(app.backend)?.get(m.selectedModel))?.entry;
+    if (!entry || contractHasNoAllowances(app) || contractCount(entry) !== null || contractResult(app, entry) !== null) return;
+    refreshAllowances(budget, how.read ?? (async () => readMetering(await getToken())), Date.now(), how.spare);
   };
   const key = askKey(app, m);
   if (todays(contracts.get(app.backend)?.get(m.selectedModel))) read();
@@ -203,7 +210,8 @@ export function refreshOfficeAgentAllowance(
 
 /**
  * Whether a model's allowance is known to be used up, and until when: the server
- * refused a turn for it, or one of its two counts is 0 and the other isn't. The
+ * refused a turn for it, or one of its two counts is 0 and the other isn't (where
+ * the model contract's count is all that is known of it, that one count). The
  * counts alone refuse only an account that the contract has said can't pay with
  * Copilot credits and whose contract reports allowances for its picker entries:
  * M365 served one that can with its keys at 0 (docs/hypotheses.md §73 F214).
@@ -493,7 +501,7 @@ const contracts = new Map<string, Map<string, { at: number; entry: Json }>>();
 /** Until when no other ask goes, by askKey: while one waits for its answer, and for ASK_AGAIN_MS after one that failed. */
 const contractHeld = new Map<string, number>();
 
-/** The reads of a budget's counts that wait for the end of an ask that names their model, by askKey and the budget (refreshOfficeAgentAllowance). */
+/** The reads of a budget's counts that wait for the answer of an ask that names their model, by askKey and the budget (refreshOfficeAgentAllowance). */
 const readsWaiting = new Map<string, Map<MeteredBudget, () => void>>();
 
 /** What an ask that names a model is known by: the app's backend for an entry of the picker, which every ask names, and the model's ID too for any other, which only an ask for that model names. */
@@ -609,7 +617,7 @@ function refreshContract(app: OfficeAgentApp, model: OfficeAgentModel, ask: () =
       log.info(`${app.name}'s model contract: ${err.message}`);
     },
   ).then(() => {
-    // Answered or not: without an answer, the map is what is left to read the counts from.
+    // The reads that waited for this ask: each goes only when the ask was answered, and the answer has no count of its model.
     for (const named of new Set([key, app.backend])) {
       const waiting = readsWaiting.get(named);
       readsWaiting.delete(named);
@@ -1419,8 +1427,10 @@ export class OfficeAgentSession implements TurnSession {
       if (!out.turnState) out.turnState = out.result?.value === "Success" ? "Completed" : "Failed";
       if (model.budget && !contractHasNoAllowances(app)) out.metering = allowancesLeft(app.backend);
       const left = model.budget ? meteredAllowance(out.metering, model.budget) : null;
+      // The contract has one of the two counts, and a map both (metering.ts).
+      const known = [left?.daily !== undefined ? `${left.daily} left today` : "", left?.weekly !== undefined ? `${left.weekly} left this week` : ""].filter(Boolean);
       const status = out.result?.value ?? (err ? `error: ${err.message}` : stopped ? "stopped" : "no result");
-      log.info(`${app.name} turn ${n} ended: ${status}${out.result?.errorCode ? ` (${out.result.errorCode})` : ""}, ${out.fullText.length} chars${out.reasoning ? `, reasoning ${out.reasoning.length} chars` : ""}${left ? `; ${left.daily ?? "?"} of its model's turns left today, ${left.weekly ?? "?"} this week` : ""}`);
+      log.info(`${app.name} turn ${n} ended: ${status}${out.result?.errorCode ? ` (${out.result.errorCode})` : ""}, ${out.fullText.length} chars${out.reasoning ? `, reasoning ${out.reasoning.length} chars` : ""}${known.length ? `; of its model's turns ${known.join(", ")}` : ""}`);
       deleter?.turnEnded(this.wasGiven(this.serverId) ? "" : this.serverId);
       out.finish(err);
       // A stopped turn's conversation takes the next turn once the agent says it is ready.

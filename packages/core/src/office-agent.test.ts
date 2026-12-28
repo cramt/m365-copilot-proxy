@@ -1201,7 +1201,7 @@ describe("OfficeAgentSession", () => {
       }
     });
 
-    it("sends no reading turn when the contract last gave no entry an allowance, also with a process's first request and on a later day, and one when it has never answered", async () => {
+    it("sends no reading turn when the contract last gave no entry an allowance, also with a process's first request and on a later day, and none while it has never answered", async () => {
       const contract: Record<string, any> = { "fable-id": UNPAID };
       agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], contract);
       const read = vi.fn(async () => OPUS55(40, 75));
@@ -1214,7 +1214,7 @@ describe("OfficeAgentSession", () => {
       refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
       await settled();
       expect(read).not.toHaveBeenCalled();
-      // The next day's ask fails: the answer of the day before still says that there is nothing to read.
+      // The next day's ask fails: no turn goes after a failed ask, whatever the answer of the day before said.
       later(24 * 60);
       const answers = fake.onSignal;
       fake.onSignal = (type, body, itemId) => {
@@ -1227,12 +1227,64 @@ describe("OfficeAgentSession", () => {
       expect((await turn(metered(), "two", "claude-opus-5.5")).stream.metering).toBeNull();
       await settled();
       expect(read).not.toHaveBeenCalled();
-      // In a process that the contract has never answered, the map is what is left to read the counts from.
+      // In a process that the contract has never answered, nothing says that it has no count of the model: no turn goes
+      // for a map, and a request that comes a minute or more after the failed ask has the contract asked again.
       resetOfficeAgentContracts();
       refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
       await turn(metered(), "three", "claude-opus-5.5");
-      await fake.until(() => read.mock.calls.length > 0, "the reading turn");
-      expect(read).toHaveBeenCalledTimes(1);
+      await fake.until(() => fake.signals(`${AGENT}OfficeAgentGetModelContractSignal`).length >= 3, "the ask that fails");
+      await settled();
+      refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+      await settled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("sends no reading turn for a model that the contract counts: on a process's first request, after turns of its own, and on the next day", async () => {
+      const contract: Record<string, any> = { Opus55: used(2), "fable-id": UNPAID };
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], contract);
+      const s = metered();
+      const read = vi.fn(async () => OPUS55(38, 44));
+      const request = async (text: string) => {
+        refreshOfficeAgentAllowance(METERED, "claude-opus-5.5", { read, spare: () => true });
+        const { stream } = await turn(s, text, "claude-opus-5.5");
+        await fake.until(() => allowancesLeft("word") !== null, "the contract's answer");
+        for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+        return stream;
+      };
+      await request("one");
+      // The contract's count is all that is known: that of the day, and nothing of the week.
+      expect(allowancesLeft("word")).toEqual({ ClaudeOpus55QueryDailyWord: 37 });
+      later(31);
+      contract.Opus55 = used(3);
+      expect((await request("two")).metering).toEqual({ ClaudeOpus55QueryDailyWord: 36 });
+      later(24 * 60);
+      contract.Opus55 = used(0);
+      expect((await request("three")).metering).toEqual({ ClaudeOpus55QueryDailyWord: 39 });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("is used up by the contract's count and the proxy's turns since, without a map", async () => {
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }], { Opus55: used(74, 75, "weekly"), "fable-id": UNPAID });
+      const s = metered();
+      const first = await turn(s, "hi", "claude-sonnet-5.5"); // its session's ask has the picker's entries
+      expect(first.stream.metering).toBeNull();
+      await fake.until(() => allowancesLeft("word") !== null, "the contract's answer");
+      expect(allowancesLeft("word")).toEqual({ ClaudeOpus55QueryWeeklyWord: 1 });
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toBeNull();
+      await turn(s, "hi", "claude-opus-5.5");
+      expect(allowancesLeft("word")).toEqual({ ClaudeOpus55QueryWeeklyWord: 0 });
+      expect(officeAgentUsedUp(METERED, "claude-opus-5.5")).toMatchObject({ window: "week", message: expect.stringContaining("the model contract's count of Word Opus 5.5") });
+      expect(officeAgentUsedUp(METERED, "claude-opus-5")).toBeNull();
+    });
+
+    it("sends no reading turn for a model that the contract refuses", async () => {
+      agent([{ pieces: ["a"] }], { Opus55: used(2), "fable-id": UNPAID, "astra-id": UNPAID });
+      const read = vi.fn(async () => OPUS55(38, 44));
+      await turn(metered(WITH_ASTRA), "hi", "claude-opus-5.5");
+      await fake.until(() => allowancesLeft("word") !== null, "the contract's answer");
+      refreshOfficeAgentAllowance(WITH_ASTRA, "gpt-6.2-astra", { read, spare: () => true });
+      for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+      expect(read).not.toHaveBeenCalled();
     });
 
     it("sends no reading turn when an answer without allowances was asked for before 00:00 UTC and comes after it", async () => {
@@ -1328,7 +1380,7 @@ describe("OfficeAgentSession", () => {
       expect(await asks()).toBe(3);
     });
 
-    it("has its counts read with a turn only when neither a map nor the contract gives them", async () => {
+    it("has its counts read with a turn only for a model that the contract serves without a count, when no map gives them", async () => {
       agent([{ pieces: ["a"] }, { pieces: ["b"] }, { pieces: ["c"] }], { Opus55: used(2) });
       const s = metered();
       const map = { ...OPUS55(38, 44), ...OPUS(40, 44) };
@@ -1338,8 +1390,8 @@ describe("OfficeAgentSession", () => {
         for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
         return read.mock.calls.length;
       };
-      // A model without an allowance has nothing to read. The day's first request for one with an allowance has the map
-      // read, once the day's first ask of the contract, which the request's turn sends, has ended.
+      // A model without an allowance has nothing to read. The day's first request for one with an allowance that the
+      // contract doesn't count has the map read, once the contract, which the request's turn asks, has answered.
       expect(await refresh("auto")).toBe(0);
       expect(await refresh("claude-opus-5.5")).toBe(0);
       expect(await refresh("claude-opus-4.8")).toBe(0);

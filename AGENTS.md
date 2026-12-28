@@ -476,25 +476,32 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   ends, so a turn the proxy stops waiting for must be cancelled (`giveUp` in `office-agent.ts`), or it
   takes its unit later. The server ignores a cancel that comes before the turn's first annotation, so the
   proxy holds it until then (`cancelDue`). The agent's turns don't say what is left, but for some once 90%
-  is used. `metering.ts` keeps the counts, as the keys of Chathub's map: from the model contract, which
-  the throttle doesn't count and which has the lower of a model's two counts (the other follows, since
-  both fall together, §78 F239), from the map of every paid-scenario turn that the proxy sends over
-  Chathub, and less the turns answered since. It has a map read with a `Grok_Auto` turn only on a UTC day
-  on which the process has had no map with both of the model's keys (where the contract has no count of
-  the model, also when the counts are 30 minutes old and changed since, or at 0: `readDue`), and only once
-  the day's first ask of the contract about the model has ended, answered or not (`readsWaiting`), since
-  the throttle counts that turn like any other (§78 F237): when you need a count, ask the contract, and
-  don't send a turn for the map with every turn. A count is of the time its turn or ask was sent, not of
-  its arrival: a map asked for as a turn ended came without that turn. **Nothing waits for a map, or for
-  the model contract:** a request acts on what is known then. A model that is used up gets no turn to ask
-  with, so `refreshOfficeAgentAllowance` has the contract asked about it, on a connection of its own:
-  without that, and without turns on other models, a wrong count of 0 would refuse the model until 00:00
-  UTC. Keys differ between accounts (the `…Word` keys of GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.3
-  Supernova, at 0, only on some), so a key that is missing, or two that are both 0, say nothing about a
-  model: only one of the two at 0 is an allowance used up. When the contract, as it last answered (on that
+  is used. `metering.ts` keeps the counts, under the names of the keys of Chathub's map: from the model
+  contract, which the throttle doesn't count and which has the lower of a model's two counts (§78 F239, §83
+  F256), less the turns answered since, and from the map of every turn that the proxy sends over Chathub for
+  a request. A paid-scenario turn's map has both counts of each of Word's allowances, and the map of a
+  premium account's included-scenario turn has both counts of GPT-6.2 Sol's allowance alone (the count that
+  the contract doesn't give is then moved by as much as the other one changed, since each turn lowers both).
+  **The proxy sends no turn to read a count that the contract has:** that one count is what a response
+  carries, and `exhaustionOfAllowance` refuses the model for the count's period once it is at 0. A
+  `Grok_Auto` turn for the map, which the throttle counts like any other (§78 F237), goes only for a model
+  with a `budget` in `word-agent.ts` (`gpt-6.2-astra` and `gpt-6.3-astra`, billed by credits, have one too)
+  that the contract, asked on that UTC day, serves without a count of turns while it counts other entries
+  (`refreshOfficeAgentAllowance`, `readDue`): no account tried had one. When you need a count, ask the
+  contract and send no turn for the map. A count is of the time its turn or ask was sent, not of its
+  arrival: a map asked for as a turn ended came without that turn. **Nothing waits for the model contract,
+  or for a map:** a request acts on what is known then. A model that is used up gets no turn to ask with, so
+  `refreshOfficeAgentAllowance` has the contract asked about it, on a connection of its own: without that,
+  and without turns on other models, a wrong count of 0 would refuse the model until 00:00 UTC.
+  Keys differ between accounts (the `…Word` keys of GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.3 Supernova, at
+  0, only on some), so a key that is missing, or two that are both 0, say nothing about a model. An
+  allowance is used up when one of its two counts is at 0 and the other is above 0, or when the contract's
+  count is at 0 and no map of the UTC day has the other one. When the contract, as it last answered (on that
   day or an earlier one), named no allowance for any entry of the picker but the credit-billed ones, the
   proxy counts no turn, reports no allowance, sends no turn for the map and refuses nothing by the map's
-  counts (`contractHasNoAllowances`). A new `…Word` key gets a budget with `app: "word"` in
+  counts (`contractHasNoAllowances`). On an account that can pay with credits no count
+  refuses a model: the turn is sent unless the contract has the model as `disabled_by_usage`,
+  and the server's answer decides. A new `…Word` key gets a budget with `app: "word"` in
   `METERED_BUDGETS` and a `budget` in `word-agent.ts`. `claude-opus-5(word)`, `claude-opus-4.8(word)`,
   `gpt-5.6(word)` and `gpt-5.5(word)` are IDs the pane's picker doesn't offer. Name an entry as the other
   model IDs are named (`gpt-5.5`), so that people can read it, and not in the agent's format (`GPT55`).
