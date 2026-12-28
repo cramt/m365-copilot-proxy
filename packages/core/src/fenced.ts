@@ -1265,7 +1265,7 @@ const FENCE_LINE = /^([ \t]*)(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
 // level only, where they can't be mistaken for nesting: prose then an opener on
 // one line ("Running it: ```bash"), and a closer glued to the last line of the
 // body ("ls -la```").
-const FENCE_OPEN_MIDLINE = /(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
+const FENCE_OPEN_MIDLINE = /(?<!`)(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
 const FENCE_CLOSE_GLUED = /[^`\s](`{3,})[ \t]*$/;
 // A <tool_response> element, as the proxy writes a tool's result and as a model
 // writes one that it invents or quotes: its opening tag anywhere, the tag at

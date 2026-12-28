@@ -1907,3 +1907,24 @@ describe("unreadableToolFenceAt: where the block that unreadableToolFence names 
     expect(at("Nothing to run.")).toBe(-1);
   });
 });
+
+describe("FENCE_OPEN_MIDLINE backtracking (#199)", () => {
+  it("scans a long run of backticks after prose in linear time", () => {
+    const line = `a${"`".repeat(80_000)} a`;
+    const reply = `Text.\n${line}\nMore text.`;
+    const start = performance.now();
+    const parsed = parseFencedToolCalls(reply, specs);
+    const elapsedMs = performance.now() - start;
+
+    expect(parsed.calls).toEqual([]);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it("still matches mid-line openers with 3 or more backticks", () => {
+    for (const fence of ["```", "````", "`````"]) {
+      const reply = `Running it: ${fence}bash\nls\n${fence}`;
+      const parsed = parseFencedToolCalls(reply, specs);
+      expect(parsed.calls.map((call) => JSON.parse(call.function.arguments).command)).toEqual(["ls"]);
+    }
+  });
+});
