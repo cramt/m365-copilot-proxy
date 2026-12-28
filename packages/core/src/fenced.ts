@@ -1453,7 +1453,19 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       }
     } else {
       const top = stack[stack.length - 1];
-      if (f && f.char === top.char && f.bare && f.len >= top.len) {
+      // Inside a tool block whose body leaves a shell heredoc open, a bare fence
+      // line is part of the heredoc text, not the closing fence (#196).
+      const bareCloses =
+        f &&
+        f.char === top.char &&
+        f.bare &&
+        f.len >= top.len &&
+        !(
+          stack.length === 1 &&
+          isTool(open.info) &&
+          openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, offset - 1)))
+        );
+      if (bareCloses) {
         const popped = stack.pop()!;
         if (stack.length === 0) {
           blocks.push({
