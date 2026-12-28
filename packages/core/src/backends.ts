@@ -123,8 +123,8 @@ const CHAT_MODELS: ReadonlyArray<{ base: string; window?: number; credits?: bool
 // 5.5 answered 1.6M characters (~645k), and Sonnet 5.5 refused 2.0M. The Fast
 // variants serve the same models faster and take their numbers. Code is the
 // same runtime. On 2026-12-22 the catalog listed Opus 5.6 and Sonnet 5.6, with
-// no Fast variant, and no longer Sonnet 5.5, which it still serves (§79 F229).
-// Their windows aren't measured, so they carry the 5.5 models' 640k (H79a): with
+// no Fast variant, and no longer Sonnet 5.5, which it still serves (§80 F244).
+// Their windows aren't measured, so they carry the 5.5 models' 640k (H80a): with
 // none, `/v1/models` would advertise 1,000,000 tokens.
 const RUNTIME_MODELS: ReadonlyArray<{ base: string; runtimeModel: string; window?: number }> = [
   { base: "gpt-6.2-sol", runtimeModel: "gpt-6.2-sol", window: 885_000 },

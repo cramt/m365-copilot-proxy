@@ -10,7 +10,7 @@ import type { MeteredBudget } from "./priority-access.js";
 //
 // A tone is not always one model: `Claude_Sonnet` serves Claude Sonnet 4.6 on
 // the included scenario and the paid Sonnet on the paid one: Sonnet 5.6 on some
-// premium accounts since 2026-12-22 and Sonnet 5.5 on others (docs §79; Sonnet 5.5
+// premium accounts since 2026-12-22 and Sonnet 5.5 on others (docs §80; Sonnet 5.5
 // since tone-probe 2026-10-06, docs §26, and Sonnet 5 until then). The scenario
 // therefore has to be derivable from the MODEL ID as well as the tone — see
 // PAID_SCENARIO_MODELS below.
@@ -55,7 +55,7 @@ const MODEL_TONES: Record<string, string> = {
   // one premium account it has been Claude Sonnet 5.6 since 2026-12-22 (self-IDs
   // "Claude Sonnet 5.6", the selector titles it "Sonnet 5.6"); on another it was
   // still Sonnet 5.5 the next day. Both lower the `ClaudeSonnet55Query*` keys
-  // (docs §79 F231), so `claude-sonnet-5.6` and `claude-sonnet-5.5` get the same
+  // (docs §80 F246), so `claude-sonnet-5.6` and `claude-sonnet-5.5` get the same
   // model, the one the account has (`scripts/chathub-tones.mjs` says which). It
   // was Sonnet 5.5 everywhere from 2026-10-06 (§26). The scenario comes from
   // PAID_SCENARIO_MODELS. Metered, like Opus 5.5 (METERED_BUDGETS).
@@ -422,7 +422,7 @@ export const PAID_SCENARIO_TONES: ReadonlySet<string> = new Set([
  *
  * `Claude_Sonnet` is one tone and two models: Sonnet 4.6 on the included
  * scenario, the paid Sonnet on the paid one (Sonnet 5.6 on some premium accounts
- * since 2026-12-22, Sonnet 5.5 on others, docs §79 F231).
+ * since 2026-12-22, Sonnet 5.5 on others, docs §80 F246).
  * PAID_SCENARIO_TONES can't express that (it would drag `claude-sonnet` onto the
  * paid model too), so the choice lives on the model ID. Unmapped strings a client
  * may send for the same model (`claude-sonnet-5.6[1m]`, a dated
@@ -445,7 +445,7 @@ const SONNET_5_PATTERN = /sonnet[-_ ]?5(?!\d|\.\d)/i;
 
 /**
  * True when this model ID is the paid scenario's `Claude_Sonnet`: Claude Sonnet
- * 5.6 or 5.5, by account (docs §79 F231). The name stays, for its callers.
+ * 5.6 or 5.5, by account (docs §80 F246). The name stays, for its callers.
  */
 export function isSonnet55Model(model: string): boolean {
   return PAID_SCENARIO_MODELS.has(model) ||

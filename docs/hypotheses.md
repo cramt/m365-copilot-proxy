@@ -10161,12 +10161,12 @@ restatement pattern StreamHub has sent since §40 F107.
   streamed 4-line reply where `isLastUpdate` stripped `[idx]:\n    ` while the re-sent delta kept it, and a
   tool-agent (`3PDeclarativeAgent`) `bash` tool call.
 
-## 79. Dec 22 2026 — Opus 5.6 and Sonnet 5.6: on the agent runtime both, on Chat Sonnet only
+## 80. Dec 22 2026 — Opus 5.6 and Sonnet 5.6: on the agent runtime both, on Chat Sonnet only
 
 Read on a premium account billed in credits, on 2026-12-22 between 21:50 and 22:15 UTC (Chathub service
-`1.0.03643.75864`), and on 2026-12-24 at 06:27–06:34 UTC for F229's runtime turns.
+`1.0.03643.75864`), and on 2026-12-24 at 06:27–06:34 UTC for F244's runtime turns.
 
-### F229 — the agent runtime lists `opus-5.6` and `sonnet-5.6`, and no longer `sonnet-5.5`, which it still serves 🟢
+### F244 — the agent runtime lists `opus-5.6` and `sonnet-5.6`, and no longer `sonnet-5.5`, which it still serves 🟢
 `GET /v1/models` (through `m365-copilot-api models --live`) listed `gpt-6.2-sol-substrate`, `gpt-6.2-sol-fast`,
 `gpt-6.3-astra`, `gpt-6.3-astra-fast`, `opus-5.5`, `opus-5.5-fast`, `opus-5.6` and `sonnet-5.6`, each taking
 `low` to `max` but `gpt-6.2-sol-substrate` (to `xhigh`). Neither 5.6 model has a Fast variant, and
@@ -10177,20 +10177,20 @@ refused: on 2026-12-23 `POST /v1/messages` accepted it on an account without run
 `sonnet-5.6` and `opus-5.6` were charged as `claude-sonnet-5-6` (10.44) and `claude-opus-5-6` (6.97), so each ID
 gets the model it names. `m365-copilot-api` refuses `sonnet-5.5` itself, from the live list, before sending.
 **Shipped:** `RUNTIME_MODELS` names the two `claude-opus-5.6` and `claude-sonnet-5.6`, with the 5.5 models'
-window (640k) until theirs is measured (H79a); without one, `/v1/models` advertised 1,000,000 tokens. Unnamed,
+window (640k) until theirs is measured (H80a); without one, `/v1/models` advertised 1,000,000 tokens. Unnamed,
 `claude-opus-5.6(code)` went out as the runtime model `claude-opus-5.6` and was refused (`MODEL_NOT_IN_CATALOG`).
 `sonnet-5.6`, with no framing default of its own, got the handler's default for the runtime, `relay_batch`;
-named, it gets Sonnet 5.5's `relay`, a change that stands until H79b is run.
+named, it gets Sonnet 5.5's `relay`, a change that stands until H80b is run.
 
-### F230 — on Chat, Opus is still 5.5; the selector's Sonnet item is "Sonnet 5.6" 🟢
+### F245 — on Chat, Opus is still 5.5; the selector's Sonnet item is "Sonnet 5.6" 🟢
 `scripts/chathub-tones.mjs` read `Claude_Opus` "Opus 5.5" and `Claude_Sonnet` "Sonnet 5.6" (on this account; another's
-selector still read "Sonnet 5.5" the next day, F231), so Opus 5.6 is on the
+selector still read "Sonnet 5.5" the next day, F246), so Opus 5.6 is on the
 runtime only. A `Magic` turn's metering map (`scripts/metering.mjs`) had no key naming 5.6: Opus 40/75 under
 `ClaudeOpusQueryDaily` / `ClaudeOpusQuery75`, Sonnet 80/150 under `ClaudeSonnet55Query*`. The selector also had
 items this proxy doesn't map: `Grok_Reasoning` "Grok 4.6", `DeepSeek_Flash` "Copilot-1", `Enhance` "Critique"
 and `Forum` "Compare".
 
-### F231 — the paid `Claude_Sonnet` is Sonnet 5.6 on one premium account and still 5.5 on another, on the same budget 🟢
+### F246 — the paid `Claude_Sonnet` is Sonnet 5.6 on one premium account and still 5.5 on another, on the same budget 🟢
 Two `Claude_Sonnet` turns on `OfficeWebPaidCopilot` / `Premium`: the second answered "Claude Sonnet 5.6" to
 "Which model are you, exactly?" (the first reply was lost to the probe's field name, so the self-ID is n=1), and
 each lowered `ClaudeSonnet55QueryDaily` and `ClaudeSonnet55QueryWeekly` by 1 (80/150 → 79/149 → 78/148). As on
@@ -10204,10 +10204,10 @@ Sonnet the account has, and `scripts/chathub-tones.mjs` says which, without a tu
 `claude-sonnet-5-6-…` or a `[1m]` suffix through `PAID_SONNET_PATTERN`), draws the `sonnet-5.5` budget and
 defaults to `relay`. Before it, `claude-sonnet-5.6` went out on the included scenario and got Sonnet 4.6.
 
-- **H79a** — Opus 5.6 and Sonnet 5.6 read in one runtime turn what Opus 5.5 and Sonnet 5.5 do, 1.6M characters (§48
+- **H80a** — Opus 5.6 and Sonnet 5.6 read in one runtime turn what Opus 5.5 and Sonnet 5.5 do, 1.6M characters (§48
   F133): the window their IDs now carry. **Probe:** F133's needle turn, sent through the proxy to
   `claude-opus-5.6(cowork)` and `claude-sonnet-5.6(cowork)` (`scripts/context-needle-probe.mjs` sends only Chat
   turns). On the 5.5 models it cost 481 and 236 credits. **Falsified** if the turn is refused or misses a code.
-- **H79b** — `relay_batch` takes fewer turns than `relay` on Sonnet 5.6 with no solve lost, as on Sonnet 5.5's bench
+- **H80b** — `relay_batch` takes fewer turns than `relay` on Sonnet 5.6 with no solve lost, as on Sonnet 5.5's bench
   (−34%, §30 H30e). On Sonnet 5 it was −15% on the bench and −6% in real pi (§25 F63). **Probe:** bench both, then
   real pi. **Falsified** if the turns per task don't differ or `relay_batch` loses solves.

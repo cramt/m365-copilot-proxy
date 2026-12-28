@@ -76,7 +76,7 @@ describe("model IDs with a backend", () => {
     expect(listModelEntries(["cowork"], null).length).toBeGreaterThan(3); // no catalog: the whole table
   });
 
-  it("names the runtime's Opus 5.6 and Sonnet 5.6 by their Chat names, with the 5.5 models' window until theirs is measured (§79)", () => {
+  it("names the runtime's Opus 5.6 and Sonnet 5.6 by their Chat names, with the 5.5 models' window until theirs is measured (§80)", () => {
     process.env.M365_BACKENDS = "chat,cowork,code";
     const ids = listModelEntries(["cowork"], ["opus-5.5", "opus-5.6", "sonnet-5.6"]).map(formatModelId);
     expect(ids).toEqual(["claude-opus-5.6(cowork)_640k_credit", "claude-opus-5.5(cowork)_640k_credit", "claude-sonnet-5.6(cowork)_640k_credit"]);

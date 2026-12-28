@@ -443,7 +443,7 @@ without NixOS: `nix run github:cramt/m365-copilot-proxy -- 4141`.
 | `quick` | Gpt_5_5_Chat | Alias of `gpt-5.5` (its old `Gpt_Quick` tone was retired — see below) |
 | `think-deeper` | Gpt_5_5_Reasoning | Alias of `gpt-5.5-think-deeper` (its old `Gpt_Reasoning` tone was retired) |
 | `claude` / `claude-sonnet` / `claude-sonnet-4.6` | Claude_Sonnet | Real Anthropic Claude Sonnet 4.6 (agent-less path). **Premium accounts only**: a non-premium one is refused it by licence ([hypotheses §49 F146](docs/hypotheses.md)). 78/90 on the bench with the `relay` framing (47/76 with `baseline`). Defaults to `relay_batch`: 40/40, and 21% fewer turns driving real pi (20/20). `claude-sonnet-4.5` is kept as an alias |
-| `claude-sonnet-5.6` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.6 on the premium accounts that have had it since 2026-12-22, and Claude Sonnet 5.5 on the others: `node scripts/chathub-tones.mjs` prints which one `Claude_Sonnet` is, without a turn ([hypotheses §79](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and draws the same quota as Sonnet 5.5 below. Defaults to `relay` (not benchmarked yet) |
+| `claude-sonnet-5.6` | Claude_Sonnet (paid scenario) | Claude Sonnet 5.6 on the premium accounts that have had it since 2026-12-22, and Claude Sonnet 5.5 on the others: `node scripts/chathub-tones.mjs` prints which one `Claude_Sonnet` is, without a turn ([hypotheses §80](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** and draws the same quota as Sonnet 5.5 below. Defaults to `relay` (not benchmarked yet) |
 | `claude-sonnet-5.5` | Claude_Sonnet (paid scenario) | The same model as `claude-sonnet-5.6`: Claude Sonnet 5.6 or 5.5, by account. Claude Sonnet 5.5 has a `2026-06` cutoff (as of 2026-12-15) and was the fastest 3/3 solver on the 8-house logic puzzle ([hypotheses §72](docs/hypotheses.md)). **Needs a paid/premium Copilot seat** — same tone as above, the scenario picks the model — and has a separate quota: 80 turns a day, 150 a week (see below). Defaults to `relay`, inherited from Sonnet 5 (not benchmarked yet) |
 | `claude-sonnet-5` | Claude_Sonnet_5 (paid scenario) | Claude Sonnet 5. **Needs a paid/premium Copilot seat**; no separate quota. 27/30 on the bench with the `relay` framing (6/40 with `baseline`; see below) |
 | `claude-sonnet-think-deeper` | Claude_Sonnet_Reasoning | Claude reasoning. **Premium accounts only**: a non-premium one is refused it by licence |
@@ -666,7 +666,7 @@ it, the paid `Claude_Sonnet` was Sonnet 5, which is why `claude-sonnet-5` now ma
 Sonnet 4.6 needs a premium account too: a non-premium one is refused it by licence.
 Since 2026-12-22 the paid `Claude_Sonnet` is **Sonnet 5.6** on some premium accounts and still 5.5 on
 others: `claude-sonnet-5.5` and `claude-sonnet-5.6` both get the one the account has, and
-`node scripts/chathub-tones.mjs` prints which, without a turn ([hypotheses §79](docs/hypotheses.md)).
+`node scripts/chathub-tones.mjs` prints which, without a turn ([hypotheses §80](docs/hypotheses.md)).
 
 **Sonnet 5.5 is metered: 80 turns a day, 150 a week** (Sonnet 5.6 draws the same quota), separately from Opus, one per turn (in a
 coding loop, one per tool call). The proxy handles it like the Opus quota below:
@@ -831,7 +831,7 @@ The runtime's models come from its live catalog (read every 10 minutes), which c
 it listed GPT-5.5, GPT-6.1 Sol, GPT-6.2 Sol (and Fast), GPT-6.2 Astra, Opus 5.5 (and Fast) and Sonnet 5.5,
 by that afternoon only the three Claude models, and by evening GPT-6.2 Sol again as
 `gpt-6.2-sol-substrate`, with GPT-6.2 Sol Fast and GPT-6.2 Astra. On 2026-12-22 it listed Opus 5.6 and
-Sonnet 5.6 and no longer Sonnet 5.5 ([hypotheses §79](docs/hypotheses.md)). A model it doesn't have gets a 400
+Sonnet 5.6 and no longer Sonnet 5.5 ([hypotheses §80](docs/hypotheses.md)). A model it doesn't have gets a 400
 `model_not_found`. GPT-6.2 Sol there takes up to about 885k tokens in one message, on Cowork and Code alike:
 885,233 o200k tokens answered, 891,591 refused, which GPT-6.2 Astra and Sol Fast refused too; every GPT
 model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).

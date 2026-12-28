@@ -1035,7 +1035,7 @@ describe("defaultFramingForModel", () => {
     }
   });
 
-  it("gives claude-sonnet-5.6, the paid Claude_Sonnet like claude-sonnet-5.5, Sonnet 5.5's relay (§79)", () => {
+  it("gives claude-sonnet-5.6, the paid Claude_Sonnet like claude-sonnet-5.5, Sonnet 5.5's relay (§80)", () => {
     for (const id of ["claude-sonnet-5.6", "claude-sonnet-5-6-20261222"]) {
       expect(defaultFramingForModel(id)).toBe("relay");
     }
