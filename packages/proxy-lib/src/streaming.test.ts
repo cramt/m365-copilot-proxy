@@ -12,8 +12,9 @@ const scripted: {
   texts: string[];
   /** Per-call overrides, consumed front-first (e.g. a Disengaged turn, then an answer). `deltas` sends the
    *  turn's text in those pieces, where a turn otherwise arrives as one; `fails` ends its stream with an error;
-   *  `unsent` is a turn that the session refuses without sending it, and so doesn't count. */
-  queue: Array<{ fullText: string; conversationLost?: boolean; unsent?: boolean; deltas?: string[]; fails?: Error; onRun?: (signal?: AbortSignal) => void; messageType?: string | null; contentOrigin?: string; apology?: boolean; result?: { value: string; errorCode?: string; message?: string }; metering?: Record<string, number>; throttle?: { current: number; max: number } | null; turnState?: string; reasoning?: string[] }>;
+   *  `unsent` is a turn that the session refuses without sending it, and so doesn't count; `hold` keeps the
+   *  turn going, with nothing of its reply sent yet, until it resolves. */
+  queue: Array<{ fullText: string; hold?: Promise<void>; conversationLost?: boolean; unsent?: boolean; deltas?: string[]; fails?: Error; onRun?: (signal?: AbortSignal) => void; messageType?: string | null; contentOrigin?: string; apology?: boolean; result?: { value: string; errorCode?: string; message?: string }; metering?: Record<string, number>; throttle?: { current: number; max: number } | null; turnState?: string; reasoning?: string[] }>;
   /** The model argument of every run() call, in order. */
   models: string[];
   /** The `useAgent` argument of every run() call, in order. */
@@ -105,6 +106,7 @@ vi.mock("@m365-copilot/core", async (importActual) => {
         turnState: next?.turnState ?? "Completed",
         reasoning: thoughts.join(""),
         async *[Symbol.asyncIterator]() {
+          if (next?.hold) await next.hold;
           for (const d of deltas) {
             await Promise.resolve(); // yield to the event loop between deltas
             // Like the real session: an aborted signal sends Stop and the turn ends.
@@ -5162,6 +5164,49 @@ describe("Word's agent as a backend (§78)", () => {
     expect(officeAgentRuns[1].text).toContain("a.txt");
     expect(officeAgentRuns[1].text).not.toContain("xxxxxxxx");
     expect(officeAgentRuns[1].conversation).toBe(officeAgentRuns[0].conversation);
+  });
+
+  it("answers requests on the `chat` backend, Word's agent and Excel's agent at once: each in a conversation of its own, in whichever order their turns end", async () => {
+    const MODELS = ["gpt-5.5", "auto(word)", "auto(excel)"] as const;
+    /** One client per backend: its history, and the conversation that each of its turns went into. */
+    const clients = MODELS.map((model) => ({ model, messages: [{ role: "user", content: `${model}: ${opener()}` }] as any[], conversations: [] as string[] }));
+    /** Send every client's next request, each once the one before it has a turn going, then end the turns in `order`. */
+    const round = async (order: readonly number[], reply: (model: string) => string) => {
+      const [before, textsBefore] = [scripted.runs, scripted.texts.length];
+      const end: Array<() => void> = [];
+      const responses: Array<Promise<Response>> = [];
+      for (const [i, client] of clients.entries()) {
+        scripted.queue.push({ fullText: reply(client.model), hold: new Promise<void>((resolve) => { end[i] = resolve; }) });
+        responses.push(handleChatCompletion(ChatCompletionRequest.parse({ model: client.model, messages: [...client.messages] }), pool));
+        await vi.waitFor(() => expect(scripted.runs).toBe(before + i + 1));
+        client.conversations.push(scripted.convs.at(-1)!);
+      }
+      // Three turns are going on, and none has ended: no request waited for another backend's turn.
+      const sent = scripted.texts.slice(textsBefore);
+      for (const i of order) {
+        end[i]!();
+        const res = await responses[i]!;
+        expect(res.status, clients[i]!.model).toBe(200);
+        const message = (await res.json()).choices[0].message;
+        expect(message.content, clients[i]!.model).toBe(reply(clients[i]!.model));
+        clients[i]!.messages.push(message, { role: "user", content: `${clients[i]!.model}: go on` });
+      }
+      return sent;
+    };
+    const first = await round([2, 0, 1], (model) => `First reply on ${model}.`);
+    // Each turn carried its own client's message, and went to its own backend.
+    for (const [i, client] of clients.entries()) expect(first[i], client.model).toContain(client.messages[0].content);
+    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel"]);
+    expect(new Set(clients.map((c) => c.conversations[0])).size).toBe(3);
+    // The next turn of each goes on in its conversation, with what is new alone, while the others' turns go on.
+    const second = await round([1, 2, 0], (model) => `Second reply on ${model}.`);
+    for (const [i, client] of clients.entries()) {
+      expect(client.conversations[1], client.model).toBe(client.conversations[0]);
+      expect(second[i], client.model).toContain(`${client.model}: go on`);
+      for (const other of clients) expect(second[i], client.model).not.toContain(other.messages[0].content);
+    }
+    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel", "word", "excel"]);
+    expect(pool.size).toBe(3);
   });
 
   describe("a client that names models of several backends", () => {

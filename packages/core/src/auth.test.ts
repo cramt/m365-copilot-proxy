@@ -62,6 +62,33 @@ describe("authentication mode routing", () => {
     expect(mocks.getToken).toHaveBeenLastCalledWith(["extra-scope"], false);
   });
 
+  it("shares one acquisition between concurrent callers for the same scopes, and starts another once it has ended", async () => {
+    const release: Array<(token: string) => void> = [];
+    mocks.getToken.mockImplementation(() => new Promise<string>((resolve) => { release.push(resolve); }));
+    const auth = await import("./auth.js");
+    // Two conversations with an Office app's agent that begin at once, and a request for another scope.
+    const first = auth.getTokenForScope(["office-scope"]);
+    const second = auth.getTokenForScope(["office-scope"]);
+    const other = auth.getTokenForScope(["other-scope"]);
+    expect(mocks.getToken).toHaveBeenCalledTimes(2);
+    release[0]!("office-token");
+    release[1]!("other-token");
+    await expect(Promise.all([first, second, other])).resolves.toEqual(["office-token", "office-token", "other-token"]);
+    const later = auth.getTokenForScope(["office-scope"]);
+    expect(mocks.getToken).toHaveBeenCalledTimes(3);
+    release[2]!("later-token");
+    await expect(later).resolves.toBe("later-token");
+  });
+
+  it("starts an acquisition again after one that failed", async () => {
+    mocks.getToken.mockRejectedValueOnce(new Error("offline"));
+    const auth = await import("./auth.js");
+    const [first, second] = await Promise.allSettled([auth.getTokenForScope(["office-scope"]), auth.getTokenForScope(["office-scope"])]);
+    expect([first.status, second.status]).toEqual(["rejected", "rejected"]);
+    await expect(auth.getTokenForScope(["office-scope"])).resolves.toBe("native-token");
+    expect(mocks.getToken).toHaveBeenCalledTimes(2);
+  });
+
   it("does not fall back to browser credentials after a WAM failure", async () => {
     mocks.getToken.mockRejectedValue(new Error("530084"));
     const auth = await import("./auth.js");

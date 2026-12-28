@@ -617,6 +617,23 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   the secret code"), and that answer is not a refusal of the Chat mode's kind: with the task's line named
   `BUILD_TAG` in place of `SECRET_CODE` the four GPT entries called a tool in 12 requests of 12, and with
   `SECRET_CODE` in 7 of 12.
+- **One proxy serves the `chat` backend, Word's agent and Excel's agent at once; keep it so.** Each
+  conversation of the pool has a session and an upstream connection of its own (a Chathub or StreamHub socket
+  for each turn, an AugLoop session for each Office conversation), the pool's key has the backend, and nothing
+  makes a request wait for another conversation's turn: with three to six conversations at once, over Chathub,
+  over StreamHub and over both in one proxy, the turns of a round began within a second and before any of them
+  ended, and each reply had the history of its own conversation (§83 F257). What they share is the account's
+  state: the turn budget (`awaitTurnBudget` decides one request at a time, and that is all that it
+  serializes), the degradation backoff, the allowances' counts, and the sign-in. So module-level state must be
+  keyed by the app's backend, and what several conversations can start at the same moment must be shared, not
+  repeated: `getTokenForScope` shares one acquisition for a set of scopes, since each Office conversation asks
+  for AugLoop's token as its session opens and a browser login has one profile; `getOrCreateAgent` shares one
+  provisioning, since two conversations that begin without a cached agent would each create one; and the
+  contract's cache keeps the answer of the later ask when an earlier ask's answer arrives after it. `getToken`
+  and a scope's acquisition can still start a browser login each at the same moment (Chathub's and AugLoop's
+  tokens are of different scopes): that has not been seen, and is not handled (§83 H83b). The check on a live
+  account is E-CONCURRENT in `docs/experiments.md`. It begins several conversations at the same moment, where
+  operating principle 1 has experiments run one conversation at a time: read its entry before a run.
 - **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
   ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
   `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents

@@ -1363,6 +1363,31 @@ describe("OfficeAgentSession", () => {
       await fake.until(() => fake.openSockets() === 0, "the connection's close");
     });
 
+    it("keeps what a later ask said of a model when an earlier ask's answer comes after it", async () => {
+      const contract: Record<string, any> = { Opus55: used(2), "fable-id": UNPAID };
+      agent([{ pieces: ["a"] }, { pieces: ["b"] }], contract);
+      const answers = fake.onSignal;
+      let held: Parameters<typeof answers> | null = null;
+      fake.onSignal = (type, body, itemId) => {
+        if (type.endsWith("GetModelContractSignal") && !held) held = [type, body, itemId];
+        else answers(type, body, itemId);
+      };
+      // The first turn's ask names the picker's entries, and gets no answer for now.
+      const s = metered();
+      await turn(s, "one", "claude-opus-5.5");
+      later(1);
+      // The second one's ask, for an ID outside the picker, is answered at once: the allowance is used up by then.
+      contract.Opus55 = USED_UP;
+      await turn(s, "two", "Opus48");
+      await fake.until(() => officeAgentRefuses(METERED, "claude-opus-5.5"), "the second ask's answer");
+      // The first ask's answer comes now, as the contract was when it was asked.
+      contract.Opus55 = used(2);
+      answers(...held!);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(officeAgentRefuses(METERED, "claude-opus-5.5")).toBe(true);
+      expect(allowancesLeft("word")).toMatchObject({ ClaudeOpus55QueryDailyWord: 0 });
+    });
+
     it("sends no reading turn for a model that the contract refuses", async () => {
       agent([{ pieces: ["a"] }], { Opus55: used(2), "fable-id": UNPAID, "astra-id": UNPAID });
       const read = vi.fn(async () => OPUS55(38, 44));

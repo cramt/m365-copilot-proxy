@@ -610,9 +610,10 @@ function askContract(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAge
       if (!body) return;
       if (body.success === false) { settle(new Error("the server answered success: false")); return; }
       const entries = contractEntries(body);
-      // An entry an earlier answer had and this one doesn't (another turn's own) stays, with that answer's time.
+      // An entry an earlier answer had and this one doesn't (another turn's own) stays, with that answer's time. So
+      // does one that a later ask has answered already: two conversations' asks can be answered out of order.
       const kept = contracts.get(app.backend) ?? new Map<string, { at: number; entry: Json }>();
-      for (const [id, entry] of entries) kept.set(id, { at: asked, entry });
+      for (const [id, entry] of entries) if ((kept.get(id)?.at ?? 0) <= asked) kept.set(id, { at: asked, entry });
       contracts.set(app.backend, kept);
       noteContractCounts(app, entries.values(), asked);
       // An account that can pay with credits is served past a used-up allowance.
