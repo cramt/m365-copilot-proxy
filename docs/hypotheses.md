@@ -11394,6 +11394,7 @@ defaults to `relay`. Before it, `claude-sonnet-5.6` went out on the included sce
 - **H80b** — `relay_batch` takes fewer turns than `relay` on Sonnet 5.6 with no solve lost, as on Sonnet 5.5's bench
   (−34%, §30 H30e). On Sonnet 5 it was −15% on the bench and −6% in real pi (§25 F63). **Probe:** bench both, then
   real pi. **Falsified** if the turns per task don't differ or `relay_batch` loses solves.
+
 ---
 
 ## 81. Dec 21 2026 — a lone array/object param reached the harness as a JSON string
