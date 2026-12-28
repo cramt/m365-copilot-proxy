@@ -14,7 +14,6 @@ import {
   isIncludedOpusModel,
   meteredBudgetOf,
   PRIORITY_ACCESS_FALLBACK_ENV,
-  priorityAccessFallbackModel,
   isSonnet5Model,
   isSonnet55Model,
   isAgentRouteAlive,
@@ -31,6 +30,7 @@ import {
   toneUsesToolAgent,
   toolRequestUsesAgent,
 } from "./copilot.js";
+import { priorityAccessFallbackModel } from "./backends.js";
 
 const INCLUDED = { scenario: "OfficeWebIncludedCopilot", licenseType: "Starter" };
 const PAID = { scenario: "OfficeWebPaidCopilot", licenseType: "Premium" };
