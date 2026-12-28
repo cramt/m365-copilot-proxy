@@ -1392,7 +1392,7 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_RUNTIME_CONVERSATION_TTL_MINUTES` | The same for Cowork and Code conversations, in minutes (default `30`; Chat's TTL under `M365_SAVE_HISTORY=1`). They show as tasks in the Copilot app until deleted, so the proxy drops and deletes one this long after its last request, checking every minute. See [Backends](#backends-chat-cowork-and-code). |
 | `M365_TURN_CHUNK_BYTES` | On the `chat` backend, the longest turn the proxy sends M365 whole, in UTF-8 bytes (default `400000`, at least `1024`; `0` sends every turn whole). M365 answers a turn of about 500k characters but doesn't keep it in the conversation, so a longer one goes up in parts: a replayed history as earlier-conversation parts the model acknowledges, then the request with the system prompt and tool framing; a long follow-up as numbered parts ([hypotheses §46, §47](docs/hypotheses.md)). |
 | `M365_MAX_TURN_PARTS` | On the `chat` backend, the most M365 turns a long turn may take, its parts and the answered one (default `12`, at least `2`). Each part is a turn on the account's turn budget and, on a metered model, a unit of its allowance. A request that needs more gets a 400 `context_length_exceeded`, so the client compacts. |
-| `M365_REPORT_USAGE` | Set to `0` for zero token counts in `usage`. By default they are estimates (see below). |
+| `M365_REPORT_USAGE` | Set to `0` for zero token counts in `usage`. By default they are estimates (see below). With `0`, pi 1.10 drops an answer that ends as `length`; set `M365_OUTPUT_CHAR_CEILING=0` as well to keep it. |
 | `M365_NO_REASONING` | Set to `1` to leave the model's chain of thought out of replies. By default it goes out as `reasoning_content` (see [Chain of thought](#chain-of-thought-reasoning_content)). |
 | `M365_TURN_IDLE_MS` | On the `chat` backend, the maximum silence between received frames, including before handshake (default `120000` ms); invalid, nonpositive or timer-overflow values fall back to the default. |
 | `M365_RECONNECT_DELAY_MS` | On the `chat` backend, the delay before retrying a recognized network error (default `5000` ms; `0` disables the delay). Invalid, negative or timer-overflow values fall back to the default. |
@@ -1411,6 +1411,12 @@ is configured with: OpenClaw's generated config gives every model 128,000. How m
 context M365 actually gives on the `chat` backend: GPT-6.x models read about 270k tokens a turn and
 summarize older turns; the Claude models read 2M characters or more and keep about
 1.6M over a conversation ([hypotheses §47](docs/hypotheses.md)).
+
+On `/v1/chat/completions`, `completion_tokens` is not the estimate for an answer that ends as
+`length`: it is the request's `max_completion_tokens` (or `max_tokens`) when that is the larger
+number, and a streamed answer of this kind has `usage` even without `stream_options.include_usage`.
+pi would otherwise drop the answer (hypotheses F9). A client that counts its context from `usage`
+counts that number too.
 
 The block also carries M365 extension fields with the **per-conversation
 message quota**:
@@ -1493,7 +1499,7 @@ pnpm run test:live    # Run live integration tests against M365
 - On the `word` backend, the Claude entries, and on a premium account `auto(word)`, send a reply whole when it is complete instead of streaming it, it passes no images or files on, and each of its conversations is a chat in your Copilot history until the proxy deletes it ([details](#words-copilot-agent-as-a-backend-word))
 - Streaming: **tool-less** responses stream incrementally (deltas forwarded as they arrive). **Tool-calling** turns are still buffered server-side — the raw text has to be parsed for tool-call fences before it can be emitted — so those arrive as a single chunk at the end (with an immediate HTTP 200 + heartbeats so the client never times out waiting)
 - **M365 deletes `[word]:` from a reply's final text**, code blocks included, and not every time: `[regex]::Replace(` arrives as `:Replace(`, and a Python `def f(self) -> list[str]:` or `if row[col]:` loses the token and the line break after it. The proxy puts the text back from the streamed deltas where it has them; on Windows it asks for full dotted .NET type names (`[System.Text.RegularExpressions.Regex]::Replace`) and won't run a PowerShell command that still lost one. A short reply may come without deltas, so Python or JavaScript written that way can still arrive broken (usually as a syntax error the model then sees). See [hypotheses §40 F111](docs/hypotheses.md)
-- On the `chat` backend, a single reply is capped by M365 at roughly 11-12k characters; a longer file written in one go can end early (finish_reason `length` from 12,000 characters, `M365_OUTPUT_CHAR_CEILING`)
+- On the `chat` backend, a single reply is capped by M365 at roughly 11-12k characters; a longer file written in one go can end early (finish_reason `length` from 12,000 characters, `M365_OUTPUT_CHAR_CEILING`). pi 1.10 prints such an answer with "Response was truncated" on stderr, and `pi -p` exits 1, whether M365 cut the answer or not
 
 ## License
 
