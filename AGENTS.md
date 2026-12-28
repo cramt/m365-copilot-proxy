@@ -238,7 +238,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `scripts/metering.mjs` prints it from one `Grok_Auto` turn, which no model answers and which lowers no key,
   §78 F237; the throttle counts it).
   **Sonnet 5.5 has the same kind of budget, its own** (80/day `ClaudeSonnet55QueryDaily`, 150/week
-  `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`). Budgets live in `METERED_BUDGETS`
+  `ClaudeSonnet55QueryWeekly` — which has reset daily, not on Monday, §30; `M365_SONNET_FALLBACK_MODEL`), and
+  Sonnet 5.6, the paid `Claude_Sonnet` on some premium accounts since 2026-12-22, draws it under the same keys (§80 F246). Budgets live in `METERED_BUDGETS`
   (`priority-access.ts`) and `meteredBudgetOf()` maps a model to one; walls are remembered per budget.
   GPT-6.1 Sol's and GPT-6.2 Sol's (`GPT61SolQuery*` / `GPT62SolQuery*`, daily and weekly) are listed for `usage`
   and `metering.mjs`, and no model maps to them; so is GPT-6.3 Astra's (`GPT63AstraQuery*`), 0 in a non-premium
@@ -308,15 +309,17 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   400 kB parts it lost the first part (§73 F213), as GPT-6.x does past ~270k. So `/v1/models` labels the
   window a conversation gets (`_272k`), not the one-turn number; `M365_TURN_CHUNK_BYTES=0` gives a one-off
   request the long window. `scripts/context-needle-probe.mjs` measures it.
-- **One tone can be two models — `Claude_Sonnet` is Sonnet 4.6 (included) and Sonnet 5.5 (paid);
-  `Claude_Sonnet_5` is Sonnet 4.6 (included) and Sonnet 5 (paid).** Microsoft swapped the paid
+- **One tone can be two models — `Claude_Sonnet` is Sonnet 4.6 (included) and the paid Sonnet (paid: 5.6 on some
+  premium accounts since 2026-12-22, 5.5 on others); `Claude_Sonnet_5` is Sonnet 4.6 (included) and Sonnet 5 (paid).** Microsoft swapped the paid
   `Claude_Sonnet` from Sonnet 5 to 5.5 on 2026-10-06 and moved Sonnet 5 to the new tone, unannounced
   (self-ID + a new `metering` key gave it away), and by 2026-12-15 Sonnet 5.5's stated cutoff had moved
   from `2026-01` to `2026-06` (emitting `ChainOfThoughtSummary` on every Chathub paid turn including
-  self-ID, §72 F207), so re-run the self-ID probes now and then.
+  self-ID, §72 F207). On 2026-12-22 it swapped 5.5 for 5.6 without a new key (self-ID and the selector's
+  title gave it away, §80), though not on every premium account: `claude-sonnet-5.5` and `claude-sonnet-5.6` both get
+  the one the account has. Re-run the self-ID probes now and then.
   So routing follows the **model ID** (`getScenarioForModel`, `PAID_SCENARIO_MODELS`), and so does
   the framing default (`defaultFramingForModel`). Never add `Claude_Sonnet` to
-  `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 (and spends its
+  `PAID_SCENARIO_TONES` — that silently turns `claude-sonnet` into Sonnet 5.5 or 5.6 (and spends its
   budget). `Claude_Sonnet_5` is in that set because nothing maps it for 4.6, and so are `Gpt_62_Chat`
   (`gpt-6.2`), `Gpt_62_Sol_Reasoning` (`gpt-6.2-sol`), and `Gpt_62_Astra_Reasoning` (`gpt-6.2-astra`): on
   the included scenario `Gpt_62_Chat` answers as `Gpt_5_5_Chat` (`2024-06`) instead of GPT-6.2 (`2026-04`,
@@ -586,10 +589,13 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   A scan can still push an opener that the scan before read as body, so after 8 scans a longer opener
   no longer nests, as on main (a crafted reply took a scan per repeated unit). Not one that names a
   tool inside a block that isn't one, which is the call after that block, nor one whose run inside a
-  tool block holds a closer and an opener (```` ``````write_file ```` is a closer glued to the next
-  call's opener). A tool fence inside a block that never closed is asked for again, or read when a
-  native closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is
-  an example and stays prose (hyp §67 F189).
+  tool block holds a closer and an opener (```` ``````write_file ```` stays body and is asked about).
+  Exception: a non-empty shell call outside an open heredoc can split a doubled run such as
+  ```` ``````bash ```` into the first call's closer and the next tool opener. Only identical adjacent
+  parsed calls collapse; a distinct next command remains a second call. Empty first blocks and heredocs
+  are not split. A tool fence inside a block that never closed is asked for again, or read when a native
+  closer ends it; one inside a block that closed, or inside a ```` ```markdown ```` document, is an
+  example and stays prose (hyp §67 F189).
 - **The synthetic `reply` tool's block is the model's answer in text, and no call: read it before the
   checks, read the calls with the request's own list and outside the blocks that closed, and ask where a
   tool block could be either.** `M365_INJECT_REPLY_TOOL=1` (or the `reply_tool` framing variant) adds a
