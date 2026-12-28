@@ -826,21 +826,6 @@ export const PRIORITY_ACCESS_FALLBACK_ENV: Readonly<Partial<Record<MeteredBudget
   "sonnet-5.5": "M365_SONNET_FALLBACK_MODEL",
 };
 
-/**
- * The model to serve a metered request with once its priority-access budget is
- * used up, instead of a 429: `M365_OPUS_FALLBACK_MODEL` for Opus 5.5 (typically
- * `claude-opus-4.8`), `M365_SONNET_FALLBACK_MODEL` for Sonnet 5.5 (typically
- * `claude-sonnet-5`). Opt-in, because it swaps the model: the response's
- * `model` field then names the one that answered. Ignored when it names a
- * metered model itself. Null for a budget with no such variable.
- */
-export function priorityAccessFallbackModel(budget: MeteredBudget): string | null {
-  const name = PRIORITY_ACCESS_FALLBACK_ENV[budget];
-  const v = name ? process.env[name]?.trim() : undefined;
-  if (!v || meteredBudgetOf(v)) return null;
-  return v;
-}
-
 export function getAvailableModels(): string[] {
   return Object.keys(MODEL_TONES);
 }
