@@ -1143,38 +1143,37 @@ too, and in every test did so as it answered `Auto`. So a Chat name that the tab
   conversation itself: turns sent after the deletion of its chat still had its messages.
   `M365_SAVE_HISTORY=1` keeps the chats.
 - **What is left of Word's allowances** is in each `/v1/chat/completions` response of a model that has one
-  (in a streamed one with `stream_options.include_usage`): `usage.x_m365_word_opus55_daily_remaining`,
+  (in a streamed one with `stream_options.include_usage`): `usage.x_m365_word_opus55_daily_remaining` or
   `x_m365_word_opus55_weekly_remaining` and so on ([the names](#usage--context-window--in-responses)). The
-  agent's turns don't report it, but for some once 90% is used. The counts are the `…Word` keys of Chathub's
-  metering map, and the account's throttle counts every Chathub turn, so the proxy keeps them with what
-  costs no turn first:
+  agent's turns don't report it, but for some once 90% is used. The proxy takes it from what costs no turn:
   - Word's model contract, which Word's pane asks what the account may use, and which the proxy asks every 5
     minutes while it sends turns on models other than `auto(word)`, or while a turn on that one goes on for
-    longer. It has the count of the day or of the week, whichever has fewer turns left, and the other count
-    follows from it, since each turn takes one from both.
-  - The maps that Chathub sends with the `chat` backend's paid-scenario turns.
-  - Its own turns, which it counts between the two.
-  - One turn sent for the map (on `Grok_Auto`, which no model answers), with a request for a model that has
-    an allowance, or for `gpt-6.2-astra(word)_credit` or `gpt-6.3-astra(word)_credit`, on a UTC day on which
-    this proxy process has had no map with both of its counts (one that is started for each task sends one
-    each time). It goes once the day's first ask of the contract about that model has ended, answered or
-    not. Where the contract has no count of a model, another goes when the counts are 30 minutes old and the
-    proxy's own turns have changed them, or the model is used up by them. None goes while the account is
-    throttled or the turn budget has no room for it and one request's turn above its reserve, or again on a
-    day on which one ended without a map.
+    longer. It has one count of a model's allowance: that of the day or of the week, whichever has fewer
+    turns left. A response carries that one.
+  - Its own turns, which it counts between two answers of the contract.
+  - The maps that Chathub sends with the `chat` backend's turns. On a premium account a paid-scenario turn's
+    map has both counts of each of Word's allowances (its `…Word` keys), and an included-scenario turn's map
+    (`gpt-5.5`, for example) has both counts of the GPT-6.2 Sol allowance alone. After such a turn a response
+    on the same UTC day carries both counts of the allowances that the map had: each turn takes one from both.
 
-  The request doesn't wait for that turn: a response carries what was known when it ended, and the first one
-  of a process can come without, or with one of a model's two counts. A turn takes its unit when it ends,
-  however long it was, and a failed turn or one that was stopped takes none. `node scripts/metering.mjs`
-  prints the same allowances from one Chathub turn. `node scripts/office-agent-probe.mjs --contract` prints
-  the contract's count of each model in Word's picker without a turn, and with `claude-opus-5` behind it the
+  The proxy sends no turn to read a count that the contract has. A turn for Chathub's map (on `Grok_Auto`,
+  which no model answers) goes only when the contract serves the request's model without a count of turns
+  while it counts other models, and only for a model that has an allowance, or for
+  `gpt-6.2-astra(word)_credit` or `gpt-6.3-astra(word)_credit` on an account that can pay for them. No
+  account tried had such a model, so none went.
+
+  The request doesn't wait for the contract: a response carries what was known when its turn ended, and the
+  first one of a process can come without a count. A turn takes its unit when it ends, however long it was,
+  and a failed turn or one that was stopped takes none. `node scripts/metering.mjs` prints the same
+  allowances from one Chathub turn. `node scripts/office-agent-probe.mjs --contract` prints the
+  contract's count of each model in Word's picker without a turn, and with `claude-opus-5` behind it the
   one of Opus 5 and 4.8 too.
 
   An account may have no such counts: a non-premium account's contract named no allowance for any entry of
   the picker. As long as the contract's last answer, of that day or an earlier one, names none (the
-  credit-billed entries aside), the proxy reports none and sends no turn for the map, and a model is used up
-  only when the server refuses a turn on it. `metering.mjs` prints `…Word` keys for such an account too,
-  which the agent's turns didn't lower.
+  credit-billed entries aside), the proxy reports none, and a model is used up only when the server refuses
+  a turn on it. `metering.mjs` prints `…Word` keys for such an account too, which the agent's turns didn't
+  lower.
 - **A used-up allowance is a 429**, as on Chat (`code: priority_access_exhausted`, `param: day|week`, a
   `Retry-After` to 00:00 UTC, Monday's for the week), and the proxy sends that model no turn until then,
   unless the account can pay with Copilot credits. Where the contract counts the model's turns, a request
@@ -1458,11 +1457,17 @@ On the Cowork and Code backends, `x_m365_credits` is what the request's turns
 were charged in Copilot credits. On the `word` backend, the response of a model
 that counts on one of Word's allowances carries what is left of each of them, as
 far as the proxy knows when the turn ends: `x_m365_word_<model>_daily_remaining`
-and `x_m365_word_<model>_weekly_remaining`, where `<model>` is `opus55`, `opus`
+or `x_m365_word_<model>_weekly_remaining`, where `<model>` is `opus55`, `opus`
 (Opus 5 and Opus 4.8), `sonnet55`, `gpt61sol` or `gpt62sol` (or `gpt62astra`,
-`gpt63astra` or `gpt63supernova`, for an account with allowances of those). A
-non-premium account's responses have none of them: Word's agent counts its
-turns on no allowance.
+`gpt63astra` or `gpt63supernova`, for an account with allowances of those).
+Word's model contract has the count of one of an allowance's two periods, the
+one with fewer turns left, and that is the field a response has. It has both for
+an allowance that a metering map of the same UTC day had: over Chathub a
+paid-scenario turn of the `chat` backend brings a map with all of Word's
+allowances, and on a premium account an included-scenario turn (`gpt-5.5`, for
+example) brings one with the allowance of GPT-6.2 Sol alone. A non-premium
+account's responses have none of them: Word's agent counts its turns on no
+allowance.
 
 The responses of `/v1/messages` and `/v1/responses` carry the token counts, and none
 of the `x_m365_…` fields.

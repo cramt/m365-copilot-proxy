@@ -1056,7 +1056,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals (§15) |
 | `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: the model contract, a turn's annotations, the chats in Copilot history (§15) |
 | `packages/core/src/word-agent.ts` | What is Word's own: its session's client and flights, its picker's models and the allowance each counts on, its Chat mode, the document it is given (§15) |
-| `packages/core/src/metering.ts` | What is left of the allowances of an Office app's agent, as the keys of Chathub's metering map: the counts of the maps and of the app's model contract less the turns answered since, and when a turn is sent for a map (§15) |
+| `packages/core/src/metering.ts` | What is left of the allowances of an Office app's agent, under the names of the keys of Chathub's metering map: the counts of the app's model contract and of the maps, less the turns answered since, and when a turn is sent for a map (§15) |
 | `packages/core/src/agent.ts` | Copilot Studio agent create/publish, BAP env discovery |
 | `packages/core/src/schemas.ts` | Zod schemas for SignalR frames & JWT claims |
 | `packages/proxy-lib/src/handler.ts` | OpenAI ↔ M365 translation, `SessionPool`, delta mode, tool-call parsing, one-call-per-turn, empty-response fail-fast |
@@ -1749,23 +1749,29 @@ after another did (2026-12-22, 2 turns). A map can be older than its arrival by 
 turn on Word's agent ended came 2.2 s later without that turn. The proxy keeps the keys' counts
 (`metering.ts`):
 
-- It takes them from every map that one of its Chathub turns brings, and from each answer of the contract:
-  the count that the answer has, and the model's other count moved by as much as that one differs from what
-  the proxy had for it. It subtracts one for each turn of the model answered since.
+- It takes them from each answer of the contract: the count that the answer has, and the model's other count,
+  where a map has brought one, moved by as much as that one differs from what the proxy had for it. It takes
+  both counts from every map that one of its Chathub turns for a request brings. It subtracts one for each
+  turn of the model answered since.
 - A count is of the time at which its turn or ask was sent, and is used on that UTC day only. The proxy's own
   turns that ended less than a second before that, or after it, can be in the count or not: when they explain
   how it differs from what the proxy had, the proxy keeps what it had. When it is lower than that, turns were
   sent elsewhere too, and the proxy takes it to have all of its own: a count that is too high costs a turn
   that the server refuses, and one that is too low has the proxy refuse a turn that the server would answer.
-- It keeps the counts in memory, and sends a turn for the map (`METERING_ROUTE`, §5) only when a request
-  comes for a metered model and the process has had no map with the model's two keys on that UTC day. Where
-  the contract has no count of a model, it also sends one when the counts are 30 minutes old and its own
-  turns have changed them, or the model is used up by them. A day's first such turn for a model goes once the
-  day's first ask of the contract about it has ended, answered or not. None goes when the contract, as it
-  last answered, named no allowance for any entry of the picker but the credit-billed ones. Two are at least
-  30 minutes apart. None goes while a throttle holds or the turn budget has no room for it and one request's
-  turn above its reserve (hypotheses §37), or again on a UTC day on which one ended without a map, and no
-  request waits for one.
+- It keeps the counts in memory, and sends no turn for a count that the contract has: where the contract
+  counts a model, the count of its one period is what is known, unless a Chathub turn of the `chat` backend
+  has brought a map of that UTC day with the other one: a paid-scenario turn's map has both counts of every
+  allowance, and the map of a premium account's included-scenario turn both counts of the GPT-6.2 Sol
+  allowance alone. A turn for the map (`METERING_ROUTE`, §5) goes only for a model that has an allowance in
+  the proxy's table (`gpt-6.2-astra` and `gpt-6.3-astra`, which are billed by credits, have one there too) and
+  that the contract, asked on that UTC day, has as `available` and without a count of turns, on an account
+  whose contract counts other entries: when the process has had no map with the model's two keys on that day,
+  or when the counts are 30 minutes old and either its own turns have changed them or the model is used up by
+  them. None went on the accounts tried: a premium account's contract counted every model with an allowance
+  that it served, and a non-premium account's contract counted none (hypotheses §83 F256). Two are at least 30
+  minutes apart. None goes while a throttle holds or the turn budget has no room for it and one request's turn
+  above its reserve (hypotheses §37), or again on a UTC day on which one ended without a map, and no request
+  waits for one.
 - The map isn't the same for every account. A premium account's had ten `…Word` keys on 2026-12-22. A
   non-premium account's had six more, for GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.3 Supernova
   (`GPT62AstraQueryDailyWord`, `GPT63AstraQueryDailyWord`, `GPT63SupernovaQueryDailyWord` and their `Weekly`
@@ -1773,19 +1779,20 @@ turn on Word's agent ended came 2.2 s later without that turn. The proxy keeps t
   counts the turns of the GPT-6.2 Astra and GPT-6.3 Astra entries on the keys of their names. The agent's ID
   for GPT-6.3 Supernova isn't known.
 - One of a model's two counts at 0 and the other above it is an allowance used up for the first one's period:
-  the proxy answers 429 `priority_access_exhausted` without a turn. Both at 0 say nothing: a non-premium
-  account had them so for `Opus5`, and the agent answered it. The turn is then sent, and the server's answer
-  decides. So it is while only one of the two is known, for an account that the contract lets pay with
-  Copilot credits (M365 served one with its keys at 0, hypotheses §73 F214), and until the contract has said
-  whether it does.
+  the proxy answers 429 `priority_access_exhausted` without a turn. So is the contract's count at 0 when no
+  map has brought the other: it is the count of the period with fewer turns left. Both at 0 say nothing: a
+  non-premium account had them so for `Opus5`, and the agent answered it. The turn is then sent, and the
+  server's answer decides. So it is for an account that the contract lets pay with Copilot credits (M365
+  served one with its keys at 0, hypotheses §73 F214), and until the contract has said whether it does.
 - No turn goes on a model that is used up. Other turns' asks name it too when it is one of the picker's
   entries, but a turn on `Auto` asks only when it lasts longer than 5 minutes. So a request for a model that
   is used up has the contract asked on a connection of its own, at most every 5 minutes (a minute after an
   ask that failed), and its answer ends the 429s when it has turns left.
 - The `/v1/chat/completions` responses of a model with an allowance carry what is left as
-  `usage.x_m365_word_<model>_daily_remaining` and `…_weekly_remaining` (`METERED_BUDGETS` has the names).
-  `scripts/metering.mjs` prints the map, and `scripts/office-agent-probe.mjs --contract` the contract's
-  counts of the picker's entries and of an ID named, without a turn.
+  `usage.x_m365_word_<model>_daily_remaining` or `…_weekly_remaining` (`METERED_BUDGETS` has the names): the
+  one that the contract names, and both once a map of the day has come. `scripts/metering.mjs` prints the
+  map, and `scripts/office-agent-probe.mjs --contract` the contract's counts of the picker's entries and
+  of an ID named, without a turn.
 
 The agent knows more IDs than the picker offers. The proxy has entries for four of them, which were seen
 to reach models of their own on a premium account (hypotheses §78 F230):
