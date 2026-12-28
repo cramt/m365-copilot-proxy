@@ -11394,3 +11394,24 @@ defaults to `relay`. Before it, `claude-sonnet-5.6` went out on the included sce
 - **H80b** — `relay_batch` takes fewer turns than `relay` on Sonnet 5.6 with no solve lost, as on Sonnet 5.5's bench
   (−34%, §30 H30e). On Sonnet 5 it was −15% on the bench and −6% in real pi (§25 F63). **Probe:** bench both, then
   real pi. **Falsified** if the turns per task don't differ or `relay_batch` loses solves.
+
+---
+
+## 81. Dec 21 2026 — a lone array/object param reached the harness as a JSON string
+
+### F247 — A tool whose only param is structured got it as the raw fence body 🟢
+`deriveFencedSpec` made a tool's only param its body, whatever its type, and the body is passed on
+verbatim. Open WebUI's tool search (`search_tools` + `call_tool`, Open WebUI 0.13) gives `call_tool` a
+single param, `calls`: an array of `{tool_name, params}`. Through the proxy it arrived as
+`{"calls": "[{\"tool_name\": …}]"}`, and Open WebUI answered `call_tool requires a non-empty calls array`
+— so every deferred tool was out of reach behind the proxy.
+
+- **Every shape failed:** `calls: [ … ]`, a bare `[ … ]`, a YAML block list under `calls:`, and
+  `{"calls": [ … ]}` all came out as one string (the first with its `calls: ` prefix in it).
+- **Fix:** a lone param of type `array` or `object` is a header instead, so `coerceHeaderValue` and the
+  YAML block reading (#50) convert it like any other structured param; `coerceHeaderValue` also reads an
+  inline JSON object for an `object` param. A lone text param is still the body.
+- **Live check (`claude-opus-5.5`, Chathub, through Open WebUI 0.13.3 with its own `<available_tools>`
+  system text and `call_tool` schema):** before, `calls` was a string; after, `{"calls":[{"tool_name":
+  "…","params":"{…}"}]}`. Without Open WebUI's system text the model guessed `name`/`arguments`, since the
+  template shows only `calls: <calls>`, not the item keys.
