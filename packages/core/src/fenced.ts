@@ -2491,7 +2491,24 @@ export function textAfterFirstToolFence(
   leftOut: readonly LeftOutBlock[] = [],
   written: string = text,
   lineOf: readonly number[] = [],
+  passedCalls?: number,
 ): string | null {
+  // For a batch, measure prose after the last call sent to the client.
+  // Omitted calls get their own notice. Preserve the prose between them.
+  if (passedCalls !== undefined) {
+    const calls = toolFences(text, specs, undefined, leftOut);
+    const last = calls[passedCalls - 1];
+    if (last) {
+      const at = (offset: number) => offsetInWritten(text, offset, written, lineOf);
+      let cursor = at(last.end);
+      let prose = "";
+      for (const call of calls.slice(passedCalls)) {
+        prose += written.slice(cursor, at(call.start));
+        cursor = at(call.end);
+      }
+      return prose + written.slice(cursor);
+    }
+  }
   const first = findFirstToolFence(text, specs, leftOut);
   return first ? written.slice(offsetInWritten(text, first.end, written, lineOf)) : null;
 }
