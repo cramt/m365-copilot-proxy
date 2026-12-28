@@ -231,6 +231,7 @@ export const WORD_AGENT: OfficeAgentApp = {
   otherBudgets: WORD_OTHER_BUDGETS,
   contractApp: "word",
   context: { clientSurface: "word-user", interactionMode: "app_read_only", clientFeatures: WORD_CLIENT_FEATURES },
+  signal: { capabilities: ["skills", "connectors", "plugins", "vertical-app"] },
   functions: { "word.get_active_document_html": WORD_EMPTY_DOCUMENT_HTML },
   history: { source: "word", productThreadType: "Word", scenario: "WordSidepaneWorkCopilot" },
 };

@@ -1278,13 +1278,13 @@ ${toolsBlock(tools)}`;
   },
 
   // relay_batch with the block as the answer to each of the user's messages, and
-  // not as what to reply with when a command is wanted. The default on Word's
-  // Copilot agent (defaultFramingOf in the handler). Under relay_batch its GPT-5.6,
-  // GPT-6.2 Sol and, on a non-premium account, Auto wrote the whole block into their
-  // reasoning in 8 of 99 turns and ended them with an empty reply, and 8 replies of
-  // 11 on its Auto, GPT-5.6, Sonnet 5.5 and Opus 5.5 were a call that runs a command
-  // which the user had only asked to read (docs §78 F240). Without the last
-  // sentence, a request for a commit message got a `printf` of one.
+  // not as what to reply with when a command is wanted. The default on an Office
+  // app's Copilot agent (defaultFramingOf in the handler). Under relay_batch Word's
+  // GPT-5.6, GPT-6.2 Sol and, on a non-premium account, Auto wrote the whole block
+  // into their reasoning in 8 of 99 turns and ended them with an empty reply, and 8
+  // replies of 11 on its Auto, GPT-5.6, Sonnet 5.5 and Opus 5.5 were a call that
+  // runs a command which the user had only asked to read (docs §78 F240). Without
+  // the last sentence, a request for a commit message got a `printf` of one.
   relay_answer(tools) {
     return batchNote(tools, `Your answer to each of my messages is ${blockRequest("a single ```bash block", true)}: what I should run next.`,
       "Once the output shows that the task is complete, your answer is one sentence that says so, with no block. And when I only ask you for words (an explanation, an opinion, a text, a command that I only want to read), your answer is just those words, with no block.");

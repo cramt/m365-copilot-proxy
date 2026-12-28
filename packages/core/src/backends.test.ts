@@ -10,6 +10,7 @@ import {
   resolveModelRoute,
 } from "./backends.js";
 import { getAvailableModels } from "./copilot.js";
+import { EXCEL_AGENT, EXCEL_MODELS } from "./excel-agent.js";
 import { WORD_AGENT, WORD_MODELS } from "./word-agent.js";
 
 afterEach(() => {
@@ -66,8 +67,8 @@ describe("model IDs with a backend", () => {
     expect(resolveModelRoute("claude-sonnet-5.5(code)", "cowork").backend).toBe("code"); // a named backend wins
   });
 
-  it("reads M365_BACKENDS leniently, and lists all four backends by default", () => {
-    expect(enabledBackends()).toEqual(["chat", "cowork", "code", "word"]);
+  it("reads M365_BACKENDS leniently, and lists all five backends by default", () => {
+    expect(enabledBackends()).toEqual(["chat", "cowork", "code", "word", "excel"]);
     process.env.M365_BACKENDS = " Cowork, chat,cowork,bogus ";
     expect(enabledBackends()).toEqual(["cowork", "chat"]);
     process.env.M365_BACKENDS = "bogus";
@@ -108,7 +109,7 @@ describe("model IDs with a backend", () => {
   });
 
   it("lists only real Chat models, and every listed ID routes back to its entry", () => {
-    process.env.M365_BACKENDS = "chat,cowork,code,word";
+    process.env.M365_BACKENDS = "chat,cowork,code,word,excel";
     const chatIds = new Set(getAvailableModels());
     for (const entry of listModelEntries()) {
       if (entry.backend === "chat") expect(chatIds).toContain(entry.base);
@@ -181,17 +182,78 @@ describe("Word's agent as a backend", () => {
   });
 });
 
+describe("Excel's agent as a backend", () => {
+  it("routes an (excel) ID to Excel's model of that name, and any other ID as it is sent", () => {
+    expect(resolveModelRoute("claude-opus-5.5(excel)")).toEqual({ requested: "claude-opus-5.5(excel)", backend: "excel", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("GPT-6.2-Sol(EXCEL)")).toMatchObject({ backend: "excel", model: "gpt-6.2-sol" });
+    // The ID Excel's turns send names the same model, and it isn't the ID that Word's turns send for that name.
+    expect(resolveModelRoute("ClaudeSlot6(excel)")).toMatchObject({ backend: "excel", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("Opus55(excel)")).toMatchObject({ backend: "excel", model: "Opus55" });
+    expect(resolveModelRoute("ClaudeSlot6(word)")).toMatchObject({ backend: "word", model: "ClaudeSlot6" });
+    expect(resolveModelRoute("NotAModel123(excel)")).toMatchObject({ backend: "excel", model: "NotAModel123" });
+  });
+
+  it("names Excel's models as the models of the `chat` backend and of Word's agent are named", () => {
+    const chatIds = new Set(getAvailableModels());
+    const wordBases = new Set(WORD_MODELS.map((m) => m.base));
+    // The `chat` backend's Fable is `claude-fable` and `claude-fable-5.1`; Word's agent has a Fable 5.2 too.
+    expect(EXCEL_MODELS.map((m) => m.base).filter((base) => !chatIds.has(base))).toEqual(["claude-fable-5.2"]);
+    expect(EXCEL_MODELS.map((m) => m.base).filter((base) => !chatIds.has(base) && !wordBases.has(base))).toEqual([]);
+    for (const base of ["gpt-6.1-sol", "gpt-5.6", "gpt-5.5"]) {
+      expect(resolveModelRoute(`${base}(excel)`)).toMatchObject({ backend: "excel", model: base });
+      expect(resolveModelRoute(base)).toMatchObject({ backend: "chat", model: base });
+    }
+  });
+
+  it("refuses an (excel) ID when M365_BACKENDS doesn't list excel, and says what its turns spend", () => {
+    process.env.M365_BACKENDS = "chat,word";
+    const route = resolveModelRoute("claude-opus-5.5(excel)");
+    expect(route.error).toMatch(/excel backend isn't enabled/);
+    expect(route.error).toMatch(/allowances of Excel's Copilot agent/);
+    expect(resolveModelRoute("claude-opus-5.5(word)").error).toBeUndefined();
+  });
+
+  it("takes an ID without a backend under M365_DEFAULT_BACKEND=excel when Excel has the model", () => {
+    process.env.M365_DEFAULT_BACKEND = "excel";
+    expect(resolveModelRoute("gpt-6.2-sol")).toMatchObject({ backend: "excel", model: "gpt-6.2-sol" });
+    expect(resolveModelRoute("auto")).toMatchObject({ backend: "excel", model: "auto" });
+    expect(resolveModelRoute("claude-opus-4.8")).toMatchObject({ backend: "chat", model: "claude-opus-4.8" });
+  });
+
+  it("lists Excel's models with the ID their turns send, and _credit on the ones billed by credits", () => {
+    const entries = listModelEntries(["excel"]);
+    expect(entries.map((e) => e.base)).toEqual(EXCEL_MODELS.map((m) => m.base));
+    expect(entries.find((e) => e.base === "claude-opus-5.5")).toMatchObject({ backend: "excel", credits: false, officeModel: "ClaudeSlot6" });
+    expect(entries.map(formatModelId)).toEqual([
+      "claude-fable-5.1(excel)_credit",
+      "claude-fable-5.2(excel)_credit",
+      "claude-sonnet-5.5(excel)",
+      "claude-opus-5.5(excel)",
+      "gpt-6.2-sol(excel)",
+      "auto(excel)",
+      "gpt-6.1-sol(excel)",
+      "claude-opus-5(excel)",
+      "gpt-5.6(excel)",
+      "gpt-5.5(excel)",
+    ]);
+    expect(resolveModelRoute("claude-fable-5.1(excel)_credit")).toEqual({ requested: "claude-fable-5.1(excel)_credit", backend: "excel", model: "claude-fable-5.1" });
+  });
+});
+
 describe("the Office apps' agents among the backends", () => {
   it("officeAgentFor: the app behind a backend, and nothing for `chat` or the agent runtime's backends", () => {
     expect(officeAgentFor("word")).toBe(WORD_AGENT);
-    for (const backend of ["chat", "cowork", "code", "excel", "constructor", ""]) expect(officeAgentFor(backend)).toBeUndefined();
+    expect(officeAgentFor("excel")).toBe(EXCEL_AGENT);
+    for (const backend of ["chat", "cowork", "code", "powerpoint", "constructor", ""]) expect(officeAgentFor(backend)).toBeUndefined();
   });
 
   it("enabledOfficeAgents: the apps whose backends M365_BACKENDS lists", () => {
-    expect(enabledOfficeAgents()).toEqual([WORD_AGENT]);
+    expect(enabledOfficeAgents()).toEqual([WORD_AGENT, EXCEL_AGENT]);
     process.env.M365_BACKENDS = "chat,cowork";
     expect(enabledOfficeAgents()).toEqual([]);
     process.env.M365_BACKENDS = "word";
     expect(enabledOfficeAgents()).toEqual([WORD_AGENT]);
+    process.env.M365_BACKENDS = "excel,word";
+    expect(enabledOfficeAgents()).toEqual([EXCEL_AGENT, WORD_AGENT]);
   });
 });

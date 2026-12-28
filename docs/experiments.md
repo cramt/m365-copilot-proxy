@@ -377,10 +377,10 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Cost:** one long turn per size; on a credit-billed model, a costly one.
 - **Last run:** 2026-12-15, `Gpt_63_Astra_Reasoning` (hypotheses §73 F213).
 
-### E-OFFICE — what answers an entry of Word's Copilot agent, what its turns count on, how much it reads (§78)
+### E-OFFICE — what answers an entry of Word's or Excel's Copilot agent, what its turns count on, how much it reads (§78, §82)
 - **Hypothesis:** an entry of the pane's model picker reaches a model of its own when its answers differ
   from those of an ID the agent doesn't know (the agent answers any ID), and each of its turns takes one
-  unit of the allowance that Word's model contract names for it.
+  unit of the allowance that the app's model contract names for it.
 - **Run** (`pnpm build` first), one cell at a time:
   ```sh
   node scripts/office-agent-probe.mjs --contract claude-opus-5.5     # the entries' counts; no turn
@@ -391,8 +391,10 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   node scripts/office-agent-probe.mjs --needle 1700000,1800000 --chat-mode on auto  # in the Chat mode: the same
   node scripts/office-agent-probe.mjs --fill 3x500000,4x100000 --chat-mode on auto  # what a conversation keeps
   node scripts/office-agent-probe.mjs --ask primes --effort none,low,max gpt-6.1-sol
+  node scripts/office-agent-probe.mjs --app excel --contract claude-opus-5  # Excel's counts; no turn
+  node scripts/office-agent-probe.mjs --app excel --ask recall claude-sonnet-5.5 auto NotAModel123
   ```
-  A model is one of the proxy's names (`/v1/models`, with or without `(word)`) or any ID to send as the
+  A model is one of the proxy's names (`/v1/models`, with or without the suffix) or any ID to send as the
   turn's `selectedModel`. `--chat-mode on|off` sends every turn in the pane's Chat mode or without it;
   without the option each model goes as the proxy sends it, so `claude-opus-5.5` and the made-up ID go in
   different modes. `--flight <name>:<value>` sends a session flight with another value, `--field <json>`
@@ -400,7 +402,9 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   sends into a conversation that exists, whose chat then stays in Copilot history, and `--history` lists the
   app's chats there, the user's own among them. `--contract` asks about the picker's entries, and about each
   model named besides. `node scripts/metering.mjs` reads the same allowances from Chathub (the `…Word`
-  keys), with a turn that the throttle counts.
+  keys), with a turn that the throttle counts. `--app excel` asks Excel's agent with the same options: its
+  models are sent without the Chat mode unless `--chat-mode on` is given, a made-up ID is the control as
+  for Word, and its allowances are in no map, so only `--app excel --contract` shows them (§82 F250).
 - **Read:** per turn the result, the time from its signal to the first text and to the end, the number of
   deltas that the text came in and the reasoning's length; the counts from `--contract` before and after, or
   from `metering.mjs`. A reply in the made-up ID's words says nothing about the entry; a dated question that
@@ -412,13 +416,17 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Cost:** one turn per cell and per `--then`, and for `--fill` one per log and one for the question, each,
   on a premium account, a unit of the entry's daily and weekly allowance when the entry is metered (Word's
   Opus 5.5 40 a day, Sonnet 5.5 80, GPT-6.2 Sol 40, Opus 5 and Opus 4.8 together 40). `auto`, `gpt-6.1-sol`,
-  `gpt-5.6` and `gpt-5.5` counted on none, and on a non-premium account no entry did (F241). Every turn
-  counts towards the account's throttle, with the `chat` backend's (F238); `--contract` doesn't (F239). With
+  `gpt-5.6` and `gpt-5.5` counted on none, and on a non-premium account no entry did (F241). On Excel's agent
+  Sonnet 5.5 has 80 a day, Opus 5.5, GPT-6.2 Sol and `gpt-6.1-sol` 40 each, and `claude-opus-5` shares 40 with
+  `Opus45` to `Opus48`; `auto`, `gpt-5.6` and `gpt-5.5` counted on none (§82 F250). Every turn of Word's
+  agent counts towards the account's throttle, with the turns of the `chat` backend (F238), and the turn
+  budget counts a turn of Excel's agent in the same way (no throttle on those has been seen). `--contract`
+  sends no turn, and the throttle didn't count the asks of Word's contract (F239). With
   `M365_AVOID_THROTTLING=1` each turn waits for the turn budget, and a run stops at its first throttled turn
-  (exit 75). A turn left running takes its unit when it ends, so read the counts again later after a turn
-  that got no reply. The chats that a run opened are deleted from Copilot history after each cell unless
-  `--keep` is given.
-- **Last run:** 2026-12-26 (hypotheses §78).
+  (exit 75). A turn of Word's agent that is left running takes its unit when it ends (F229), so read the
+  counts again later after a turn that got no reply. The chats that a run opened are deleted from Copilot
+  history after each cell unless `--keep` is given.
+- **Last run:** 2026-12-26 on Word's agent (hypotheses §78), 2026-12-28 on Excel's agent (§82).
 
 ---
 

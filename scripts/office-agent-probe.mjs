@@ -1,17 +1,17 @@
 // Sends turns to an Office app's Copilot agent over AugLoop (API doc §15) through the core's
 // OfficeAgentSession, one conversation per cell, one cell at a time, and prints what came back.
-// The app is Word's (the `word` backend), the one the proxy has.
+// The app is Word (the `word` backend), or with `--app excel` Excel (the `excel` backend).
 //
 // A cell is a model and a reasoning level. A model is one of the proxy's names for the app's
 // models (`claude-opus-5.5`, with or without the `(word)` or `(word)_credit` that `/v1/models`
-// lists it with) or any ID to send as the turn's `selectedModel` (`Opus55`, `NotAModel123`): the
-// agent answers an ID it doesn't know with a model of its own choice, so a made-up ID is the
-// control to compare the others with.
+// lists it with, or the `(excel)` of Excel's models) or any ID to send as the turn's
+// `selectedModel` (`Opus55`, `NotAModel123`): the agent answers an ID it doesn't know with a model
+// of its own choice, so a made-up ID is the control to compare the others with.
 //
 // Usage (from the repository root, after `pnpm build`):
 //   node scripts/office-agent-probe.mjs [options] <model> [<model> …]
 //
-//   --app <backend>     the app whose agent to ask (default word)
+//   --app <backend>     the app whose agent to ask, word or excel (default word)
 //   --ask <name>        the question (default selfid):
 //                         selfid   model name and version; knowledge cutoff (hypotheses §72 F207's question)
 //                         events   six dated events of May 2025 to June 2026, from memory (web search off)
@@ -42,13 +42,14 @@
 //   --chat-mode <m>     on or off: send every turn in the pane's Chat mode, or without it (default: as
 //                       the proxy sends that model: Word's Claude entries but Opus 4.8's in it, the others
 //                       without it, and another ID as the first entry on its allowance or else as Auto, so
-//                       a made-up ID without it)
+//                       a made-up ID without it; every one of Excel's entries without it)
 //   --flight <f>        a flight to send in place of the session's own of that name, or one more
 //                       (`<name>:<value>`, repeatable): what does the server read from it?
 //   --field <json>      fields to add to the chat signal's body (a JSON object): does the server read them?
 //   --resume <id>       send the first turn into the server's conversation <id>, not a new one; its chat,
 //                       which can be the user's own (--history lists those too), is left in the history.
-//                       The agent answers an ID it doesn't have too, without any history
+//                       Word's agent answers an ID it doesn't have too, without any history
+//                       (hypotheses §78 F232)
 //   --stop-after <s>    abort each turn after s seconds, as a client that disconnects does (for a cell's
 //                       first turn they include the 1 to 3 s in which its session opens)
 //   --keep              leave the chats that the run opens in the user's Copilot history, as
@@ -58,27 +59,33 @@
 //                       the start of each title, and send no turn
 //   --contract          ask the app's model contract about the picker's entries, once for each model
 //                       named with that model added, and send no turn: each entry's state, and for one
-//                       with an allowance what is used of it in the period that has fewer turns left
+//                       with an allowance what is used of it in one of its periods (in Word's contract
+//                       the one that has fewer turns left, hypotheses §78 F239)
 //
 // A run writes scripts/office-agent-probe-out/<UTC stamp>/: results.json (one row per turn, not with
 // --contract) and frames.ndjson (every frame of the run's sessions but the keepalives, tokens
 // removed). --history writes nothing. A row's times run from the turn's chat signal. A turn whose
 // session sends nothing for 60 s goes again on a new one: `signals` counts how often it was sent, and
-// the times are the last one's.
+// the times are those of the last signal. Each row, and the first printed line of each turn and of each
+// contract, begins with the backend of the app that was asked (`word` or `excel`).
 //
 // Cost: one turn of the app's agent per cell and per --then, and for --fill one per log and one for
 // the question. On a premium account each metered entry counts its own turns (Word's Opus 5.5 40 a day
 // and 75 a week, Sonnet 5.5 80 and 150, GPT-6.2 Sol 40 and 75, Opus 5 and Opus 4.8 together 40 and 75
-// on 2026-12-21), and takes the unit when the turn ends: a turn that got no reply here can take it
-// later, unless --stop-after cancelled it. A non-premium account's turns lowered no count (hypotheses
-// §78 F241). --contract and --history cost none.
+// on 2026-12-21; Excel's Sonnet 5.5 80 a day, Opus 5.5, GPT-6.2 Sol and GPT-6.1 Sol 40 each, and 40
+// that `Opus5` and `Opus45` to `Opus48` share, on 2026-12-27, when only a day's count was seen). On
+// Word's agent a turn takes the unit when it ends (hypotheses §78 F229): a turn that got no reply here
+// can take it later, unless --stop-after cancelled it. A non-premium account's turns on Word's agent
+// lowered no count (§78 F241), and its contract for Excel named no allowance (§82 F250). --contract and
+// --history cost none.
 //
-// Every turn also counts towards the account's throttle, the one that the `chat` backend's turns count
-// towards (hypotheses §78 F238), and the contract's asks don't (F239). With M365_AVOID_THROTTLING=1
-// each turn waits for the account's turn budget as a turn of the proxy does (core turn-budget.ts), and
-// with M365_DEBUG=1 other processes on the account count the run's turns. A run stops at its first
-// throttled turn, or when the budget lets no turn go, and exits 75: a turn sent during a throttle is
-// refused.
+// Every turn of Word's agent also counts towards the account's throttle, the one that the `chat`
+// backend's turns count towards (hypotheses §78 F238), and the asks of Word's contract don't (F239). The
+// turn budget counts a turn of Excel's agent in the same way; a throttle on those turns has not been
+// seen (§82). With M365_AVOID_THROTTLING=1 each turn waits for the account's turn budget as a turn of
+// the proxy does (core turn-budget.ts), and with M365_DEBUG=1 other processes on the account count the
+// run's turns. A run stops at its first throttled turn, or when the budget lets no turn go, and exits
+// 75: a turn sent during a throttle is refused.
 //
 // Ctrl-C stops the turn that is going on as --stop-after does, deletes its chat, writes the rows so far
 // and exits 130; after the run's last turn it changes nothing. Either stops a turn that has sent nothing
@@ -123,7 +130,7 @@ const QUESTIONS = {
   pong: "Reply with exactly the single word: pong",
 };
 
-const USAGE = "Usage: node scripts/office-agent-probe.mjs [--app word] [--ask selfid|events|recall|oct25|primes|pong] [--prompt <text>] [--needle <sizes>] [--fill <sizes>] [--count <targets>] [--then <text>]… [--effort <levels>] [--repeat <n>] [--gap <s>] [--no-web] [--chat-mode on|off] [--flight <name>:<value>]… [--field <json>] [--resume <id>] [--stop-after <s>] [--keep] [--history] [--contract] <model>…";
+const USAGE = "Usage: node scripts/office-agent-probe.mjs [--app word|excel] [--ask selfid|events|recall|oct25|primes|pong] [--prompt <text>] [--needle <sizes>] [--fill <sizes>] [--count <targets>] [--then <text>]… [--effort <levels>] [--repeat <n>] [--gap <s>] [--no-web] [--chat-mode on|off] [--flight <name>:<value>]… [--field <json>] [--resume <id>] [--stop-after <s>] [--keep] [--history] [--contract] <model>…";
 
 const { values, positionals: named } = parseArgs({
   allowPositionals: true,
@@ -175,7 +182,7 @@ if (mode !== undefined && mode !== "on" && mode !== "off") {
   process.exit(1);
 }
 for (const flight of values.flight) {
-  if (/^.+:[^:]+$/.test(flight)) continue; // one of the session's own has a colon in its name
+  if (/^[^:]+:.+$/.test(flight)) continue; // the name ends at the first colon: some of the session's own flights have colons in the value
   console.error(`--flight takes <name>:<value>, not ${flight}`);
   process.exit(1);
 }
@@ -233,7 +240,7 @@ function sendsTurn(frame) {
 }
 
 // The probe's session sends what the proxy's does, but for the flights that --flight names.
-const flightName = (f) => f.slice(0, f.lastIndexOf(":"));
+const flightName = (f) => f.slice(0, f.indexOf(":"));
 const overridden = new Set(values.flight.map(flightName));
 const client = values.flight.length
   ? { ...app.client, flights: [...app.client.flights.filter((f) => !overridden.has(flightName(f))), ...values.flight] }
@@ -257,7 +264,7 @@ if (values.contract) {
     const t0 = Date.now();
     c.signal("AugLoop_OfficeAgent_OfficeAgentGetModelContractSignal", ["AugLoop_MicrosoftAiPlugins_PluginFunctionInputSignal", "AugLoop_Signals_Signal"], officeAgentContractSignal(app, requestId, model), requestId);
     const body = await answer;
-    console.log(`contract for ${model ? `${name} (${model.selectedModel})` : "the picker's entries"}, ${Date.now() - t0} ms, selectorEnabled=${body.selectorEnabled}`);
+    console.log(`${app.backend}: contract for ${model ? `${name} (${model.selectedModel})` : "the picker's entries"}, ${Date.now() - t0} ms, selectorEnabled=${body.selectorEnabled}`);
     for (const e of body.models ?? []) {
       const u = e.usageDetails ? `${e.usageDetails.usedAllowance}/${e.usageDetails.totalAllowance} ${e.usageDetails.allowanceType} ${e.usageDetails.limitingPeriod}` : "-";
       console.log(`  ${String(e.displayName ?? "").padEnd(14)} ${String(e.modelId).padEnd(30)} ${String(e.availabilityState).padEnd(20)} ubb=${e.isUbb}  usage=${u}${e.restriction ? `  restriction=${JSON.stringify(e.restriction)}` : ""}`);
@@ -367,7 +374,7 @@ let ending = null;
 function end(status) {
   ending ??= (async () => {
     await officeAgentChatDeletionsSettled();
-    writeFileSync(join(outDir, "results.json"), JSON.stringify({ at: new Date().toISOString(), rows, ...(stopped ? { stopped } : {}) }, null, 2));
+    writeFileSync(join(outDir, "results.json"), JSON.stringify({ at: new Date().toISOString(), app: app.backend, rows, ...(stopped ? { stopped } : {}) }, null, 2));
     if (stopped) console.log(`\nStopped: ${stopped}`);
     console.log(`\nresults: ${join(outDir, "results.json")}\nframes:  ${framesFile}`);
     process.exit(status);
@@ -408,7 +415,7 @@ cells: for (const name of positionals) {
         }
         if (stopped) break;
         const { selectedModel, chatMode } = officeAgentModelFor(app, name);
-        const row = { cell, model: name, selectedModel, effort, effortSent: sent ?? null, chatMode: chatMode === false ? "off" : "on", turn: i, prompt: text.length > 2000 ? `${text.slice(0, 2000)}…<${text.length} chars>` : text, web };
+        const row = { app: app.backend, cell, model: name, selectedModel, effort, effortSent: sent ?? null, chatMode: chatMode === false ? "off" : "on", turn: i, prompt: text.length > 2000 ? `${text.slice(0, 2000)}…<${text.length} chars>` : text, web };
         const ac = new AbortController();
         going = ac;
         const timer = stopAfterMs ? setTimeout(() => ac.abort(), stopAfterMs) : null;
@@ -450,7 +457,7 @@ cells: for (const name of positionals) {
           if (timer) clearTimeout(timer);
         }
         rows.push(row);
-        const head = `${cell}${effort !== "default" && sent !== effort ? ` (sent ${sent ? `at ${sent}` : "without a level"})` : ""}${turns.length > 1 ? ` turn ${i}` : ""}`;
+        const head = `${app.backend} ${cell}${effort !== "default" && sent !== effort ? ` (sent ${sent ? `at ${sent}` : "without a level"})` : ""}${turns.length > 1 ? ` turn ${i}` : ""}`;
         const again = signals > 1 ? `, sent ${signals} times` : "";
         if (row.error) console.log(`${head}: ERROR ${row.error} (${row.ms} ms${again})`);
         else {

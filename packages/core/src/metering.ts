@@ -15,10 +15,10 @@ const log = createLogger("metering");
 // - The app's model contract, which a session of the agent asks as the app's pane
 //   does (office-agent.ts). It runs no model, the account's throttle doesn't count
 //   it, and it has the count of the one of a model's two periods that has fewer
-//   turns left (noteAllowanceCount, docs/hypotheses.md §78 F239). Where the
-//   contract has a count of a model, the counts of its allowance come from here:
-//   no turn is sent for them, and the other period's count is known only when a
-//   map has brought it.
+//   turns left (noteAllowanceCount; the last two are measured on Word's contract,
+//   docs/hypotheses.md §78 F239). Where the contract has a count of a model, the
+//   counts of its allowance come from here: no turn is sent for them, and the
+//   other period's count is known only when a map has brought it.
 // - The proxy's own turns. Each answered one takes one from its model's daily and
 //   its weekly count (noteMeteredTurn).
 // - The map of every turn that the proxy sends over Chathub for a request
@@ -44,7 +44,8 @@ const log = createLogger("metering");
 // Two never go within READ_EVERY_MS. None goes while the account is throttled or the
 // turn budget has no room for it and a request's turn above the reserve
 // (turn-budget.ts `spareTurn`), or again on a UTC day on which one ended without a
-// map.
+// map. None goes for an allowance whose keys the map doesn't have (`inMap: false`,
+// the allowances of Excel's agent).
 //
 // Nothing waits for a count. A request acts on what is known when it comes, and a
 // count that it has asked for arrives for a later one.
@@ -147,9 +148,10 @@ export function noteMeteredTurn(budget: MeteredBudget, ended = Date.now()): void
 }
 
 /**
- * What is left of an app's allowances, by the map's keys, as far as is known now:
- * the last count of each, less the turns answered since. Null when nothing sent on
- * this UTC day has brought one: the daily allowances start again at 00:00 UTC.
+ * What is left of an app's allowances, by the names that METERED_BUDGETS gives
+ * their counts, as far as is known now: the last count of each, less the turns
+ * answered since. Null when nothing sent on this UTC day has brought one: the
+ * daily allowances start again at 00:00 UTC.
  */
 export function allowancesLeft(app: string, now = Date.now()): Record<string, number> | null {
   const left: Record<string, number> = {};
@@ -165,7 +167,8 @@ export function allowancesLeft(app: string, now = Date.now()): Record<string, nu
 /** Whether a reading turn is to go now for the counts of a budget that the app's model contract has no count of (see the header). */
 function readDue(budget: MeteredBudget, now: number): boolean {
   if (now - lastSent < READ_EVERY_MS || now - lastHeld < HELD_MS || sameUtcDay(lastMapless, now)) return false;
-  const { daily, weekly } = METERED_BUDGETS[budget];
+  const { daily, weekly, inMap } = METERED_BUDGETS[budget];
+  if (inMap === false) return false; // no map has its keys: a turn would read nothing of it
   const at = Math.min(counts.get(daily)?.at ?? 0, counts.get(weekly)?.at ?? 0);
   // No map of this UTC day had the budget's two keys. One that a reading turn brought has every key the
   // account's map has: a budget without counts after it has none to read.

@@ -328,6 +328,22 @@ describe("Codex catalog", () => {
     expect(codexCatalog([word("auto(word)", "auto", 620_000)]).models[0].context_window).toBe(300_000);
   });
 
+  it("gives an Excel model the window of its family, as a Word model, when one turn was seen to hold more", () => {
+    // Excel's Auto and Sonnet 5.5 had a summary in place of a conversation's first turns between 375,000 and 400,000 of the proxy's estimated tokens (docs/hypotheses.md §82 F254).
+    delete process.env.M365_CODEX_CONTEXT_WINDOW;
+    const excel = (id: string, model: string, measured?: number) => ({ id, x_m365_backend: "excel", x_m365_model: model, ...(measured ? { x_m365_measured_window: measured } : {}) });
+    const { models } = codexCatalog([
+      excel("auto(excel)", "auto", 620_000),
+      excel("claude-sonnet-5.5(excel)", "claude-sonnet-5.5", 620_000),
+      excel("claude-fable-5.1(excel)_credit", "claude-fable-5.1"),
+      excel("gpt-6.2-sol(excel)", "gpt-6.2-sol", 850_000),
+      excel("gpt-5.5(excel)", "gpt-5.5", 850_000),
+    ]);
+    expect(models.map((m) => m.context_window)).toEqual([375_000, 375_000, 375_000, 650_000, 650_000]);
+    process.env.M365_DEFAULT_BACKEND = "excel";
+    expect(codexCatalog([{ id: "gpt-6.2-sol" }, { id: "claude-opus-5" }]).models.map((m) => m.context_window)).toEqual([650_000, 375_000]);
+  });
+
   it("gives a Word model the levels Word's agent takes, whatever levels the `chat` backend's model of that name has", () => {
     const [word, chat] = codexCatalog([
       { id: "claude-sonnet-5(word)", x_m365_backend: "word", x_m365_model: "claude-sonnet-5" },

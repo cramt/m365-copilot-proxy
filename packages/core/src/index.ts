@@ -218,6 +218,18 @@ export {
 } from "./office-agent.js";
 
 export {
+  EXCEL_AGENT,
+  EXCEL_CLIENT,
+  EXCEL_EMPTY_WORKBOOK,
+  EXCEL_MODELS,
+  EXCEL_NO_FINANCE_TOOLS,
+  EXCEL_NO_WORKBOOK,
+  excelScriptResult,
+} from "./excel-agent.js";
+
+export { EXCEL_FLIGHTS } from "./excel-flights.js";
+
+export {
   WORD_AGENT,
   WORD_CLIENT,
   WORD_EMPTY_DOCUMENT_HTML,

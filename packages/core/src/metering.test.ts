@@ -255,6 +255,22 @@ describe("refreshAllowances", () => {
     expect(await at(Date.parse("2026-12-24T00:00:01Z"))).toBe(2);
   });
 
+  it("doesn't read for an allowance whose keys no map has, on any day, and keeps the contract's count of it", async () => {
+    const { at } = reading();
+    for (const budget of ["excel-opus-5.5", "excel-opus", "excel-sonnet-5.5", "excel-gpt-6.2-sol", "excel-gpt-6.1-sol"] as const) {
+      expect(await at(T0, budget), budget).toBe(0);
+    }
+    expect(await at(Date.parse("2026-12-24T00:00:01Z"), "excel-opus-5.5")).toBe(0);
+    // One of Word's budgets is still read for.
+    expect(await at(Date.parse("2026-12-24T00:00:02Z"), OPUS)).toBe(1);
+    // The contract's count of one period is what is known of it, less the turns answered since.
+    const t = Date.parse("2026-12-24T01:00:00Z");
+    noteAllowanceCount("excel-opus-5.5", "daily", 37, t);
+    noteMeteredTurn("excel-opus-5.5", t + MIN);
+    expect(allowancesLeft("excel", t + 2 * MIN)).toEqual({ ClaudeOpus55QueryDailyExcel: 36 });
+    expect(allowancesLeft("word", t + 2 * MIN)).not.toHaveProperty("ClaudeOpus55QueryDailyExcel");
+  });
+
   it("doesn't read when a request's Chathub turn has brought the day's map", async () => {
     const { at } = reading();
     noteMetering(MAP, T0);

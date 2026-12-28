@@ -23,8 +23,8 @@ const log = createLogger("office-agent");
 // session that augloop.ts keeps. Each app has a model picker and allowances of
 // its own: a turn on its Opus 5.5 or Sonnet 5.5 entry isn't counted by the
 // priority access of Chathub's models. This file is the workflow as any of the
-// apps uses it; what belongs to one app is an OfficeAgentApp (Word's:
-// word-agent.ts).
+// apps uses it; what belongs to one app is an OfficeAgentApp (the one of Word:
+// word-agent.ts, the one of Excel: excel-agent.ts).
 //
 // A turn is one `OfficeAgentSignal`: the message, and an AppContext annotation
 // that names the app, the model (`selectedModel`), its reasoning level and the
@@ -51,7 +51,7 @@ const CONTRACT = `${AGENT}OfficeAgentGetModelContractAnnotation`;
 const PERMISSIONS_SIGNAL = `${AGENT}OfficeAgentGetUserPermissionsSignal`;
 const PERMISSIONS = `${AGENT}OfficeAgentUserPermissionsAnnotation`;
 
-/** The OfficeAgent annotations a session activates, as the pane does: its AugLoopClient's `annotations`. */
+/** The OfficeAgent annotations a session activates, its AugLoopClient's `annotations`: the six that the proxy reads or answers (Word's pane and Excel's pane each activated thirteen of the workflow on 2026-12-27, docs/hypotheses.md §82 F248). */
 export const OFFICE_AGENT_ANNOTATIONS: readonly string[] = [INVOKE, SET_CLP, ANSWER, PERMISSIONS, CONTRACT, ADJUSTED];
 /** Those whose failures the server reports as apologies: its AugLoopClient's `apologies`. */
 export const OFFICE_AGENT_APOLOGIES: readonly string[] = [ANSWER];
@@ -72,7 +72,7 @@ export interface OfficeAgentModel {
   label: string;
   buttonLabel?: string;
   family: "Claude" | "GPT";
-  /** The allowance the entry's turns count on, for one that has keys in Chathub's metering map (METERED_BUDGETS). */
+  /** The allowance the entry's turns count on (METERED_BUDGETS): one with keys in Chathub's metering map, or one that only the app's model contract counts. */
   budget?: MeteredBudget;
   /** M365 bills the entry's turns by Copilot credits (the contract's `isUbb`). */
   credits?: true;
@@ -93,6 +93,9 @@ export interface OfficeAgentModel {
   window?: number;
 }
 
+/** What a function that the agent asks the client to run is answered with: a text (`text/plain`), or content of another type. */
+export type OfficeAgentFunctionResult = string | { contentType: string; content: string };
+
 /** What an Office app's pane sends that is the app's own. */
 export interface OfficeAgentApp {
   /** The backend's name in a model ID, for example `word`. */
@@ -107,6 +110,8 @@ export interface OfficeAgentApp {
   otherBudgets?: Readonly<Record<string, MeteredBudget>>;
   /** The app's name in the model contract (`appName`). */
   contractApp: string;
+  /** False for an app whose pane names the contract's entries by their model ID alone: Excel's entries have no `entryId`. */
+  contractEntryIds?: false;
   /** The chat signal's AppContext fields that are the app's own. */
   context: {
     clientSurface: string;
@@ -115,8 +120,21 @@ export interface OfficeAgentApp {
     /** What the pane says its client can show. */
     clientFeatures: readonly string[];
   };
-  /** What each function the agent asks the client to run is answered with, by `<namespace>.<functionName>`. */
-  functions: Readonly<Record<string, string>>;
+  /** What else the pane's chat signal carries on every turn, as far as it names no document and no value of the tenant. */
+  signal: {
+    /** The kinds of capability that the signal lists (`capabilities`); the proxy sends each one empty. */
+    capabilities: readonly string[];
+    /** More fields of the message (`content`). */
+    content?: Json;
+    /** More fields of the signal's body (Excel's `appMetadata`). */
+    body?: Json;
+  };
+  /**
+   * What each function the agent asks the client to run is answered with, by
+   * `<namespace>.<functionName>`: a text, content of another type, or what a
+   * function gives for the request's `argumentsJson`.
+   */
+  functions: Readonly<Record<string, OfficeAgentFunctionResult | ((argumentsJson: string) => OfficeAgentFunctionResult)>>;
   /** What the app's history pane sends to list and delete its chats. */
   history: { source: string; productThreadType: string; scenario: string };
 }
@@ -128,8 +146,9 @@ const AUTO = "Auto";
  * An app's entry for a model: by the proxy's name for it, or by the ID its
  * turns send. Any other name goes to the agent as `selectedModel` itself, so a
  * probe can send an ID the table doesn't have. Its turns go in the mode of the
- * table's first entry on the same allowance, or else of `Auto`, as which the
- * agent answers an ID that it doesn't know.
+ * table's first entry on the same allowance, or else of `Auto`: Word's agent
+ * answers an ID that it doesn't know as it answers `Auto`, and Excel's agent
+ * answers it with another model (docs/hypotheses.md §78 H78a, §82 F252).
  */
 export function officeAgentModelFor(app: OfficeAgentApp, model: string): OfficeAgentModel {
   const id = model.trim();
@@ -142,11 +161,13 @@ export function officeAgentModelFor(app: OfficeAgentApp, model: string): OfficeA
 
 // --- Its allowances ---------------------------------------------------------------------
 //
-// What is left of a model's allowance is kept in metering.ts, as the keys of
-// Chathub's metering map: from the map, from the app's model contract (below),
-// which the account's throttle doesn't count, and from the proxy's own turns.
-// That it is used up is also known from the server's own refusal of a turn. A
-// request acts on what is known when it comes, and waits for none of them.
+// What is left of a model's allowance is kept in metering.ts, under the names
+// that METERED_BUDGETS gives its two counts: from the app's model contract
+// (below), which costs no turn, from the proxy's own turns, and from Chathub's
+// metering map, where a turn that the proxy sends for a request brings one that
+// has keys of those names (none has for Excel's allowances). That it is used up
+// is also known from the server's own refusal of a turn. A request acts on what
+// is known when it comes, and waits for none of them.
 
 /** The key a used-up allowance is remembered under (priority-access.ts): its budget, which two
  *  models can share, or the app's backend and the model's own ID (`word:Gpt5Slot15`). */
@@ -163,20 +184,21 @@ function allowanceKey(app: OfficeAgentApp, model: OfficeAgentModel): string {
  *   (contractEntryFor): no turn is sent here for such a model.
  * - A Chathub turn reads a map only for a model whose entry the contract, asked
  *   on this UTC day, has as `available` and without a count, on an account whose
- *   contract counts other entries (metering.ts says when). A premium account's
- *   contract counted every model of Word's agent that has an allowance here and
- *   that it served, and a non-premium account's contract counted none
- *   (docs/hypotheses.md §83 F256): that turn goes on no account tried. It waits
- *   for the day's first answer of the contract about the model, and none goes
- *   after a failed ask: a request that comes a minute or more after it has the
- *   contract asked again.
+ *   contract counts other entries, and for an allowance with keys in the map
+ *   (metering.ts says when). A premium account's contract counted every model
+ *   of Word's agent and of Excel's agent that has an allowance here and that it
+ *   served, and a non-premium account's contract counted none
+ *   (docs/hypotheses.md §82 F250, §83 F256): that turn goes on no account
+ *   tried. It waits for the day's first answer of the contract about the model,
+ *   and none goes after a failed ask: a request that comes a minute or more
+ *   after it has the contract asked again.
  * - A caller sends no turn on a model that is used up (officeAgentUsedUp), so the
  *   model has none to ask the contract with. The contract is then asked on a
  *   connection of its own, at most once in the pane's 5 minutes (a minute after an
  *   ask that failed): the count can have been wrong, or have been taken just before
  *   the allowance started again, or the account can pay with credits by now.
  *
- * Nothing is asked for a model without keys in the map. One that the server refused
+ * Nothing is asked for a model that counts on no allowance. One that the server refused
  * for a used-up allowance stays refused until its reset, or, for an entry of the
  * picker, until an ask for another model shows that the account can pay with credits.
  */
@@ -285,10 +307,13 @@ function turnEffort(app: OfficeAgentApp, model: OfficeAgentModel, requested: str
 /**
  * The body of the chat signal for one turn, as an app's pane sends it, in its
  * Chat mode or without it. Left out of what the pane sends: the open document
- * (`FileUrl`), its sensitivity label (`xMetadata`), and the tenant's plugins
- * and the pane's skills (`capabilities`). `enterpriseSearch` goes as `false`:
- * the pane turns it on, and it would let the agent answer from the user's files
- * and mail.
+ * (`FileUrl`, and in Excel's signal `provisionedFileMetadata` and the
+ * `activeDocumentMetadata` of its `appMetadata`), its sensitivity label
+ * (`xMetadata`), and the tenant's plugins and the pane's skills
+ * (`capabilities`). `enterpriseSearch` goes as `false`: the pane turns it on,
+ * and it would let the agent answer from the user's files and mail.
+ * `isConversationHandoff: false` goes for every app, as Word's pane sends it;
+ * Excel's pane sent no such field, and its agent answers the turns that have it.
  */
 export function officeAgentChatSignal(app: OfficeAgentApp, o: {
   query: string;
@@ -333,18 +358,20 @@ export function officeAgentChatSignal(app: OfficeAgentApp, o: {
         },
       }],
       H_: typeHeader(`${AGENT}OfficeAgentMessage`, [`${AGENT}OfficeAgentRequest`]),
+      ...app.signal.content,
     },
-    capabilities: { skills: [], connectors: [], plugins: [], "vertical-app": [] },
+    capabilities: Object.fromEntries(app.signal.capabilities.map((kind) => [kind, []])),
     isNewConversation: !o.conversationId,
+    ...app.signal.body,
     isAgentInChatMode: chat,
   };
 }
 
-/** One entry of the model contract, as the pane sends it. */
-function contractEntry(m: OfficeAgentModel, effort: string | undefined): Json {
+/** One entry of the model contract, as the app's pane sends it: with an `entryId` that names the entry's level, or by its model ID alone. */
+function contractEntry(app: OfficeAgentApp, m: OfficeAgentModel, effort: string | undefined): Json {
   return {
     modelId: m.selectedModel,
-    entryId: `${m.selectedModel}:${effort ?? "default"}`,
+    ...(app.contractEntryIds === false ? {} : { entryId: `${m.selectedModel}:${effort ?? "default"}` }),
     displayName: m.label,
     buttonLabel: m.buttonLabel ?? m.label,
     family: m.family,
@@ -361,8 +388,8 @@ function contractEntry(m: OfficeAgentModel, effort: string | undefined): Json {
  */
 export function officeAgentContractSignal(app: OfficeAgentApp, requestId: string, extra?: OfficeAgentModel): Json {
   const inContract = (m: OfficeAgentModel) => m.listed && m.selectedModel !== AUTO;
-  const entries = app.models.filter(inContract).map((m) => contractEntry(m, m.effort));
-  if (extra && extra.selectedModel !== AUTO && !app.models.some((m) => inContract(m) && m.selectedModel === extra.selectedModel)) entries.push(contractEntry(extra, extra.effort));
+  const entries = app.models.filter(inContract).map((m) => contractEntry(app, m, m.effort));
+  if (extra && extra.selectedModel !== AUTO && !app.models.some((m) => inContract(m) && m.selectedModel === extra.selectedModel)) entries.push(contractEntry(app, extra, extra.effort));
   return { appName: app.contractApp, requestId, models: entries };
 }
 
@@ -412,7 +439,11 @@ export function parseThought(raw: string): { header: string; text: string } | nu
 /** The status of the agent's generic failure: `Disengaged` with "Something went wrong. Please try again in a moment or start a new chat." */
 const GENERIC_FAILURE = "AgentDisengaged";
 
-/** The account's own throttle, which its turns on the `chat` backend are under too (turn-budget.ts). */
+/**
+ * The account's own throttle (turn-budget.ts). On Word's agent it is the throttle
+ * that refuses the account's turns on the `chat` backend too (docs/hypotheses.md
+ * §78 F238); on Excel's agent it has not been seen (§82).
+ */
 export const OFFICE_AGENT_USER_THROTTLED = "error_user_throttled";
 /** The statuses that end a turn with a throttle: the account's, a scenario's or a model's. Only the account's has been seen (2026-12-21 to 23). */
 const THROTTLED = /^error_(?:throttled|user_throttled|scenario_throttled|llm_scenario_throttled|rdx_throttled|metering_enterprise_model_capacity_throttled|metering_enterprise_at_capacity)$/;
@@ -602,7 +633,7 @@ function askContract(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAge
  * 5 minutes (the pane keeps an answer that long), or an ask still waits for its
  * answer or failed in the last minute. `ask` asks it. The answer is kept for a later
  * turn, and nothing waits for it. Asking runs no model, and the account's throttle
- * doesn't count it (docs/hypotheses.md §78 F239).
+ * didn't count the asks of Word's contract (docs/hypotheses.md §78 F239).
  */
 function refreshContract(app: OfficeAgentApp, model: OfficeAgentModel, ask: () => Promise<void>): void {
   const known = todays(contracts.get(app.backend)?.get(model.selectedModel));
@@ -657,7 +688,7 @@ function paysWithCredits(app: OfficeAgentApp): boolean | null {
 
 /**
  * Whether the model contract, as it last answered, gave no picker entry an
- * allowance: of the entries with keys in Chathub's map, those billed by credits
+ * allowance: of the entries that count on one here, those billed by credits
  * aside, none came back with a day's or a week's count of turns, or as used up. An
  * earlier day's answer counts too: a count starts again at 00:00 UTC, but an account
  * without allowances stays without them until an answer has one.
@@ -1133,7 +1164,9 @@ let leftoversSwept: Promise<number> | null = null;
  * file, and delete the chats that proxies no longer running left in the user's
  * Copilot history, for the apps given. A deletion that fails is tried again by
  * the next process; a chat that the history doesn't have yet, since its proxy
- * stopped in the first seconds of its first turn, isn't, and stays there. To be
+ * stopped in the first seconds of its first turn, isn't, and stays there. The
+ * conversations of another app (one whose backend this process doesn't have on)
+ * stay listed, in this process's file, for a process that has that app. To be
  * called once per process, at its startup.
  * Resolves to how many it deleted, in a container after five minutes
  * (RuntimeLedger.takeLeftovers). Not under M365_SAVE_HISTORY=1, which keeps them
@@ -1142,7 +1175,8 @@ let leftoversSwept: Promise<number> | null = null;
 export function trackOfficeAgentChats(apps: readonly OfficeAgentApp[], options: { dir?: string; getChatToken?: () => Promise<string> } = {}): Promise<number> {
   if (envFlag("M365_SAVE_HISTORY") || apps.length === 0) return Promise.resolve(0);
   if (leftoversSwept) return leftoversSwept;
-  const own = new RuntimeLedger<string>(options.dir ?? DEFAULT_OFFICE_AGENT_LEDGER_DIR, process.pid, apps.map((a) => a.backend), "conversations with the Office apps' agents");
+  // Every app's entries are read: a leftover list that a process claims is removed whole.
+  const own = new RuntimeLedger<string>(options.dir ?? DEFAULT_OFFICE_AGENT_LEDGER_DIR, process.pid, null, "conversations with the Office apps' agents");
   ledger = own;
   leftoversSwept = (async () => {
     const seen = new Set<string>();
@@ -1152,12 +1186,16 @@ export function trackOfficeAgentChats(apps: readonly OfficeAgentApp[], options: 
         seen.add(e.session);
         return true;
       });
+      // In this process's list before a request goes, for the next process should this one stop first: a
+      // conversation of an app that this process has until the history has answered, and one of another app for a
+      // process that has that app.
+      for (const entry of leftovers) own.add(entry);
+      const others = leftovers.filter((e) => !apps.some((app) => app.backend === e.mode));
+      if (others.length) log.info(`${others.length} conversation(s) that proxies no longer running left are of another app (${[...new Set(others.map((e) => e.mode))].join(", ")}): their chats stay in Copilot history, and listed, for a proxy that has that backend on`);
       let deleted = 0;
       for (const app of apps) {
         const mine = leftovers.filter((e) => e.mode === app.backend);
         if (mine.length === 0) continue;
-        // In this process's list until the history has answered, for the next process should this one stop first.
-        for (const entry of mine) own.add(entry);
         try {
           const gone = await deleteOfficeAgentChats(app, await (options.getChatToken ?? getToken)(), mine.map((e) => e.session));
           for (const entry of mine) own.remove(entry.session);
@@ -1599,10 +1637,11 @@ export class OfficeAgentSession implements TurnSession {
           heard();
           follow(b.invokeMetadata.conversationId); // a later turn's first annotation is this one
           const fn = `${b.namespace ?? ""}.${b.functionName ?? ""}`;
-          const known: string | undefined = app.functions[fn];
-          if (known === undefined) log.info(`${app.name}'s agent asked the client to run ${fn} (${trunc(String(b.argumentsJson ?? ""), 200)}) — answered that no document is open`);
-          const content = known ?? `There is no document open here, so ${fn} has nothing to return.`;
-          c.respond(correlation, { items: [{ contentType: "text/plain", content }], H_: typeHeader(`${AGENT}OfficeAgentInvokeFunctionResultResponse`, []) });
+          const known = app.functions[fn];
+          const result = typeof known === "function" ? known(String(b.argumentsJson ?? "")) : known;
+          if (result === undefined) log.info(`${app.name}'s agent asked the client to run ${fn} (${trunc(String(b.argumentsJson ?? ""), 200)}) — answered that no document is open`);
+          const item = typeof result === "object" ? result : { contentType: "text/plain", content: result ?? `There is no document open here, so ${fn} has nothing to return.` };
+          c.respond(correlation, { items: [item], H_: typeHeader(`${AGENT}OfficeAgentInvokeFunctionResultResponse`, []) });
           lastSent = Date.now();
         } else if (at === SET_CLP && correlation) {
           lastFrame = Date.now();

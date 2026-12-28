@@ -13,18 +13,19 @@ const log = createLogger("turn-budget");
 // The model (F58): the account holds a bucket of ~100 turns that refills at
 // ~1.6 turns a minute; every upstream turn takes one (fresh conversation or
 // not, Disengaged included) and the throttle starts when it runs dry. Fitted on
-// four premium-account onsets, then predicted three more on all three accounts
+// four premium-account onsets, then predicted three more on both kinds of account
 // to within a few turns without refitting — always a little optimistic (the
 // throttle came with 6 turns still "left" at worst), hence the reserve.
 //
-// The turns of an Office app's agent (office-agent.ts) take from the same bucket,
+// The turns of Word's agent (office-agent.ts) take from the same bucket,
 // one each, and the throttle refuses the turns of both, whichever emptied it. On
 // Dec 23 2026 the first `error_user_throttled` of a non-premium account came 15
 // turns after the bucket was empty by the parameters above, after 305 turns on
 // Word's agent and 37 on Chathub, and on Dec 22, when Chathub turns had emptied a
 // premium account's, Word's agent refused its turns too (hypotheses §78
-// F238). The agent runtime's turns (Cowork, Code) don't count here, and
-// neither do the asks of an app's model contract (§78 F239).
+// F238). The turns of Excel's agent are counted here in the same way; a throttle
+// on them has not been seen (§82). The agent runtime's turns (Cowork, Code) don't
+// count here, and neither do the asks of an app's model contract (§78 F239).
 //
 // The proxy writes one `[session] Chat turn` or `[office-agent] <app> turn` line
 // per upstream turn, and a line per throttled one, to its debug log when

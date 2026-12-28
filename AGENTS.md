@@ -441,7 +441,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   entry out alone, didn't stop the search (docs/hypotheses.md §64 F182).
 - **Cowork and Code are another service, and every turn there costs credits.** A model ID with `(cowork)` or
   `(code)` (`<model>(<backend>)[_<window>][_credit]`, `core/src/backends.ts`) runs on Copilot's agent
-  runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all four by
+  runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all five by
   default; an ID without one stays on Chat unless `M365_DEFAULT_BACKEND` moves it). Its turns use the user's
   Copilot credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
   follow the runtime's live catalog (`runtimeCatalog`), which dropped every GPT model on Nov 19 2026 and
@@ -465,9 +465,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
 - **Word's Copilot agent is a fourth backend, on a third service.** A model ID with `(word)` runs on the
   OfficeAgent workflow of AugLoop, the service behind the Office apps' Copilot panes, when `M365_BACKENDS`
   lists `word` (it does by default): `core/src/augloop.ts` is the session, `office-agent.ts` the workflow
-  as any app would use it, `word-agent.ts` Word's own values (API doc §15, hypotheses §78). Excel and
-  PowerPoint come later, so name shared code for AugLoop or the OfficeAgent workflow, and name for Word
-  only what is Word's. On a premium account Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, and Opus 5 and Opus 4.8
+  as any app would use it, `word-agent.ts` Word's own values (API doc §15, hypotheses §78). Excel's agent is
+  the next item, PowerPoint's agent comes later: name shared code for AugLoop or OfficeAgent, and for an app
+  only that app's own code. On a premium account Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, and Opus 5 and Opus 4.8
   together there count each turn on Word's own allowances (the `…Word` keys of `scripts/metering.mjs`; 40,
   80, 40 and 40 a day), which its owner may need in Word itself, so don't sweep the metered entries there;
   `auto(word)`, `gpt-6.1-sol(word)`, `gpt-5.6(word)` and `gpt-5.5(word)` count on no allowance. A
@@ -560,6 +560,61 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `--chat-mode` says otherwise. Its `--contract [<ID>]` shows the contract's count of each entry in the
   picker and of the ID named (one that shares an entry's allowance has that entry's count), and
   `--history` lists the chats, both without a turn.
+- **Excel's Copilot agent is a fifth backend, on the workflow that Word's agent uses.** A model ID with
+  `(excel)` runs there when `M365_BACKENDS` lists `excel` (it does by default): `core/src/excel-agent.ts`
+  has Excel's own values and `excel-flights.ts` its session's flights (API doc §15, hypotheses §82). The
+  rest is the shared `office-agent.ts`, so what the item above says that the proxy does applies here too
+  (the session, the conversations, the chats' deletion, the framing, the handler), with `excel_no_reply` as
+  the code of the 502 for a reply without text. What it says that the agent does was measured on Word's
+  agent: how long Excel's agent keeps a conversation without a turn wasn't measured (§82 H82g), and a
+  conversation of dense logs had a summary in place of its first turns once it had passed a length between
+  1.50M and 1.60M characters, on `Auto` and on the Sonnet 5.5 entry (a non-premium account, §82 F254). The
+  proxy counts the agent's turns towards the account's turn budget and answers a throttled turn with the 429
+  that it has for a turn of Word's agent, but a throttle on the turns of Excel's agent has not been seen
+  (§82). Excel's agent differs in these points.
+  **No workbook is needed.** On every turn the agent asks the client for `excel.executeScript` with one script
+  that describes the open workbook, and `excelScriptResult` answers it with an empty workbook. Any other
+  script is one that the model wrote, to change cells or to read them: the proxy runs none, and answers with a
+  failed run whose text says that no workbook is open, that running the script again gives the same result,
+  and to answer in the chat. Don't shorten that text without a test: with a shorter one the agent sent a
+  second script, and the reply lacked the values (§82 F251). The proxy never sends a workbook's URL or a
+  sensitivity label. **The session sends 418 of the pane's 427 flights**, not only those with `OfficeAgent` in
+  the name, because the model contract reads others: without the `…MeteringUnit…` flights three entries had no
+  count and the Opus 5.5 entry had the count of another allowance, and `EnableDayBreakConsumption` decides
+  which denial the credit-billed entries get (§82 F249). Don't shorten the list: the proxy's turns are to
+  count as the pane's turns do. **The chat signal carries `appMetadata.excel`** (`signal.body` of the app)
+  with `financeAgentClientTools: {tools: []}`. Without it the agent asked the client for
+  `finance_agent_client.discover_capabilities` in every turn without the Chat mode. The contract's entries
+  have no `entryId` (`contractEntryIds: false`). **Excel's agent has its own counters for the allowances, and
+  no key of Chathub's map has them** (`inMap: false` in `METERED_BUDGETS`): no turn is ever sent to read them,
+  `scripts/metering.mjs` doesn't print them, and only the model contract shows them, with the count of the
+  day (`scripts/office-agent-probe.mjs --app excel --contract [<ID>]`, no turn). The proxy refuses a turn
+  once that count, less its own turns since, is at 0 (`exhaustionOfAllowance`), as for Word's models, unless
+  the account can pay with Copilot credits. On a premium account Sonnet 5.5 (80 a day), Opus 5.5 (40), GPT-6.2
+  Sol (40), `gpt-6.1-sol(excel)` (40) and `claude-opus-5(excel)` (40, with the IDs `Opus45` to `Opus48`) count
+  each answered turn, which the account's owner may need in Excel itself, so don't sweep the metered entries
+  there; `auto(excel)`, `gpt-5.6(excel)` and `gpt-5.5(excel)` count on none. `gpt-6.1-sol(excel)` is metered,
+  and `gpt-6.1-sol(word)` isn't. A non-premium account's contract names no allowance, the agent's turns take
+  none of its daily `chat` turns, and the agent answers when those are used up (§82 F250). **Every entry
+  is sent without the pane's Chat mode** (`chatMode: false` in `excel-agent.ts`), because in it, on a
+  non-premium account, `gpt-5.5` answered four bench tasks of five with a sentence such as "I can't edit your
+  project files in Chat mode" (§82 F255); the seven other entries that aren't billed by credits solved four or
+  five of the five in either mode. Measure in the mode the proxy sends. In the Chat mode the longest turn that
+  an entry answered was 100,000 characters longer, but for `Auto` on a non-premium account, which answered
+  1.7M characters in either mode (§82 F254), and **the agent ran scripts itself there** (a step "Ran commands"
+  in the chain of actions, and no request to the client), also when the prompt said to use no tools: 27 turns
+  in that mode had the step, and none of 436 without it (§82 F253). So to probe how a model reasons at a
+  level, send the turns without the Chat mode. Without the mode a tool-less request of the probe for an email
+  (the text alone, web search off) got "Please open Copilot in Outlook" from `gpt-6.2-sol`, `gpt-5.6` and
+  `gpt-5.5` (4 of 4), and one for a table a script first (6 of 6). **`Auto` is answered as the Sonnet 5.5
+  entry is here**, on both kinds of account and in either mode, and a made-up ID by another model, so the
+  control for "does this ID get a model of its own" is the made-up ID and never `Auto` (§82 F252). `Opus48`
+  failed in Excel in 9 turns of 9, in either mode, so the table has no Opus 4.8. `gpt-6.2-sol`, `gpt-6.1-sol`
+  and `gpt-5.5` failed a turn at the level `none` in either mode on a non-premium account (§82 F253;
+  `minEffort: "low"`). A GPT entry can answer the bench's `find-needle` in words, in either mode ("retrieve
+  the secret code"), and that answer is not a refusal of the Chat mode's kind: with the task's line named
+  `BUILD_TAG` in place of `SECRET_CODE` the four GPT entries called a tool in 12 requests of 12, and with
+  `SECRET_CODE` in 7 of 12.
 - **A tool turn is stopped once the model's own `<tool_response>` after a call runs past 2,000 chars**
   (#65, `runBuffered` in `handler.ts`): waiting for M365 to finish let invented continuations run for
   minutes, past pi's timeout. Not at the tag itself: M365 keeps the whole message, Sonnet 4.6 seems to
