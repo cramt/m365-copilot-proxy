@@ -1468,14 +1468,6 @@ interface FenceScan {
  *  and otherwise unreadableToolFence reports it. */
 function scanFences(text: string, isTool: (info: string) => boolean, from = 0, asBody: ReadonlySet<number> = new Set(), rescans = 0): FenceScan {
   const blocks: FenceBlock[] = [];
-  const stack: OpenFence[] = [];
-  let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
-  let toolInside: string | null = null;
-  let toolInsideAt = -1;
-  let nestedTools: Array<{ info: string; start: number; end: number }> = [];
-  // Where a glued closer, or a closer with prose glued on, could end the open
-  // top-level block if nothing else does: the first such line.
-  let glued: { bodyEnd: number; end: number; next: number; proseLineEnd?: number; opensNext?: boolean } | null = null;
   const body = (start: number, end: number, indent: number): string => {
     let inner = text.slice(start, Math.max(start, end));
     if (inner.endsWith("\r")) inner = inner.slice(0, -1);
@@ -1483,132 +1475,219 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
     const dent = new RegExp(`^[ \\t]{0,${indent}}`);
     return inner.split("\n").map((l) => l.replace(dent, "")).join("\n");
   };
-  let offset = from;
-  for (const raw of text.slice(from).split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    const lineEnd = offset + raw.length;
-    const f = fenceLine(line);
-    if (!open) {
-      const prose = f && !f.bare && !isTool(f.info) && looksLikeProse(line.slice(f.indent + f.len));
-      const mid = f ? null : FENCE_OPEN_MIDLINE.exec(line);
-      if (f && !prose) {
-        open = { info: f.info, start: offset, bodyStart: lineEnd + 1, indent: f.indent };
-        stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
-      } else if (mid) {
-        open = { info: mid[2], start: offset + mid.index, bodyStart: lineEnd + 1, indent: 0 };
-        stack.push({ indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false, start: open.start, bodyStart: open.bodyStart });
+  let cursor = from;
+  while (true) {
+    const iterBlocks: FenceBlock[] = [];
+    const stack: OpenFence[] = [];
+    let open: { info: string; start: number; bodyStart: number; indent: number } | null = null;
+    let toolInside: string | null = null;
+    let toolInsideAt = -1;
+    let nestedTools: Array<{ info: string; start: number; end: number }> = [];
+    // Where a glued closer, or a closer with prose glued on, could end the open
+    // top-level block if nothing else does: the first such line.
+    let glued: { bodyEnd: number; end: number; next: number; proseLineEnd?: number; opensNext?: boolean } | null = null;
+    const rawLines = text.slice(cursor).split("\n");
+    const n = rawLines.length;
+    const parsed: Array<FenceLine | null> = new Array(n);
+    const maxBareTick = new Int32Array(n + 1);
+    const maxBareTilde = new Int32Array(n + 1);
+    const maxOpenerTick = new Int32Array(n + 1);
+    const maxOpenerTilde = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      const raw = rawLines[i];
+      parsed[i] = fenceLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      let bt = maxBareTick[i + 1];
+      let btl = maxBareTilde[i + 1];
+      let ot = maxOpenerTick[i + 1];
+      let otl = maxOpenerTilde[i + 1];
+      const pf = parsed[i];
+      if (pf) {
+        if (pf.char === "`") {
+          if (pf.bare) { if (pf.len > bt) bt = pf.len; }
+          else if (pf.len > ot) ot = pf.len;
+        } else {
+          if (pf.bare) { if (pf.len > btl) btl = pf.len; }
+          else if (pf.len > otl) otl = pf.len;
+        }
       }
-    } else {
-      const top = stack[stack.length - 1];
-      // Inside a tool block whose body leaves a shell heredoc open, a bare fence
-      // line is part of the heredoc text, not the closing fence (#196).
-      const bareCloses =
-        f &&
-        f.char === top.char &&
-        f.bare &&
-        f.len >= top.len &&
-        !(
-          stack.length === 1 &&
-          isTool(open.info) &&
-          openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, offset - 1)))
-        );
-      if (bareCloses) {
-        const popped = stack.pop()!;
-        if (stack.length === 0) {
-          blocks.push({
-            info: open.info,
-            inner: body(open.bodyStart, offset - 1, open.indent),
-            start: open.start,
-            end: lineEnd,
-            ...(glued ? { internalGlued: { bodyStart: open.bodyStart, bodyEnd: glued.bodyEnd, end: glued.end, indent: open.indent, proseLineEnd: glued.proseLineEnd } } : {}),
-          });
-          open = null;
-          glued = null;
-          toolInside = null;
-          toolInsideAt = -1;
-          nestedTools = [];
-        } else if (isTool(popped.info) && !stack.slice(1).some((s) => isTool(s.info))) {
-          nestedTools.push({ info: popped.info, start: popped.start, end: lineEnd });
+      maxBareTick[i] = bt;
+      maxBareTilde[i] = btl;
+      maxOpenerTick[i] = ot;
+      maxOpenerTilde[i] = otl;
+    }
+    let offset = cursor;
+    let restarted = false;
+    for (let i = 0; i < n; i++) {
+      const raw = rawLines[i];
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      const lineEnd = offset + raw.length;
+      const f = parsed[i];
+      if (!open) {
+        const prose = f && !f.bare && !isTool(f.info) && looksLikeProse(line.slice(f.indent + f.len));
+        const mid = f ? null : FENCE_OPEN_MIDLINE.exec(line);
+        if (f && !prose) {
+          open = { info: f.info, start: offset, bodyStart: lineEnd + 1, indent: f.indent };
+          stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
+        } else if (mid) {
+          open = { info: mid[2], start: offset + mid.index, bodyStart: lineEnd + 1, indent: 0 };
+          stack.push({ indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false, start: open.start, bodyStart: open.bodyStart });
         }
       } else {
-        // The fallback closers, at the outermost level. The prose one is checked
-        // apart from fenceLine: its sentence may hold inline code ("`data.csv`"),
-        // which makes the line no fence line at all.
-        if (stack.length === 1 && !glued) {
-          const t = FENCE_RUN_THEN_TEXT.exec(line);
-          const g = top.char === "`" ? FENCE_CLOSE_GLUED.exec(line) : null;
-          if (t && t[2][0] === top.char && t[2].length === top.len && looksLikeProse(t[3])) {
-            const runEnd = offset + t[1].length + t[2].length;
-            glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd, proseLineEnd: lineEnd };
-          } else if (g && g[1].length >= top.len) {
-            glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
-          } else if (
-            f && !f.bare && f.char === top.char && f.len === top.len * 2 &&
-            SHELL_LANGS.has(top.info.toLowerCase()) && isTool(top.info) && isTool(f.info) &&
-            text.slice(top.bodyStart, offset).trim() !== "" &&
-            !openHeredoc(text.slice(top.bodyStart, offset))
-          ) {
-            // A non-empty shell call's closer and the next tool opener can be glued as ``````bash.
-            const closerEnd = offset + f.indent + top.len;
-            glued = { bodyEnd: offset - 1, end: closerEnd, next: closerEnd, opensNext: true };
+        const top = stack[stack.length - 1];
+        // Inside a tool block whose body leaves a shell heredoc open, a bare fence
+        // line is part of the heredoc text, not the closing fence (#196).
+        const bareCloses =
+          f &&
+          f.char === top.char &&
+          f.bare &&
+          f.len >= top.len &&
+          !(
+            stack.length === 1 &&
+            isTool(open.info) &&
+            openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, offset - 1)))
+          );
+        if (bareCloses) {
+          const popped = stack.pop()!;
+          if (stack.length === 0) {
+            iterBlocks.push({
+              info: open.info,
+              inner: body(open.bodyStart, offset - 1, open.indent),
+              start: open.start,
+              end: lineEnd,
+              ...(glued ? { internalGlued: { bodyStart: open.bodyStart, bodyEnd: glued.bodyEnd, end: glued.end, indent: open.indent, proseLineEnd: glued.proseLineEnd } } : {}),
+            });
+            open = null;
+            glued = null;
+            toolInside = null;
+            toolInsideAt = -1;
+            nestedTools = [];
+          } else if (isTool(popped.info) && !stack.slice(1).some((s) => isTool(s.info))) {
+            nestedTools.push({ info: popped.info, start: popped.start, end: lineEnd });
           }
+        } else {
+          // The fallback closers, at the outermost level. The prose one is checked
+          // apart from fenceLine: its sentence may hold inline code ("`data.csv`"),
+          // which makes the line no fence line at all.
+          if (stack.length === 1 && !glued) {
+            const t = FENCE_RUN_THEN_TEXT.exec(line);
+            const g = top.char === "`" ? FENCE_CLOSE_GLUED.exec(line) : null;
+            if (t && t[2][0] === top.char && t[2].length === top.len && looksLikeProse(t[3])) {
+              const runEnd = offset + t[1].length + t[2].length;
+              glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd, proseLineEnd: lineEnd };
+            } else if (g && g[1].length >= top.len) {
+              glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
+            } else if (
+              f && !f.bare && f.char === top.char && f.len === top.len * 2 &&
+              SHELL_LANGS.has(top.info.toLowerCase()) && isTool(top.info) && isTool(f.info) &&
+              text.slice(top.bodyStart, offset).trim() !== "" &&
+              !openHeredoc(text.slice(top.bodyStart, offset))
+            ) {
+              // A non-empty shell call's closer and the next tool opener can be glued as ``````bash.
+              const closerEnd = offset + f.indent + top.len;
+              glued = { bodyEnd: offset - 1, end: closerEnd, next: closerEnd, opensNext: true };
+            }
+            // If no later line can close this top-level fence or push a longer
+            // opener, finalize the glued closer immediately without rescanning
+            // to EOF or recursing (#202).
+            if (
+              glued &&
+              (top.char === "`"
+                ? maxBareTick[i + 1] < top.len && maxOpenerTick[i + 1] <= top.len
+                : maxBareTilde[i + 1] < top.len && maxOpenerTilde[i + 1] <= top.len) &&
+              !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))
+            ) {
+              iterBlocks.push({
+                info: open.info,
+                inner: body(open.bodyStart, glued.bodyEnd, open.indent),
+                start: open.start,
+                end: glued.end,
+                closedByGlued: true,
+                ...(glued.opensNext ? { gluedToNext: true } : {}),
+                ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
+              });
+              const resumeAt = glued.next;
+              open = null;
+              stack.length = 0;
+              glued = null;
+              toolInside = null;
+              toolInsideAt = -1;
+              nestedTools = [];
+              if (resumeAt === lineEnd + 1) {
+                offset = lineEnd + 1;
+                continue;
+              }
+              cursor = resumeAt;
+              restarted = true;
+              break;
+            }
+          }
+          if (f && !f.bare && isTool(f.info) && toolInside === null) {
+            toolInside = f.info;
+            toolInsideAt = offset;
+          }
+          const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
+          if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
         }
-        if (f && !f.bare && isTool(f.info) && toolInside === null) {
-          toolInside = f.info;
-          toolInsideAt = offset;
-        }
-        const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
-        if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
       }
+      offset = lineEnd + 1;
     }
-    offset = lineEnd + 1;
+    if (restarted) {
+      blocks.push(...iterBlocks);
+      continue;
+    }
+    // A longer opener nests only when its closer comes. When the text ends with
+    // openers still open, scan again with each one that is longer than the fence it
+    // stays inside read as body, as CommonMark reads it. All of them in one scan:
+    // one per scan, a reply that repeats such a line took a scan per line. A tool
+    // opener stays open inside a block that isn't a tool (the call after a block
+    // never closed, #139), and inside a tool block when its run holds a closer and
+    // an opener (``````write_file is a closer glued to the next call's opener).
+    // Each scan adds a line that later scans don't push, so this ends. A scan can
+    // also push an opener that the scan before read as body, so after MAX_RESCANS
+    // scans a longer opener no longer nests (main's rule): MAX_RESCANS + 1 at most.
+    const unmatched: number[] = [];
+    let outer = stack[0];
+    for (const s of stack.slice(1)) {
+      const call = isTool(s.info) && (!isTool(outer.info) || s.len >= outer.len + 3);
+      if (s.len > outer.len && !call) unmatched.push(s.start);
+      else outer = s;
+    }
+    if (unmatched.length > 0) {
+      const rest = scanFences(text, isTool, cursor, new Set([...asBody, ...unmatched]), rescans + 1);
+      return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
+    }
+    if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
+      blocks.push(...iterBlocks, {
+        info: open.info,
+        inner: body(open.bodyStart, glued.bodyEnd, open.indent),
+        start: open.start,
+        end: glued.end,
+        closedByGlued: true,
+        ...(glued.opensNext ? { gluedToNext: true } : {}),
+        ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
+      });
+      cursor = glued.next;
+      continue;
+    }
+    blocks.push(...iterBlocks);
+    if (!open) return { blocks, unclosed: null };
+    const nested = stack.slice(1).find((s) => isTool(s.info));
+    return {
+      blocks,
+      unclosed: {
+        info: open.info,
+        start: open.start,
+        inner: body(open.bodyStart, text.length, open.indent),
+        fence: stack[0].char.repeat(stack[0].len),
+        nested: nested ? { info: nested.info, start: nested.start, inner: body(nested.bodyStart, text.length, nested.indent) } : null,
+        toolInside,
+        toolInsideAt,
+        nestedTools,
+      },
+    };
   }
-  // A longer opener nests only when its closer comes. When the text ends with
-  // openers still open, scan again with each one that is longer than the fence it
-  // stays inside read as body, as CommonMark reads it. All of them in one scan:
-  // one per scan, a reply that repeats such a line took a scan per line. A tool
-  // opener stays open inside a block that isn't a tool (the call after a block
-  // never closed, #139), and inside a tool block when its run holds a closer and
-  // an opener (``````write_file is a closer glued to the next call's opener).
-  // Each scan adds a line that later scans don't push, so this ends. A scan can
-  // also push an opener that the scan before read as body, so after MAX_RESCANS
-  // scans a longer opener no longer nests (main's rule): MAX_RESCANS + 1 at most.
-  const unmatched: number[] = [];
-  let outer = stack[0];
-  for (const s of stack.slice(1)) {
-    const call = isTool(s.info) && (!isTool(outer.info) || s.len >= outer.len + 3);
-    if (s.len > outer.len && !call) unmatched.push(s.start);
-    else outer = s;
-  }
-  if (unmatched.length > 0) return scanFences(text, isTool, from, new Set([...asBody, ...unmatched]), rescans + 1);
-  if (open && glued && !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))) {
-    blocks.push({
-      info: open.info,
-      inner: body(open.bodyStart, glued.bodyEnd, open.indent),
-      start: open.start,
-      end: glued.end,
-      closedByGlued: true,
-      ...(glued.opensNext ? { gluedToNext: true } : {}),
-      ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
-    });
-    const rest = scanFences(text, isTool, glued.next, asBody, rescans);
-    return { blocks: [...blocks, ...rest.blocks], unclosed: rest.unclosed };
-  }
-  if (!open) return { blocks, unclosed: null };
-  const nested = stack.slice(1).find((s) => isTool(s.info));
-  return {
-    blocks,
-    unclosed: {
-      info: open.info,
-      start: open.start,
-      inner: body(open.bodyStart, text.length, open.indent),
-      fence: stack[0].char.repeat(stack[0].len),
-      nested: nested ? { info: nested.info, start: nested.start, inner: body(nested.bodyStart, text.length, nested.indent) } : null,
-      toolInside,
-      toolInsideAt,
-      nestedTools,
-    },
-  };
 }
 
 /** The spec a fence's info word names: exact, else the one name that matches it

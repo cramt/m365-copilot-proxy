@@ -354,6 +354,30 @@ describe("fence shapes the models write", () => {
     expect(cmds("```markdown\n<<'EOF'\n```\n```bash\nls\n```")).toEqual([{ command: "ls" }]);
   });
 
+  // #202: repeated blocks with glued closers must scan linearly without recursing.
+  it("scans repeated blocks with glued closers in linear time without overflowing the stack (#202)", () => {
+    const unit = "```python\nprint(1)```\n";
+    for (const n of [50_000, 100_000]) {
+      const text = unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+      const start = performance.now();
+      expect(cmds(text)).toEqual([]);
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+    // A trailing bash call after repeated glued blocks still parses, and a
+    // glued closer followed by a bare closer still lets the outer block close normally.
+    const trailing = `${unit.repeat(20)}\`\`\`bash\necho ok\n\`\`\``;
+    expect(cmds(trailing)).toEqual([{ command: "echo ok" }]);
+    expect(cmds("```bash\necho a```\necho b\n```")).toEqual([{ command: "echo a```\necho b" }]);
+    // A glued closer followed by an unclosed longer opener still keeps the
+    // longer opener as top-level (matching the recursive EOF scan).
+    expect(cmds("```python\nprint(1)```\n````python\nx = 1\n```bash\necho after\n```")).toEqual([]);
+    // A glued closer inside a block that later closes with a matched longer
+    // inner fence and bare outer closer still preserves the outer block.
+    expect(cmds("```bash\necho a```\n````md\nhi\n````\necho b\n```")).toEqual([
+      { command: "echo a```\n````md\nhi\n````\necho b" },
+    ]);
+  });
+
   it("doesn't take a line that reads as prose for an opener, unless it names a tool", () => {
     expect(cmds("```Here is the plan for you\n1. List the files\n```bash\nls -la\n```")).toEqual([{ command: "ls -la" }]);
     expect(cmds("```bash run this one first\nls -la\n```")).toEqual([{ command: "ls -la" }]);
