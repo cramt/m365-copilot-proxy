@@ -11415,3 +11415,17 @@ single param, `calls`: an array of `{tool_name, params}`. Through the proxy it a
   system text and `call_tool` schema):** before, `calls` was a string; after, `{"calls":[{"tool_name":
   "…","params":"{…}"}]}`. Without Open WebUI's system text the model guessed `name`/`arguments`, since the
   template shows only `calls: <calls>`, not the item keys.
+
+### Text before a tool call (#201, Dec 28 2026)
+
+**Hypothesis.** The proxy loses the example and the answer around it after it
+has already found the right call. The test would disprove this if the full
+answer reached the client, or if the example ran in place of the call.
+
+**Probe.** `pnpm exec vitest run packages/proxy-lib/src/streaming.test.ts -t '#201'`
+uses a scripted reply with a nested Markdown example, “You open with three
+backticks”, more than 800 characters of text, a call to list the files and a
+claim about its result. Both paths (JSON and SSE) returned null content on
+92c4a1d. With the full prefix and the narrower terminal check, both return the
+answer through “Now the listing:”, one call for `ls` and no claim about its
+result. These are two transports for one fixture, not live model samples.
