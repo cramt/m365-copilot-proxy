@@ -1265,7 +1265,7 @@ const FENCE_LINE = /^([ \t]*)(`{3,}|~{3,})[ \t]*(.*?)[ \t]*$/;
 // level only, where they can't be mistaken for nesting: prose then an opener on
 // one line ("Running it: ```bash"), and a closer glued to the last line of the
 // body ("ls -la```").
-const FENCE_OPEN_MIDLINE = /(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
+const FENCE_OPEN_MIDLINE = /(?<!`)(`{3,})([A-Za-z0-9_.-]+)[ \t]*$/;
 const FENCE_CLOSE_GLUED = /[^`\s](`{3,})[ \t]*$/;
 // A <tool_response> element, as the proxy writes a tool's result and as a model
 // writes one that it invents or quotes: its opening tag anywhere, the tag at
@@ -1317,7 +1317,9 @@ function fenceLine(line: string): FenceLine | null {
   if (!m) return null;
   const [, indent, run, after] = m;
   if (run[0] === "`" && after.includes("`")) return null;
-  return { indent: indent.length, char: run[0], len: run.length, info: after.split(/[ \t]/)[0], bare: after === "" };
+  // A model puts a zero-width character after the backticks of a sample's fence lines; alone, it is no info string (#195).
+  const bare = /^[\u200B\u200C\u200D\u2060\uFEFF]*$/.test(after);
+  return { indent: indent.length, char: run[0], len: run.length, info: bare ? "" : after.split(/[ \t]/)[0], bare };
 }
 
 /** Scans after which a longer opener no longer nests (scanFences). A scan can
@@ -1453,7 +1455,19 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       }
     } else {
       const top = stack[stack.length - 1];
-      if (f && f.char === top.char && f.bare && f.len >= top.len) {
+      // Inside a tool block whose body leaves a shell heredoc open, a bare fence
+      // line is part of the heredoc text, not the closing fence (#196).
+      const bareCloses =
+        f &&
+        f.char === top.char &&
+        f.bare &&
+        f.len >= top.len &&
+        !(
+          stack.length === 1 &&
+          isTool(open.info) &&
+          openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, offset - 1)))
+        );
+      if (bareCloses) {
         const popped = stack.pop()!;
         if (stack.length === 0) {
           blocks.push({
@@ -2479,7 +2493,24 @@ export function textAfterFirstToolFence(
   leftOut: readonly LeftOutBlock[] = [],
   written: string = text,
   lineOf: readonly number[] = [],
+  passedCalls?: number,
 ): string | null {
+  // For a batch, measure prose after the last call sent to the client.
+  // Omitted calls get their own notice. Preserve the prose between them.
+  if (passedCalls !== undefined) {
+    const calls = toolFences(text, specs, undefined, leftOut);
+    const last = calls[passedCalls - 1];
+    if (last) {
+      const at = (offset: number) => offsetInWritten(text, offset, written, lineOf);
+      let cursor = at(last.end);
+      let prose = "";
+      for (const call of calls.slice(passedCalls)) {
+        prose += written.slice(cursor, at(call.start));
+        cursor = at(call.end);
+      }
+      return prose + written.slice(cursor);
+    }
+  }
   const first = findFirstToolFence(text, specs, leftOut);
   return first ? written.slice(offsetInWritten(text, first.end, written, lineOf)) : null;
 }

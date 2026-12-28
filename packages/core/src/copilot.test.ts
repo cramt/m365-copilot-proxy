@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import {
   AGENT_CLAUDE_TONES,
   AGENTLESS_TOOL_TONES,
@@ -14,7 +14,6 @@ import {
   isIncludedOpusModel,
   meteredBudgetOf,
   PRIORITY_ACCESS_FALLBACK_ENV,
-  priorityAccessFallbackModel,
   isSonnet5Model,
   isSonnet55Model,
   isAgentRouteAlive,
@@ -31,6 +30,7 @@ import {
   toneUsesToolAgent,
   toolRequestUsesAgent,
 } from "./copilot.js";
+import { priorityAccessFallbackModel } from "./backends.js";
 
 const INCLUDED = { scenario: "OfficeWebIncludedCopilot", licenseType: "Starter" };
 const PAID = { scenario: "OfficeWebPaidCopilot", licenseType: "Premium" };
@@ -425,7 +425,6 @@ describe("GPT-6.2 (§71)", () => {
     expect(getScenarioForModel("gpt-6.2")).toEqual(PAID);
     expect(getScenarioForTone("Gpt_62_Chat")).toEqual(PAID);
     expect(meteredBudgetOf("gpt-6.2")).toBeNull();
-    expect(priorityAccessFallbackModel("gpt-6.2")).toBeNull();
     // The other GPT-6.2 tones (§72) and GPT-6.3 Astra (§73) also route on the paid scenario.
     expect(getScenarioForModel("gpt-6.2-sol")).toEqual(PAID);
     expect(getScenarioForModel("gpt-6.2-astra")).toEqual(PAID);
@@ -465,7 +464,6 @@ describe("MAI Flash (§76)", () => {
     expect(getScenarioForModel("mai-auto")).toEqual(INCLUDED);
     expect(getScenarioForTone("Mai_Auto")).toEqual(INCLUDED);
     expect(meteredBudgetOf("mai-flash")).toBeNull();
-    expect(priorityAccessFallbackModel("mai-flash")).toBeNull();
   });
 
   it("sends its tool requests with the agent on Chathub and agent-less on StreamHub", () => {
@@ -480,6 +478,42 @@ describe("MAI Flash (§76)", () => {
     process.env.M365_TRANSPORT = "streamhub";
     expect(getTurnRouting("mai-flash")).toEqual({ transport: "streamhub", ...getStreamHubScenario() });
     expect(requestUsesAgent("mai-flash", true)).toBe(false);
+  });
+});
+
+describe("priority-access fallback IDs", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the Chat model behind the backend and window tags for both budgets", () => {
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol(chat)_272k");
+    vi.stubEnv("M365_SONNET_FALLBACK_MODEL", "mai-flash(chat)");
+    expect(priorityAccessFallbackModel("opus")).toBe("gpt-6.2-sol");
+    expect(priorityAccessFallbackModel("sonnet-5.5")).toBe("mai-flash");
+  });
+
+  it("keeps bare fallbacks on Chat and checks the resolved model's budget", () => {
+    vi.stubEnv("M365_DEFAULT_BACKEND", "cowork");
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol");
+    expect(priorityAccessFallbackModel("opus")).toBe("gpt-6.2-sol");
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "claude-sonnet-5.5(chat)_640k");
+    expect(priorityAccessFallbackModel("opus")).toBeNull();
+  });
+
+  it("does not send an unknown backend tag as a literal Chat model", () => {
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol(foo)");
+    vi.stubEnv("M365_SONNET_FALLBACK_MODEL", "gpt-6.2-sol(foo)_272k");
+    expect(priorityAccessFallbackModel("opus")).toBeNull();
+    expect(priorityAccessFallbackModel("sonnet-5.5")).toBeNull();
+  });
+
+  it.each(["chat", "chat,cowork,code,word"])("declines non-Chat fallbacks with %s enabled", (backends) => {
+    vi.stubEnv("M365_BACKENDS", backends);
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-6.2-sol(cowork)_800k_credit");
+    vi.stubEnv("M365_SONNET_FALLBACK_MODEL", "gpt-6.2-sol(code)");
+    expect(priorityAccessFallbackModel("opus")).toBeNull();
+    expect(priorityAccessFallbackModel("sonnet-5.5")).toBeNull();
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", "gpt-5.6(word)");
+    expect(priorityAccessFallbackModel("opus")).toBeNull();
   });
 });
 
@@ -573,6 +607,15 @@ describe("Opus routing", () => {
     process.env.M365_SCENARIO = "OfficeWebPaidCopilot";
     expect(meteredBudgetOf("claude-sonnet")).toBe("sonnet-5.5");
     delete process.env.M365_SCENARIO;
+  });
+
+  it.each(["gpt-6.2", "mai-flash"])("accepts %s as the Opus fallback", (model) => {
+    vi.stubEnv("M365_OPUS_FALLBACK_MODEL", model);
+    try {
+      expect(priorityAccessFallbackModel("opus")).toBe(model);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reads each budget's fallback env var, and refuses a metered model as the fallback", () => {

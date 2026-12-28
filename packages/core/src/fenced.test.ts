@@ -326,6 +326,34 @@ describe("fence shapes the models write", () => {
     expect(cmds("```bash\ncat <<<'x' > a\n```Then I will check the file contents.")).toEqual([{ command: "cat <<<'x' > a" }]);
   });
 
+  // #196: a bare fence inside an open heredoc belongs to the heredoc text, not
+  // to the outer tool fence.
+  it("keeps a bare fence inside an open heredoc from cutting off the tool call (#196)", () => {
+    for (const innerFence of ["```", "````"]) {
+      const command = [
+        "cat > SAMPLE.md <<'EOF'",
+        "# Sample",
+        innerFence,
+        "wordcount notes.txt",
+        innerFence,
+        "After the block.",
+        "EOF",
+        "head -3 SAMPLE.md",
+      ].join("\n");
+      const text = `I will create the file.\n\n\`\`\`bash\n${command}\n\`\`\``;
+      expect(cmds(text)).toEqual([{ command }]);
+    }
+    // Truncated heredoc with no closing delimiter must stay unclosed and ask again.
+    const truncated = "```bash\ncat > README.md <<'EOF'\n# Title\n```\nwordcount notes.txt";
+    expect(cmds(truncated)).toEqual([]);
+    expect(unreadableToolFence(truncated, specs)?.name).toBe("bash");
+    // Indented <<-EOF heredoc with a bare fence inside closes cleanly after \tEOF.
+    const dashed = "cat > a.md <<-EOF\n\t# Title\n\t```\n\tline\n\t```\n\tEOF\necho done";
+    expect(cmds(`\`\`\`bash\n${dashed}\n\`\`\``)).toEqual([{ command: dashed }]);
+    // Non-tool blocks still close at a bare fence even if their text contains <<EOF.
+    expect(cmds("```markdown\n<<'EOF'\n```\n```bash\nls\n```")).toEqual([{ command: "ls" }]);
+  });
+
   it("doesn't take a line that reads as prose for an opener, unless it names a tool", () => {
     expect(cmds("```Here is the plan for you\n1. List the files\n```bash\nls -la\n```")).toEqual([{ command: "ls -la" }]);
     expect(cmds("```bash run this one first\nls -la\n```")).toEqual([{ command: "ls -la" }]);
@@ -406,6 +434,24 @@ describe("fence shapes the models write", () => {
     // Without that end marker the call may be cut short: asked about (below), not run.
     expect(cmds("```python\nx=1\n```bash\nrm -rf bui")).toEqual([]);
   });
+});
+
+describe("a sample fence with a zero-width character after the backticks (#195)", () => {
+  for (const [name, z] of [["U+200B", "\u200B"], ["U+200C", "\u200C"], ["U+200D", "\u200D"], ["U+2060", "\u2060"], ["U+FEFF", "\uFEFF"]]) {
+    const sample = `\`\`\`${z}bash\necho hi\n\`\`\`${z}`;
+
+    it(`closes on ${name}, so a later tool block is a call`, () => {
+      const reply = `Type this:\n${sample}\n\n\`\`\`bash\nls\n\`\`\``;
+      const { calls } = parseFencedToolCalls(reply, specs);
+      expect(calls.map((c) => JSON.parse(c.function.arguments))).toEqual([{ command: "ls" }]);
+    });
+
+    it(`leaves no block open after a second sample (${name})`, () => {
+      const reply = `Type this:\n${sample}\n\n~~~markdown\n\`\`\`bash\nls\n\`\`\`\n~~~`;
+      expect(parseFencedToolCalls(reply, specs).calls).toHaveLength(0);
+      expect(unreadableToolFence(reply, specs)).toBeFalsy();
+    });
+  }
 });
 
 describe("unreadableToolFence", () => {
@@ -1883,5 +1929,26 @@ describe("unreadableToolFenceAt: where the block that unreadableToolFence names 
     expect(at("  ```bash ls -la```")).toBe(2);
     expect(at("```bash\nls\n```")).toBe(-1);
     expect(at("Nothing to run.")).toBe(-1);
+  });
+});
+
+describe("FENCE_OPEN_MIDLINE backtracking (#199)", () => {
+  it("scans a long run of backticks after prose in linear time", () => {
+    const line = `a${"`".repeat(80_000)} a`;
+    const reply = `Text.\n${line}\nMore text.`;
+    const start = performance.now();
+    const parsed = parseFencedToolCalls(reply, specs);
+    const elapsedMs = performance.now() - start;
+
+    expect(parsed.calls).toEqual([]);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it("still matches mid-line openers with 3 or more backticks", () => {
+    for (const fence of ["```", "````", "`````"]) {
+      const reply = `Running it: ${fence}bash\nls\n${fence}`;
+      const parsed = parseFencedToolCalls(reply, specs);
+      expect(parsed.calls.map((call) => JSON.parse(call.function.arguments).command)).toEqual(["ls"]);
+    }
   });
 });

@@ -296,12 +296,15 @@ function replyKey(m: ParsedMessage | undefined): string | null {
  * also when the whole of that reply ran (hypotheses §69 F194).
  */
 const TRAILING_NOTE_CHARS = 120;
-export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number, trailingChars = 0, afterQuestion = false): string | null {
+export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number, trailingChars = 0, afterQuestion = false, passedCalls = 1): string | null {
   const reply = afterQuestion ? "your reply before that note" : "your previous reply";
   // Each note starts with "only": after a question it follows the sentence about the block that was asked about.
   const only = (rest: string): string =>
     afterQuestion ? `(Note: the tool block that the last note asked about was not run. Only ${rest}` : `(Note: only ${rest}`;
   if (fabricated) {
+    if (passedCalls > 1) {
+      return only(`the tool calls in ${reply} were actually run. Disregard the <tool_response> you wrote yourself. Here are the real outputs:)`);
+    }
     return only(`the first tool call in ${reply} was actually run. Everything you wrote after it, including the <tool_response> you wrote yourself, did not happen. Here is the real output of that first call:)`);
   }
   const speculated = trailingChars >= TRAILING_NOTE_CHARS;
@@ -309,6 +312,12 @@ export function executedOnlyFirstNote(fabricated: boolean, droppedCalls: number,
     const rest = droppedCalls === 1 ? "the other one was not" : `the other ${droppedCalls} were not`;
     const tail = speculated ? " Anything you wrote after it was written before its result existed." : "";
     return only(`the first of the ${droppedCalls + 1} tool calls in ${reply} was run; ${rest}.${tail} Here is the real output of the first one:)`);
+  }
+  if (passedCalls > 1) {
+    if (speculated) {
+      return only(`the tool calls in ${reply} were acted on. Anything you wrote after the last call was written before the results existed. Here are the real outputs:)`);
+    }
+    return afterQuestion ? `(Note: the tool block that the last note asked about was not run. The tool calls in ${reply} were run. Here are their real outputs:)` : null;
   }
   if (speculated) {
     return only(`the tool call in ${reply} was acted on; anything you wrote after it was written before its result existed. Here is the real output of that call:)`);
@@ -2244,7 +2253,6 @@ export async function handleChatCompletion(
     // after it is an invented result (see truncateAtFabricatedToolResponse).
     // `cutFabricated` reflects the attempt whose text is finally used.
     let cutFabricated = false;
-    let droppedCalls = 0;
     const stopAtFabricatedResult = (raw: string): string => {
       const cut = truncateAtFabricatedToolResponse(raw, tools.own, tools.shown);
       cutFabricated = cut !== raw;
@@ -2291,7 +2299,12 @@ export async function handleChatCompletion(
     // the text ahead of the block that it names is what the model wrote ahead of that block. The
     // reply as written is one JSON object, which would go out whole as the text beside the call.
     const unread = twoWays || parsed.hasToolCalls || envFlag("M365_NO_FENCE_RETRY") ? null : unreadableToolCall(outside, body.tools, raw);
-    const unreadable: Asked | null = twoWays ?? (unread && first.jsonAnswer ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) } : unread);
+    // Use the damaged block's position, since an earlier fence may just be
+    // an example. Only slice where the offsets refer to the user's text:
+    // removing synthetic reply blocks can leave the visible prose elsewhere.
+    const unreadable: Asked | null = twoWays ?? (unread && (first.jsonAnswer || outside === raw)
+      ? { ...unread, ahead: outside.slice(0, Math.max(0, unreadableToolCallAt(outside, body.tools, raw))) }
+      : unread);
     if (unreadable) {
       log.info(`A \`\`\`${unreadable.name} call couldn't be read (${unreadable.reason}) — asking for it again`);
       text = unreadableCallPrompt(unreadable);
@@ -2315,12 +2328,14 @@ export async function handleChatCompletion(
       // the first reply had beside the block in question is then not passed on: its
       // result would go to a conversation that never made that call. The fresh
       // conversation's reply is the model's reply to the request (§69 F194).
-      const moved = parsed.hasToolCalls && session.conversationId !== askedIn;
+      // Even if the first reply had no readable call, its text belongs to
+      // the old conversation and must not replace or introduce the new reply.
+      const moved = session.conversationId !== askedIn;
       releaseReasoning(reread.parsed.hasToolCalls || moved);
       if (reread.parsed.hasToolCalls && !moved) {
         // The call is the answer's. For a block that read two ways, the text
-        // ahead of that block in the first reply is known (parseReply). For a
-        // block that couldn't be read it is looked for there (toolTurnNarration).
+        // ahead of that block in the first reply is known (parseReply). Otherwise
+        // toolTurnNarration uses the known prefix or looks for the block itself.
         // When the answer sends the call that the first reply itself had beside
         // the block in question, the text ahead of that call stays.
         const sameCall = (a: ParsedToolCall, b: ParsedToolCall): boolean => a.function.name === b.function.name && a.function.arguments === b.function.arguments;
@@ -2338,7 +2353,7 @@ export async function handleChatCompletion(
         ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = reread);
         if (agreed.length > 0) parsed = { ...parsed, toolCalls: [...agreed, ...parsed.toolCalls.filter((again) => !agreed.some((call) => sameCall(call, again)))] };
       } else if (moved) {
-        log.info("The question's turn was re-sent in a fresh conversation — passing on that conversation's reply, and not the first reply's call");
+        log.info("The question's turn was re-sent in a fresh conversation — passing on that conversation's reply");
         saidIn = reread.raw;
         saidAhead = reread.ahead;
         ({ parsed, judged, text: fullText, measured, acted, leftOut, lineOf } = reread);
@@ -2471,6 +2486,7 @@ export async function handleChatCompletion(
     // The calls here are the client's own: a ```reply block of the synthetic
     // tool is text (parseReply), and the text of one ahead of the call is sent
     // with it (below).
+    const originalCalls = parsed.toolCalls.length;
     if (parsed.hasToolCalls) {
       // Enforce one tool call per turn unless explicitly opted out. M365 — the
       // reasoning tones especially — batches its whole plan into a single
@@ -2480,7 +2496,6 @@ export async function handleChatCompletion(
       // previous tool_response. Set M365_ALLOW_MULTI_TOOL to restore batching.
       if (!envFlag("M365_ALLOW_MULTI_TOOL") && parsed.toolCalls.length > 1) {
         log.info(`One-call-per-turn: keeping ${parsed.toolCalls[0].function.name}, dropping ${parsed.toolCalls.length - 1} batched call(s)`);
-        droppedCalls = parsed.toolCalls.length - 1;
         parsed.toolCalls = [parsed.toolCalls[0]];
       }
     }
@@ -2508,13 +2523,16 @@ export async function handleChatCompletion(
       // The model's server-side history holds more than what runs; say so on
       // the turn that carries the real result (executedOnlyFirstNote). The text
       // after the call is what follows, in the reply as the model wrote it, the
-      // call that was read: the first one of `acted`. Looked for in the reply as
+      // last call passed on, excluding any dropped calls. Looked for in the reply as
       // written, the first tool block is the fence scanner's: an example in a
       // ```reply block's sample, after which the note would say that text followed
       // a call that had none, or no block at all when words follow `reply` on a
       // block's opening line, and the note would be left out (hypotheses §69 F193).
-      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut });
-      const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, after.length, afterQuestion)].filter(Boolean);
+      // A Windows rewrite also keeps just the first call, even with batching on.
+      const passedCalls = parsed.toolCalls.length;
+      const droppedCalls = originalCalls - passedCalls;
+      const after = textAfterFirstToolCall(acted, body.tools, { written: fullText, lineOf, leftOut }, originalCalls > 1 ? passedCalls : undefined);
+      const notes = [rewriteNote, executedOnlyFirstNote(cutFabricated, droppedCalls, after.length, afterQuestion, passedCalls)].filter(Boolean);
       conv.pendingNote = notes.length ? notes.join("\n") : null;
       const fixed = parsed.toolCalls.map((c) => millisecondArgsFixed(c, body.tools));
       if (fixed.some((c, i) => c !== parsed.toolCalls[i])) log.info("A millisecond argument under 1000 read as seconds (e.g. Bash timeout: 30)");
@@ -2644,7 +2662,8 @@ export async function handleChatCompletion(
     async start(controller) {
       const enc = new TextEncoder();
       const send = (obj: unknown) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
-      const base = { id: completionId, object: "chat.completion.chunk", created, model: responseModel() };
+      // A priority-access fallback can switch models after the initial role chunk.
+      const base = { id: completionId, object: "chat.completion.chunk", created, get model() { return responseModel(); } };
       send({ ...base, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
       // Keepalive: a REAL empty-delta chunk, not an SSE comment. Agents that track
       // stream liveness by data chunks (e.g. Hermes: comments don't reset its

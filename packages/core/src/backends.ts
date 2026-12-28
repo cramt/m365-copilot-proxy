@@ -1,4 +1,6 @@
+import { meteredBudgetOf, PRIORITY_ACCESS_FALLBACK_ENV } from "./copilot.js";
 import { createLogger } from "./log.js";
+import type { MeteredBudget } from "./priority-access.js";
 import { officeAgentModelFor, type OfficeAgentApp } from "./office-agent.js";
 import { WORD_AGENT } from "./word-agent.js";
 
@@ -293,4 +295,33 @@ function runtimeRoute(requested: string, backend: Backend, base: string): ModelR
 /** An Office app's route for a model: its name in the app's table, or the ID as sent for one the table doesn't know. */
 function officeRoute(requested: string, backend: Backend, app: OfficeAgentApp, base: string): ModelRoute {
   return { requested, backend, model: officeAgentModelFor(app, base).base };
+}
+
+/**
+ * The model to serve a metered request with once its priority-access budget is
+ * used up, instead of a 429: `M365_OPUS_FALLBACK_MODEL` for Opus 5.5 (typically
+ * `claude-opus-4.8`), `M365_SONNET_FALLBACK_MODEL` for the paid Sonnet (typically
+ * `claude-sonnet-5`). Opt-in, because it swaps the model: the response's
+ * `model` field then names the one that answered. Ignored when it names a
+ * metered model itself or a different backend. Lives here and not in copilot.ts:
+ * copilot.ts importing backends.ts closes a cycle through office-agent.ts.
+ * Null for a budget with no such variable.
+ */
+export function priorityAccessFallbackModel(budget: MeteredBudget): string | null {
+  const name = PRIORITY_ACCESS_FALLBACK_ENV[budget];
+  const v = name ? process.env[name]?.trim() : undefined;
+  if (!v) return null;
+  // A fallback reuses the Chat session, even when bare requests default elsewhere.
+  const route = resolveModelRoute(v, "chat");
+  if (route.backend !== "chat") {
+    log.info(`${name} ignored: priority-access fallback requires Chat, got ${route.backend}`);
+    return null;
+  }
+  // Known tags were stripped by resolveModelRoute. A typo left on a GPT
+  // model would silently select the default tone instead.
+  if (/\([^()]+\)(?:_[a-z0-9.]+)*$/i.test(route.model)) {
+    log.info(`${name} ignored: unrecognized fallback backend`);
+    return null;
+  }
+  return meteredBudgetOf(route.model) ? null : route.model;
 }
