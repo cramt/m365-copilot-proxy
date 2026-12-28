@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { untilAborted } from "./abort.js";
 import { APOLOGY, AugLoopConnection, SESSION_PROTOCOL, apologyReason, typeHeader, type AugLoopClient, type Json } from "./augloop.js";
 import { getToken } from "./auth.js";
-import { decodeJwt, type CapturedImage, type CopilotStream } from "./copilot.js";
+import { type CapturedImage, type CopilotStream } from "./copilot.js";
+import { HISTORY_TIMEOUT_MS, deleteCopilotChats, listCopilotChats, type HistoryList } from "./copilot-history.js";
 import { envFlag } from "./env-flags.js";
 import { createLogger, trunc } from "./log.js";
 import { allowancesLeft, noteAllowanceCount, noteMeteredTurn, refreshAllowances } from "./metering.js";
@@ -934,34 +935,19 @@ class OfficeAgentTurn implements CopilotStream {
 
 // The server saves every chat with an app's agent in the user's Copilot history,
 // and the OfficeAgent workflow has nothing like Chathub's temporary chats. The
-// app's history pane lists and deletes its chats here, with Chathub's token, and
-// the proxy deletes the ones it opened.
-const HISTORY_URL = "https://substrate.office.com/m365Copilot/";
-/** How long a request to the history may take: a conversation's next turn waits for a deletion that is running. */
-const HISTORY_TIMEOUT_MS = 15_000;
+// app's history pane lists and deletes its chats (copilot-history.ts), and the
+// proxy deletes the ones it opened.
 
-function historyRequest(app: OfficeAgentApp, token: string, signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)): RequestInit {
-  const { oid, tid } = decodeJwt(token);
-  return {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      "X-ClientRequestId": randomUUID(),
-      "X-Scenario": app.history.scenario,
-      "X-AnchorMailbox": `Oid:${oid}@${tid}`,
-      "X-RoutingParameter-SessionKey": oid,
-    },
-    signal,
-  };
+/** What an app's history pane names in a request: its list is the chats of the app's own product. */
+export function officeAgentHistoryList(app: OfficeAgentApp): HistoryList {
+  const { source, productThreadType, scenario } = app.history;
+  // The pane's request names no number of chats: the server then answers up to 200 a page.
+  return { source, productThreadType, threadType: "appchat", scenario, fields: { traceId: "", mergeWorkWebChats: true, MaxReturnedChatsCount: undefined } };
 }
 
-/** The chats of an app's agent in the user's Copilot history, as the app's history pane lists them. `token` is Chathub's (getToken). */
-export async function listOfficeAgentChats(app: OfficeAgentApp, token: string): Promise<Json[]> {
-  const request = { source: app.history.source, traceId: "", productThreadType: app.history.productThreadType, mergeWorkWebChats: true, threadType: "appchat" };
-  const res = await fetch(`${HISTORY_URL}GetChats?request=${encodeURIComponent(JSON.stringify(request))}`, historyRequest(app, token));
-  if (!res.ok) throw new Error(`GetChats answered HTTP ${res.status}`);
-  const body = (await res.json()) as { chats?: Json[] };
-  return Array.isArray(body.chats) ? body.chats : [];
+/** The chats of an app's agent in the user's Copilot history, as the app's history pane lists them, every page of them. `token` is Chathub's token (getToken). */
+export function listOfficeAgentChats(app: OfficeAgentApp, token: string): Promise<Json[]> {
+  return listCopilotChats(token, officeAgentHistoryList(app));
 }
 
 /**
@@ -971,17 +957,8 @@ export async function listOfficeAgentChats(app: OfficeAgentApp, token: string): 
  * have, and names one again whose chat it has deleted before. `signal` ends the
  * request, and once it has aborted none is sent.
  */
-export async function deleteOfficeAgentChats(app: OfficeAgentApp, token: string, conversationIds: string[], signal?: AbortSignal): Promise<string[]> {
-  const res = await fetch(`${HISTORY_URL}DeleteConversation`, {
-    ...historyRequest(app, token, signal),
-    method: "POST",
-    body: JSON.stringify({ conversationIdsToDelete: conversationIds, source: app.history.source, traceId: randomUUID() }),
-  });
-  if (!res.ok) throw new Error(`DeleteConversation answered HTTP ${res.status}`);
-  const body = (await res.json()) as { conversationIdsDeleted?: unknown[]; result?: { value?: string } } | null;
-  const deleted = body?.conversationIdsDeleted;
-  if (!Array.isArray(deleted) || (body?.result?.value ?? "Success") !== "Success") throw new Error(`DeleteConversation answered ${body?.result?.value ?? "without conversationIdsDeleted"}`);
-  return conversationIds.filter((id) => deleted.includes(id));
+export function deleteOfficeAgentChats(app: OfficeAgentApp, token: string, conversationIds: string[], signal?: AbortSignal): Promise<string[]> {
+  return deleteCopilotChats(token, officeAgentHistoryList(app), conversationIds, signal);
 }
 
 /** How long after a turn, with no next turn started, a conversation's chat is deleted from history. */

@@ -35,6 +35,7 @@ import {
 } from "./native-actions.js";
 import { createLogger, trunc, FRAME_DIR } from "./log.js";
 import { recordThrottle, recordTurn } from "./turn-budget.js";
+import { deleteChatConversationWhenStored } from "./copilot-history.js";
 import { noteMetering } from "./metering.js";
 import { parseMetering, meteredAllowance, METERED_BUDGETS, type MeteredBudget } from "./priority-access.js";
 
@@ -1521,10 +1522,25 @@ const READING_MS = 60_000;
  * Send one turn for its metering map, which reaches metering.ts as every turn's
  * does. It goes on METERING_ROUTE, where M365 refuses it itself, in a temporary
  * chat, and counts as a turn of the account's like any other. Null when it ends,
- * or is stopped after READING_MS, without a map. Rejects when it gets no connection.
+ * is stopped after READING_MS, or loses its connection, without a map. Rejects
+ * when it gets no connection, or when an error ends the turn. M365 stores a
+ * temporary chat too (docs/hypotheses.md §83 F258), so the turn's chat is
+ * deleted from the user's history afterwards, also when the turn failed once it
+ * had a connection: `deleteChat` does that, and nothing waits for it.
  */
-export async function readMetering(token: string): Promise<Record<string, number> | null> {
-  const stream = await new CopilotSession().chat(token, "Reply with exactly the single word: pong", METERING_ROUTE.tone, AbortSignal.timeout(READING_MS), { route: METERING_ROUTE });
-  for await (const _ of stream) { /* the refusal */ }
+export async function readMetering(
+  token: string,
+  deleteChat: (conversationId: string) => Promise<unknown> = (conversationId) => deleteChatConversationWhenStored(async () => token, conversationId),
+): Promise<Record<string, number> | null> {
+  const conversationId = crypto.randomUUID();
+  const stream = await new CopilotSession({ conversationId }).chat(token, "Reply with exactly the single word: pong", METERING_ROUTE.tone, AbortSignal.timeout(READING_MS), { route: METERING_ROUTE });
+  try {
+    for await (const _ of stream) { /* the refusal */ }
+  } finally {
+    void deleteChat(conversationId).then(
+      (gone) => { if (gone === false) log.info(`The history didn't name conversation ${conversationId}, of the turn sent for the allowances, as deleted: a chat of it may stay in Copilot history`); },
+      (err: Error) => log.info(`The chat of the turn sent for the allowances may stay in Copilot history: ${err?.message ?? err}`),
+    );
+  }
   return stream.metering ?? null;
 }

@@ -428,6 +428,27 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   history after each cell unless `--keep` is given.
 - **Last run:** 2026-12-26 on Word's agent (hypotheses §78), 2026-12-28 on Excel's agent (§82).
 
+### E-HISTORY — what does the account's Copilot history hold, and what does deleting a chat do? (§83 F258)
+- **Run:** `node scripts/delete-conversations.mjs --dry-run` reads the history and deletes nothing: the
+  conversations of M365 Copilot Chat (temporary ones too), the chats of Word's and of Excel's agent, and how
+  many chats of other clients it would leave. No option selects only what a test made: `--since <the time
+  before the test>` takes every conversation that the history dates from that time on, whoever opened it.
+  Those are the conversations of the test, those of any other proxy on the account, and those that the user
+  had in the Copilot app, on the web or in an app's pane, also when they were opened before that time and
+  answered after it. `--since <that time> --dry-run` counts what it would take, by surface. Delete with that
+  `--since` only when nothing else has used the account from that time on and the counts are those of the
+  test's own conversations, and without `--yes`, so that the script asks first.
+- **Read:** the counts by surface before and after. For "does a conversation continue after its chat is
+  deleted": two conversations on one proxy that was started with `M365_DEBUG=1`, the chat of the second
+  deleted between their turns, then the second turn of each. For the deletion pass
+  `--only chat --since <a time between the two first turns>`, on an account that nothing else uses meanwhile,
+  once `--dry-run` with the same options has counted one conversation. For the one that the server no longer
+  has, the proxy's log says that M365 has lost the conversation's history, and its `Throttle:` line reads
+  `1/600 messages` where the line of the other conversation reads 2.
+- **Cost:** the script sends no turn, and the test of a deleted chat takes 5 on the `chat` backend. With
+  `--since` and without it, it deletes the user's own conversations too, and a deletion can't be undone:
+  delete only on an account whose owner asked for it.
+
 ---
 
 ## E. Claude Sonnet 5 (paid scenario — §21)
