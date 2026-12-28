@@ -64,6 +64,8 @@ ModelSession.prototype.run = async function (text, model, _signal, useAgent) {
   };
 };
 
+// Only the `chat` backend's turns are faked above (ModelSession). One on another backend would be a real turn.
+process.env.M365_BACKENDS = "chat";
 const app = createApp();
 http.createServer(async (req, res) => {
   const chunks = [];

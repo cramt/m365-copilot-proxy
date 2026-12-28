@@ -3,10 +3,14 @@ import {
   enabledBackends,
   formatModelId,
   formatWindow,
+  isRuntimeBackend,
   listModelEntries,
+  officeAgentFor,
+  enabledOfficeAgents,
   resolveModelRoute,
 } from "./backends.js";
 import { getAvailableModels } from "./copilot.js";
+import { WORD_AGENT, WORD_MODELS } from "./word-agent.js";
 
 afterEach(() => {
   delete process.env.M365_BACKENDS;
@@ -62,8 +66,8 @@ describe("model IDs with a backend", () => {
     expect(resolveModelRoute("claude-sonnet-5.5(code)", "cowork").backend).toBe("code"); // a named backend wins
   });
 
-  it("reads M365_BACKENDS leniently, and lists all three backends by default", () => {
-    expect(enabledBackends()).toEqual(["chat", "cowork", "code"]);
+  it("reads M365_BACKENDS leniently, and lists all four backends by default", () => {
+    expect(enabledBackends()).toEqual(["chat", "cowork", "code", "word"]);
     process.env.M365_BACKENDS = " Cowork, chat,cowork,bogus ";
     expect(enabledBackends()).toEqual(["cowork", "chat"]);
     process.env.M365_BACKENDS = "bogus";
@@ -95,12 +99,90 @@ describe("model IDs with a backend", () => {
   });
 
   it("lists only real Chat models, and every listed ID routes back to its entry", () => {
-    process.env.M365_BACKENDS = "chat,cowork,code";
+    process.env.M365_BACKENDS = "chat,cowork,code,word";
     const chatIds = new Set(getAvailableModels());
     for (const entry of listModelEntries()) {
       if (entry.backend === "chat") expect(chatIds).toContain(entry.base);
-      else expect(entry.credits).toBe(true);
+      else if (isRuntimeBackend(entry.backend)) expect(entry.credits).toBe(true);
       expect(resolveModelRoute(formatModelId(entry))).toMatchObject({ backend: entry.backend, model: entry.base });
     }
+  });
+});
+
+describe("Word's agent as a backend", () => {
+  it("routes a (word) ID to Word's model of that name, and any other ID as it is sent", () => {
+    expect(resolveModelRoute("claude-opus-5.5(word)")).toEqual({ requested: "claude-opus-5.5(word)", backend: "word", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("Claude-Sonnet-5.5(WORD)_640k")).toMatchObject({ backend: "word", model: "claude-sonnet-5.5" });
+    // The ID Word's turns send names the same model.
+    expect(resolveModelRoute("Opus55(word)")).toMatchObject({ backend: "word", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("GPT55(word)")).toMatchObject({ backend: "word", model: "gpt-5.5" });
+    expect(resolveModelRoute("NotAModel123(word)")).toMatchObject({ backend: "word", model: "NotAModel123" });
+    expect(resolveModelRoute("claude-opus-5.5(word)").runtimeModel).toBeUndefined();
+  });
+
+  it("names Word's models as the `chat` backend's are named, and an ID without a backend stays that backend's", () => {
+    const chatIds = new Set(getAvailableModels());
+    // The `chat` backend's Fable is `claude-fable` and `claude-fable-5.1`.
+    expect(WORD_MODELS.map((m) => m.base).filter((base) => !chatIds.has(base))).toEqual(["claude-fable-5.2"]);
+    for (const base of ["claude-opus-4.8", "gpt-5.6", "gpt-5.5"]) {
+      expect(resolveModelRoute(`${base}(word)`)).toMatchObject({ backend: "word", model: base });
+      expect(resolveModelRoute(base)).toMatchObject({ backend: "chat", model: base });
+    }
+  });
+
+  it("refuses a (word) ID when M365_BACKENDS doesn't list word, and says what its turns spend", () => {
+    process.env.M365_BACKENDS = "chat,cowork";
+    const route = resolveModelRoute("claude-opus-5.5(word)");
+    expect(route.error).toMatch(/word backend isn't enabled/);
+    expect(route.error).toMatch(/allowances of Word's Copilot agent/);
+    expect(resolveModelRoute("gpt-6.2-sol(code)").error).toMatch(/Copilot credits/);
+  });
+
+  it("takes an ID without a backend under M365_DEFAULT_BACKEND=word when Word has the model", () => {
+    process.env.M365_DEFAULT_BACKEND = "Word";
+    expect(resolveModelRoute("claude-opus-5.5")).toMatchObject({ backend: "word", model: "claude-opus-5.5" });
+    process.env.M365_DEFAULT_BACKEND = "word";
+    expect(resolveModelRoute("claude-opus-5.5")).toMatchObject({ backend: "word", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("auto")).toMatchObject({ backend: "word", model: "auto" });
+    expect(resolveModelRoute("claude-sonnet-5")).toMatchObject({ backend: "chat", model: "claude-sonnet-5" });
+    // The ID Word's turns send isn't a model name of the proxy's: it stays on the `chat` backend.
+    expect(resolveModelRoute("Opus55").backend).toBe("chat");
+  });
+
+  it("lists Word's models with the ID their turns send and the turn each was seen to answer, which no ID names, and _credit on the ones billed by credits", () => {
+    const entries = listModelEntries(["word"]);
+    expect(entries.map((e) => e.base)).toEqual(WORD_MODELS.map((m) => m.base));
+    expect(entries.find((e) => e.base === "claude-opus-5.5")).toMatchObject({ backend: "word", credits: false, officeModel: "Opus55", window: 620_000 });
+    expect(entries.map(formatModelId)).toEqual([
+      "claude-sonnet-5.5(word)",
+      "claude-opus-5.5(word)",
+      "claude-fable-5.2(word)_credit",
+      "gpt-6.2-sol(word)",
+      "gpt-6.2-astra(word)_credit",
+      "gpt-6.3-astra(word)_credit",
+      "gpt-6.1-sol(word)",
+      "auto(word)",
+      "claude-opus-5(word)",
+      "claude-opus-4.8(word)",
+      "gpt-5.6(word)",
+      "gpt-5.5(word)",
+    ]);
+    // An ID with its suffix routes as the bare one does.
+    expect(resolveModelRoute("claude-fable-5.2(word)_credit")).toEqual({ requested: "claude-fable-5.2(word)_credit", backend: "word", model: "claude-fable-5.2" });
+  });
+});
+
+describe("the Office apps' agents among the backends", () => {
+  it("officeAgentFor: the app behind a backend, and nothing for `chat` or the agent runtime's backends", () => {
+    expect(officeAgentFor("word")).toBe(WORD_AGENT);
+    for (const backend of ["chat", "cowork", "code", "excel", "constructor", ""]) expect(officeAgentFor(backend)).toBeUndefined();
+  });
+
+  it("enabledOfficeAgents: the apps whose backends M365_BACKENDS lists", () => {
+    expect(enabledOfficeAgents()).toEqual([WORD_AGENT]);
+    process.env.M365_BACKENDS = "chat,cowork";
+    expect(enabledOfficeAgents()).toEqual([]);
+    process.env.M365_BACKENDS = "word";
+    expect(enabledOfficeAgents()).toEqual([WORD_AGENT]);
   });
 });

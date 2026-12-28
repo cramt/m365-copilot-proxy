@@ -17,8 +17,17 @@ const log = createLogger("turn-budget");
 // to within a few turns without refitting — always a little optimistic (the
 // throttle came with 6 turns still "left" at worst), hence the reserve.
 //
-// The proxy writes one `[session] Chat turn` line per upstream turn, and a
-// `Turn result: Throttled` line per throttled turn, to its debug log when
+// The turns of an Office app's agent (office-agent.ts) take from the same bucket,
+// one each, and the throttle refuses the turns of both, whichever emptied it. On
+// Dec 23 2026 the first `error_user_throttled` of a non-premium account came 15
+// turns after the bucket was empty by the parameters above, after 305 turns on
+// Word's agent and 37 on Chathub, and on Dec 22, when Chathub turns had emptied a
+// premium account's, Word's agent refused its turns too (hypotheses §78
+// F238). The agent runtime's turns (Cowork, Code) don't count here, and
+// neither do the asks of an app's model contract (§78 F239).
+//
+// The proxy writes one `[session] Chat turn` or `[office-agent] <app> turn` line
+// per upstream turn, and a line per throttled one, to its debug log when
 // M365_DEBUG=1. The replay reads every recently modified debug log under
 // ~/.config/opencode-m365 (archives included), plus M365_LOG_FILE, so every
 // process on the account that logs agrees on the bucket: the bench, its proxies,
@@ -116,7 +125,7 @@ export function budgetConfig(env: Record<string, string | undefined> = process.e
   };
 }
 
-const EVENT = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] \[\w+\] \[session\] (Chat turn|Turn result: Throttled)/gm;
+const EVENT = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] \[\w+\] \[(?:session\] (?:(Chat turn)|Turn result: Throttled)|office-agent\] \w+ turn \d+(?:(:)| ended: Throttled \(error_user_throttled\)))/gm;
 const LOG_FILE = /debug.*\.log$/;
 const SKIP_DIR = /^(browser-profile|node_modules)$|frames/;
 
@@ -124,7 +133,7 @@ const SKIP_DIR = /^(browser-profile|node_modules)$|frames/;
 export function parseEvents(text: string): BudgetEvent[] {
   const out: BudgetEvent[] = [];
   for (const m of text.matchAll(EVENT)) {
-    out.push({ t: Date.parse(m[1]!), kind: m[2] === "Chat turn" ? "turn" : "throttled", line: m[0] });
+    out.push({ t: Date.parse(m[1]!), kind: m[2] ?? m[3] ? "turn" : "throttled", line: m[0] });
   }
   return out;
 }
@@ -279,12 +288,12 @@ export class TurnBudgetHold extends Error {
   }
 }
 
-// This process's turns, recorded where session.ts logs them. Counted only when
+// This process's turns, recorded where session.ts and office-agent.ts log them. Counted only when
 // this process doesn't write a debug log (otherwise the log already holds them).
 const ownEvents: BudgetEvent[] = [];
 // Turns let through but not yet started: the token, an image upload or the agent
-// lookup can come in between. Counted until session.ts records the turn, so a
-// request deciding meanwhile sees it.
+// lookup can come in between. Counted until the turn is recorded, so a request
+// deciding meanwhile sees it.
 const grants: number[] = [];
 const GRANT_TTL_MS = 5 * 60_000;
 let ownSeq = 0;
@@ -299,14 +308,14 @@ function pruneOwn(nowMs: number): void {
   while (grants.length && grants[0]! < nowMs - GRANT_TTL_MS) grants.shift();
 }
 
-/** An upstream turn starting. CopilotSession.chat calls it where it logs `Chat turn`. */
+/** An upstream turn starting. CopilotSession.chat calls it where it logs `Chat turn`, and OfficeAgentSession where it logs its own. */
 export function recordTurn(nowMs = Date.now()): void {
   grants.shift();
   ownEvents.push({ t: nowMs, kind: "turn", line: `own:${ownSeq++}` });
   pruneOwn(nowMs);
 }
 
-/** A throttled turn. session.ts calls it where it logs `Turn result: Throttled`. */
+/** A turn that the account's throttle refused. session.ts and office-agent.ts call it where they log one. */
 export function recordThrottle(nowMs = Date.now()): void {
   ownEvents.push({ t: nowMs, kind: "throttled", line: `own:${ownSeq++}` });
 }
@@ -323,6 +332,19 @@ export function proxyBudgetStatus(nowMs = Date.now(), cfg: BudgetConfig = budget
   ];
   const dirs = logged && !cfg.dirs.includes(LOG_PATH) ? [...cfg.dirs, LOG_PATH] : cfg.dirs;
   return budgetStatus(nowMs, { ...cfg, dirs }, extra);
+}
+
+/**
+ * Whether a turn that no request needs (metering.ts) may go now: the bucket has it
+ * and a request's turn above the reserve, so that the request doesn't wait for the
+ * bucket because of it, and no throttle holds. Asked whether or not
+ * M365_AVOID_THROTTLING is set, since such a turn can be left out. One that may go
+ * counts from here on, as one that awaitTurnBudget lets through.
+ */
+export function spareTurn(nowMs = Date.now(), cfg: BudgetConfig = budgetConfig()): boolean {
+  const { ok } = decide(proxyBudgetStatus(nowMs, cfg), 2, nowMs, cfg);
+  if (ok) grants.push(nowMs);
+  return ok;
 }
 
 /** Only for tests: forget this process's turns and grants. */

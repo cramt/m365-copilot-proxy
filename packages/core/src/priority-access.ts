@@ -130,8 +130,23 @@ export function secondsUntilReset(
 // turns carried no `metering` in October (Opus 4.8 and Sonnet 4.6 aren't
 // metered); in November a premium account's carry GPT-6.2 Sol's keys (below).
 
-/** A separately metered model's priority-access budget. */
-export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra";
+/** A separately metered model's priority-access budget. The `word-` ones are the
+ *  allowances of Word's Copilot agent (word-agent.ts). */
+export type MeteredBudget =
+  | "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra"
+  | "word-opus-5.5" | "word-opus" | "word-sonnet-5.5" | "word-gpt-6.1-sol" | "word-gpt-6.2-sol"
+  | "word-gpt-6.2-astra" | "word-gpt-6.3-astra" | "word-gpt-6.3-supernova";
+
+/** Where a budget sits in `throttling.metering`, and what to call it. */
+export interface MeteredBudgetKeys {
+  label: string;
+  /** The middle of its fields in a response's `usage`, where it has any: `x_m365_<usageKey>_daily_remaining`. */
+  usageKey: string;
+  daily: string;
+  weekly: string;
+  /** The Office app whose agent counts turns on it, by its backend; absent for a budget of the `chat` backend's. */
+  app?: string;
+}
 
 /**
  * Where each budget sits in `throttling.metering`, and what to call it.
@@ -154,17 +169,37 @@ export type MeteredBudget = "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol
  *   in a non-premium account's map on 2026-12-14, where the model is refused
  *   (`PremiumModelUnavailableForLicense`). A premium account's maps had neither
  *   key that day, and its turns on each route lowered no key (§70 F196).
+ * - Word's agent (`…Word`, §78 F229): counters apart from those of Chathub's models.
+ *   Daily and weekly on a premium account: Opus 5.5 40 and 75, Sonnet 5.5 80 and
+ *   150, GPT-6.2 Sol 40 and 75, and 40 and 75 that the agent's IDs `Opus5` and
+ *   `Opus45` to `Opus48` share, whose keys name no version. GPT-6.1 Sol's are 40
+ *   and 75 too, and the picker's GPT-6.1 Sol entry doesn't lower them: only the
+ *   agent's ID `gpt61sol` did. GPT-6.2 Astra's, GPT-6.3 Astra's and GPT-6.3
+ *   Supernova's come only in some accounts' maps: at 0 in a non-premium account's
+ *   (2026-12-22, whose `ClaudeOpusQuery…Word` were 0 too) and in that of an account
+ *   billed in Copilot credits (§73 F214). A premium account's had GPT-6.2 Astra's
+ *   on 2026-11-18 (§45 F121, without their counts). The agent's own turns
+ *   don't report these, but for some once 90% is used (metering.ts reads them);
+ *   WORD_MODELS says which model counts on which.
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
  * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
  * nothing where they were served: these three are here for `usage` and
  * `scripts/metering.mjs`.
  */
-export const METERED_BUDGETS: Readonly<Record<MeteredBudget, { label: string; usageKey: string; daily: string; weekly: string }>> = {
+export const METERED_BUDGETS: Readonly<Record<MeteredBudget, MeteredBudgetKeys>> = {
   opus: { label: "Opus", usageKey: "opus", daily: "ClaudeOpusQueryDaily", weekly: "ClaudeOpusQuery75" },
   "sonnet-5.5": { label: "Sonnet 5.5", usageKey: "sonnet55", daily: "ClaudeSonnet55QueryDaily", weekly: "ClaudeSonnet55QueryWeekly" },
   "gpt-6.1-sol": { label: "GPT-6.1 Sol", usageKey: "gpt61sol", daily: "GPT61SolQueryDaily", weekly: "GPT61SolQueryWeekly" },
   "gpt-6.2-sol":{ label: "GPT-6.2 Sol", usageKey: "gpt62sol", daily: "GPT62SolQueryDaily", weekly: "GPT62SolQueryWeekly" },
   "gpt-6.3-astra": { label: "GPT-6.3 Astra", usageKey: "gpt63astra", daily: "GPT63AstraQueryDaily", weekly: "GPT63AstraQueryWeekly" },
+  "word-opus-5.5": { label: "Word Opus 5.5", usageKey: "word_opus55", daily: "ClaudeOpus55QueryDailyWord", weekly: "ClaudeOpus55QueryWeeklyWord", app: "word" },
+  "word-opus": { label: "Word Opus 5, 4.8", usageKey: "word_opus", daily: "ClaudeOpusQueryDailyWord", weekly: "ClaudeOpusQueryWeeklyWord", app: "word" },
+  "word-sonnet-5.5": { label: "Word Sonnet 5.5", usageKey: "word_sonnet55", daily: "ClaudeSonnet55DailyWord", weekly: "ClaudeSonnet55WeeklyWord", app: "word" },
+  "word-gpt-6.1-sol": { label: "Word GPT-6.1 Sol", usageKey: "word_gpt61sol", daily: "GPT61SolQueryDailyWord", weekly: "GPT61SolQueryWeeklyWord", app: "word" },
+  "word-gpt-6.2-sol": { label: "Word GPT-6.2 Sol", usageKey: "word_gpt62sol", daily: "GPT62SolQueryDailyWord", weekly: "GPT62SolQueryWeeklyWord", app: "word" },
+  "word-gpt-6.2-astra": { label: "Word GPT-6.2 Astra", usageKey: "word_gpt62astra", daily: "GPT62AstraQueryDailyWord", weekly: "GPT62AstraQueryWeeklyWord", app: "word" },
+  "word-gpt-6.3-astra": { label: "Word GPT-6.3 Astra", usageKey: "word_gpt63astra", daily: "GPT63AstraQueryDailyWord", weekly: "GPT63AstraQueryWeeklyWord", app: "word" },
+  "word-gpt-6.3-supernova": { label: "Word GPT-6.3 Supernova", usageKey: "word_gpt63supernova", daily: "GPT63SupernovaQueryDailyWord", weekly: "GPT63SupernovaQueryWeeklyWord", app: "word" },
 };
 
 /** `throttling.metering` as `{budget: remainingAllowance}`; null when absent or empty. */
@@ -191,6 +226,25 @@ export function meteredAllowance(
 }
 
 /**
+ * What a budget's two counts say of it: used up for the week, or for the day,
+ * when that count is 0 and the other isn't. Both at 0 say nothing: Word's agent
+ * answered a non-premium account's turns on Opus 5 with both of its keys at 0
+ * (docs/hypotheses.md §78 F241), and M365 served a model billed in Copilot
+ * credits so (§73 F214). Null then, and when turns are left.
+ */
+export function exhaustionOfAllowance(
+  budget: MeteredBudget,
+  left: { daily?: number; weekly?: number } | null,
+  now: Date = new Date(),
+): PriorityAccessExhaustion | null {
+  if (!left || left.daily === undefined || left.weekly === undefined || (left.daily > 0) === (left.weekly > 0)) return null;
+  const { daily, weekly } = METERED_BUDGETS[budget];
+  return left.weekly > 0
+    ? { window: "day", resetsAt: nextUtcMidnight(now), message: `no turn is left for the day (${daily} is 0, ${weekly} ${left.weekly})` }
+    : { window: "week", resetsAt: nextUtcMonday(now), message: `no turn is left for the week (${weekly} is 0, ${daily} ${left.daily})` };
+}
+
+/**
  * The exhaustion a turn reports, from its final `result` and/or its text.
  * `OutOfCredits` is authoritative even if the refusal is ever reworded; the
  * text alone still counts (older builds, and the result is missing on some
@@ -213,7 +267,7 @@ export function priorityAccessExhaustionOf(
 
 // --- The account's daily turn limit (docs/m365-copilot-api.md §7) ----------
 //
-// A non-premium account has a daily turn allowance across every model
+// A non-premium account has a daily allowance of turns on the `chat` backend
 // (`TotalTurnUsageDaily` in `throttling.metering`), reset at 00:00 UTC. Its size
 // differs between accounts: 50 on the Basic account the usage-limit study ran
 // on, 999 on a non-premium account in another tenant (docs/hypotheses.md §61
@@ -268,6 +322,11 @@ export function activePriorityAccessExhaustion(key: string, now: Date = new Date
   const known = exhaustions.get(key);
   if (known && known.resetsAt <= now) exhaustions.delete(key);
   return exhaustions.get(key) ?? null;
+}
+
+/** Forget what was recorded under `key`: a later count shows turns left. */
+export function forgetPriorityAccessExhaustion(key: string): void {
+  exhaustions.delete(key);
 }
 
 /** Forget it. For tests. */

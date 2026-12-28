@@ -11,8 +11,9 @@ const scripted: {
   /** Text of every run() call, in order. */
   texts: string[];
   /** Per-call overrides, consumed front-first (e.g. a Disengaged turn, then an answer). `deltas` sends the
-   *  turn's text in those pieces, where a turn otherwise arrives as one. */
-  queue: Array<{ fullText: string; deltas?: string[]; onRun?: (signal?: AbortSignal) => void; messageType?: string | null; contentOrigin?: string; apology?: boolean; result?: { value: string; errorCode?: string; message?: string }; metering?: Record<string, number>; throttle?: { current: number; max: number } | null; turnState?: string; reasoning?: string[] }>;
+   *  turn's text in those pieces, where a turn otherwise arrives as one; `fails` ends its stream with an error;
+   *  `unsent` is a turn that the session refuses without sending it, and so doesn't count. */
+  queue: Array<{ fullText: string; conversationLost?: boolean; unsent?: boolean; deltas?: string[]; fails?: Error; onRun?: (signal?: AbortSignal) => void; messageType?: string | null; contentOrigin?: string; apology?: boolean; result?: { value: string; errorCode?: string; message?: string }; metering?: Record<string, number>; throttle?: { current: number; max: number } | null; turnState?: string; reasoning?: string[] }>;
   /** The model argument of every run() call, in order. */
   models: string[];
   /** The `useAgent` argument of every run() call, in order. */
@@ -25,6 +26,10 @@ const scripted: {
   gate: Promise<void> | null;
   /** The abort signal of every run() call, in order. */
   signals: Array<AbortSignal | undefined>;
+  /** What is known of an Office app's allowance; null: what core knows. */
+  usedUp?: { window: "day" | "week"; resetsAt: Date; message: string } | null;
+  /** Whether an Office app's model contract refuses every model. */
+  refusedByContract?: boolean;
   /** Deltas yielded by the last run() before its signal aborted it (the Stop), or null if it ran out. */
   stoppedAfter: number | null;
   /** Make `fullText` grow with the deltas yielded so far, like the real stream's composed answer. */
@@ -75,6 +80,7 @@ vi.mock("@m365-copilot/core", async (importActual) => {
       // A part of a long turn (replay.ts) is acknowledged, as the model does, without using up the queue.
       const isPart = /^\[(?:Earlier conversation, part|This message is too long to send at once)/.test(text);
       const next: (typeof scripted.queue)[number] | undefined = isPart ? (scripted.partQueue.shift() ?? { fullText: "OK" }) : scripted.queue.shift();
+      if (next?.unsent) this.turnCount--;
       next?.onRun?.(signal);
       const deltas = next ? (next.deltas ?? (next.fullText ? [next.fullText] : [])) : scripted.deltas;
       // The chain of thought arrives ahead of the answer, as the real session hands it on.
@@ -106,6 +112,7 @@ vi.mock("@m365-copilot/core", async (importActual) => {
             yielded.push(d);
             yield d;
           }
+          if (next?.fails) throw next.fails;
         },
       };
       return stream;
@@ -131,8 +138,48 @@ vi.mock("@m365-copilot/core", async (importActual) => {
     }
     close() { runtimeClosed.push(this.conversationId); }
   }
-  return { ...actual, ModelSession: FakeModelSession, AetherSession: FakeAetherSession, awaitTurnBudget };
+  // The session of an Office app's agent: the same scripted turns, recorded apart, with what
+  // its stream differs in (no Chathub message count; a lost conversation).
+  class FakeOfficeAgentSession extends FakeModelSession {
+    readonly app: { backend: string; name: string };
+    constructor(app: { backend: string; name: string }) {
+      super();
+      this.app = app;
+    }
+    override async run(text: string, model?: string, signal?: AbortSignal, useAgent?: boolean, images: string[] = [], waitForBudget?: () => Promise<unknown>, turn?: { onReasoning?: (delta: string) => void; onConversationLost?: () => void }) {
+      const next = scripted.queue[0];
+      const record = { app: this.app.backend, conversation: this.conversationId, model: model ?? "", useAgent, images, turn, text, yielded: 0 };
+      officeAgentRuns.push(record);
+      const stream = Object.assign(await super.run(text, model, signal, useAgent, images, waitForBudget, turn), {
+        throttle: null,
+        contentOrigin: `${this.app.name}/${model}`,
+        conversationLost: next?.conversationLost ?? false,
+      });
+      // Like the real session: the lost conversation is known from the turn's first annotation, before the reply.
+      if (next?.conversationLost) turn?.onConversationLost?.();
+      const pieces = stream[Symbol.asyncIterator].bind(stream);
+      stream[Symbol.asyncIterator] = async function* () {
+        for await (const d of pieces()) {
+          record.yielded++;
+          yield d;
+        }
+      };
+      return stream;
+    }
+  }
+  // A refresh of an allowance's counts can send a turn: count the times the handler asks for one instead.
+  const refreshOfficeAgentAllowance = (app: { backend: string }, model: string) => { allowanceReads.push(`${model}(${app.backend})`); };
+  // The counts refuse a model once the app's contract has answered, which the fake session doesn't ask: a test says what they say.
+  const officeAgentUsedUp: typeof actual.officeAgentUsedUp = (...args) => scripted.usedUp ?? actual.officeAgentUsedUp(...args);
+  const officeAgentRefuses = () => scripted.refusedByContract === true;
+  return { ...actual, ModelSession: FakeModelSession, AetherSession: FakeAetherSession, OfficeAgentSession: FakeOfficeAgentSession, awaitTurnBudget, refreshOfficeAgentAllowance, officeAgentUsedUp, officeAgentRefuses };
 });
+
+/** The model of every request that had the counts of an Office app's allowance refreshed, in order. */
+const allowanceReads: string[] = [];
+
+/** Every run() on a fake session of Word's agent, in order. */
+const officeAgentRuns: Array<{ app: string; conversation: string; model: string; useAgent?: boolean; images: string[]; turn: unknown; text: string; yielded: number }> = [];
 
 /** Every run() on a fake agent-runtime session, in order. */
 const runtimeRuns: Array<{ mode: string; model: string; useAgent?: boolean; turn: unknown; text: string }> = [];
@@ -3216,6 +3263,7 @@ describe("Priority access (Opus 5.5, Sonnet 5.5): OutOfCredits, remembering it, 
     expect(usage.x_m365_gpt61sol_weekly_remaining).toBe(69);
     expect(usage.x_m365_gpt62sol_daily_remaining).toBe(39);
     expect(usage.x_m365_gpt62sol_weekly_remaining).toBe(71);
+    expect(Object.keys(usage).filter((k) => k.includes("word"))).toEqual([]); // the map's `…Word` keys are Word's agent's
     expect(usage.x_m365_opus_daily_remaining).toBeUndefined();
     expect(usage.x_m365_gpt63astra_daily_remaining).toBeUndefined();
   });
@@ -4379,21 +4427,22 @@ describe("the agent runtime backends: Cowork and Code (§48)", () => {
     expect(scripted.newConversations).toBe(fresh + 1);
   });
 
-  it("drops an idle runtime conversation half an hour after its last request, without waiting for another; Chat's stay", async () => {
-    process.env.M365_BACKENDS = "chat,cowork";
+  it("drops an idle runtime conversation half an hour after its last request, without waiting for another; Chat's and Word's stay", async () => {
+    process.env.M365_BACKENDS = "chat,cowork,word";
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     try {
       const pool = new SessionPool();
       const send = (model: string) => handleChatCompletion(ChatCompletionRequest.parse({ model, messages: [{ role: "user", content: `${model} ${Math.random()}` }] }), pool);
-      scripted.queue = [{ fullText: "a" }, { fullText: "b" }];
+      scripted.queue = [{ fullText: "a" }, { fullText: "b" }, { fullText: "c" }];
       await send("claude-sonnet");
+      await send("claude-sonnet-5.5(word)");
       await send("claude-sonnet-5.5(cowork)"); // the last request: no later one runs the pool's eviction
       const closed = runtimeClosed.length;
       await vi.advanceTimersByTimeAsync(29 * 60_000);
       expect(runtimeClosed).toHaveLength(closed);
       await vi.advanceTimersByTimeAsync(2 * 60_000);
       expect(runtimeClosed).toHaveLength(closed + 1);
-      expect(pool.size).toBe(1); // the Chat conversation, a temporary chat, stays its 24 hours
+      expect(pool.size).toBe(2); // the Chat conversation, a temporary chat, stays its 24 hours, and so does Word's, whose chat is deleted already
     } finally {
       vi.useRealTimers();
     }
@@ -4811,5 +4860,644 @@ describe("the on/off variables, read the same way everywhere (#197)", () => {
       const { usage } = await (await respond(request({ tools: undefined }))).json();
       expect(usage).toMatchObject({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
     }
+  });
+});
+
+describe("Word's agent as a backend (§78)", () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
+  const CALL = { fullText: "```bash\nls\n```" };
+  const USED_UP = { fullText: "", result: { value: "OutOfCredits", errorCode: "opus_turn_limit", message: "Word's allowance for Opus55 is used up: 40 of 40 turns for the day (opus_turn_limit); the server would have answered with auto." } };
+  const CHAT_REFUSAL_TEXT = "You\u2019ve used your available priority access to the Opus model for today. You can choose another available model or wait until tomorrow to use the Opus model again.";
+  let pool = new SessionPool();
+  const opener = () => `list files ${Math.random()}`;
+  const ask = (model: string, content = opener(), extra: Record<string, unknown> = {}) =>
+    handleChatCompletion(ChatCompletionRequest.parse({ model, tools, messages: [{ role: "system", content: "sys" }, { role: "user", content }], ...extra }), pool);
+  /** The same conversation's next request: the reply to `content` was a bash call, and its result is `output`. */
+  const followUp = (model: string, content: string, output: string) =>
+    handleChatCompletion(ChatCompletionRequest.parse({
+      model, tools,
+      messages: [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: output },
+      ],
+    }), pool);
+
+  beforeEach(() => {
+    scripted.result = null;
+    scripted.queue = [];
+    scripted.models = [];
+    scripted.texts = [];
+    scripted.agentFlags = [];
+    officeAgentRuns.length = 0;
+    pool = new SessionPool();
+  });
+  afterEach(() => {
+    for (const name of ["M365_BACKENDS", "M365_OPUS_FALLBACK_MODEL", "M365_SONNET_FALLBACK_MODEL"]) delete process.env[name];
+    resetPriorityAccessState();
+    scripted.queue = [];
+    scripted.usedUp = null;
+  });
+
+  it("refuses a (word) ID when M365_BACKENDS doesn't list word, without sending a turn", async () => {
+    process.env.M365_BACKENDS = "chat,cowork";
+    const res = await ask("claude-opus-5.5(word)");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "model_backend_not_enabled", param: "model" });
+    expect(officeAgentRuns).toEqual([]);
+  });
+
+  it("still answers when the account's daily turns on the `chat` backend are used up, and that backend's 429 says so", async () => {
+    const LIMIT = "You\u2019ve used your daily chat limit. Please try again tomorrow.";
+    scripted.queue = [{ fullText: LIMIT, result: { value: "OutOfCredits", message: LIMIT, errorCode: "TotalTurnDailyQuotaExhausted" } }];
+    const refused = await ask("gpt-5.5");
+    expect(refused.status).toBe(429);
+    const { code, message } = (await refused.json()).error;
+    expect(code).toBe("daily_turn_quota_exhausted");
+    expect(message).toContain("every model of the `chat` backend is refused until");
+    expect(message).toContain("Image generation still works, and so does Word's Copilot agent (the `(word)` models). Upstream said");
+    scripted.queue = [CALL];
+    expect((await ask("claude-opus-5.5(word)")).status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(1);
+    // A proxy without the backend doesn't name it.
+    process.env.M365_BACKENDS = "chat";
+    expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works. Upstream said");
+  });
+
+  it("gives every (word) model the relay_answer framing, Sonnet 5.5 too, whose default on the `chat` backend is relay", async () => {
+    for (const model of ["auto(word)", "claude-sonnet-5.5(word)", "claude-opus-5.5(word)", "gpt-6.2-sol(word)", "NotInTheTable(word)"]) {
+      scripted.queue = [CALL];
+      expect((await ask(model)).status, model).toBe(200);
+      expect(officeAgentRuns.at(-1)!.text, model).toContain("Your answer to each of my messages is just a single ```bash block");
+    }
+    // On the `chat` backend the same model keeps its own default.
+    scripted.queue = [CALL];
+    await ask("claude-sonnet-5.5");
+    expect(scripted.texts.at(-1)).toContain("guide me through this from my terminal, one command at a time");
+    expect(scripted.texts.at(-1)).not.toContain("put as much as you can into one block");
+  });
+
+  it("runs a (word) ID on Word's agent: its model, no tool agent, the turn budget's wait, the request's effort, what is left of Word's allowances in usage, the ID echoed", async () => {
+    scripted.queue = [{ ...CALL, metering: { ClaudeOpusQueryDaily: 40, ClaudeOpus55QueryDailyWord: 37, ClaudeOpus55QueryWeeklyWord: 43, ClaudeSonnet55DailyWord: 78 } }];
+    const budgetCalls = scripted.awaitTurnBudgetCalls.length;
+    const res = await ask("claude-opus-5.5(word)", opener(), { reasoning_effort: "high" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.model).toBe("claude-opus-5.5(word)");
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("bash");
+    expect(body.usage).toMatchObject({ x_m365_word_opus55_daily_remaining: 37, x_m365_word_opus55_weekly_remaining: 43, x_m365_word_sonnet55_daily_remaining: 78, x_m365_content_origin: "Word/claude-opus-5.5" });
+    expect(body.usage.x_m365_opus_daily_remaining).toBeUndefined(); // the `chat` backend's own
+    expect(body.usage.x_m365_conversation_max).toBeUndefined();
+    expect(officeAgentRuns).toEqual([expect.objectContaining({ app: "word", model: "claude-opus-5.5", useAgent: false, turn: expect.objectContaining({ reasoningEffort: "high" }) })]);
+    expect(scripted.awaitTurnBudgetCalls.length).toBe(budgetCalls + 1); // one throttle for the turns of the `chat` backend and Word's (§78 F238)
+  });
+
+  it("continues a Word conversation with what is new, and sends a long turn whole", async () => {
+    const content = `${"x".repeat(600_000)} ${Math.random()}`;
+    scripted.queue = [CALL, { fullText: "Done." }];
+    await ask("auto(word)", content);
+    const res = await followUp("auto(word)", content, "a.txt");
+    expect(res.status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(2);
+    expect(officeAgentRuns[0].text.length).toBeGreaterThan(600_000); // one turn, not parts
+    expect(officeAgentRuns[1].text).toContain("a.txt");
+    expect(officeAgentRuns[1].text).not.toContain("xxxxxxxx");
+    expect(officeAgentRuns[1].conversation).toBe(officeAgentRuns[0].conversation);
+  });
+
+  describe("a client that names models of several backends", () => {
+    const FAILED = { fullText: "", messageType: "Disengaged", result: { value: "Disengaged", errorCode: "error_rai_policy_violation" } };
+    const PAIRS = [["auto(word)", "gpt-5.5"], ["gpt-5.5", "auto(word)"], ["gpt-6.2-sol(cowork)", "auto(word)"]] as const;
+    /** One session of a client: it sends its whole history with each request, and keeps it as it is when the request fails. */
+    const session = (content: string) => {
+      const messages: any[] = [{ role: "user", content }];
+      /** Ask `model`, whose turn ends as `reply`, and go on with `next`. Resolves to what was sent, and into which conversation. */
+      const ask = async (model: string, reply: string | (typeof scripted.queue)[number], next = "") => {
+        scripted.queue.push(typeof reply === "string" ? { fullText: reply } : reply);
+        const res = await handleChatCompletion(ChatCompletionRequest.parse({ model, messages: [...messages] }), pool);
+        const sent = { status: res.status, text: scripted.texts.at(-1)!, conversation: scripted.convs.at(-1)! };
+        if (res.status === 200) messages.push((await res.json()).choices[0].message, { role: "user", content: next });
+        return sent;
+      };
+      return { messages, ask };
+    };
+
+    it.each(PAIRS)("sends the whole history when it comes back to %s after %s has answered, and then what is new", async (first, second) => {
+      const s = session(opener());
+      await s.ask(first, "The first reply.", "Which options are there?");
+      await s.ask(second, "Options A and B.", "Take option B.");
+      const history = s.messages.map((m) => m.content);
+      const back = await s.ask(first, "Done.", "And then?");
+      for (const content of history) expect(back.text).toContain(content);
+      // A request that the other backend doesn't answer changes nothing.
+      expect((await s.ask(second, FAILED)).status).toBe(502);
+      const next = await s.ask(first, "Nothing more.", "Any other options?");
+      expect(next.conversation).toBe(back.conversation);
+      expect(next.text).toContain("And then?");
+      expect(next.text).not.toContain("Options A and B.");
+    });
+
+    it.each(PAIRS)("sends %s the reply of %s that the client kept in place of its own", async (first, second) => {
+      const s = session(opener());
+      await s.ask(first, "The reply it doesn't keep.");
+      s.messages.length = 1;
+      await s.ask(second, "The reply it keeps.", "Go on.");
+      const history = [...s.messages];
+      await s.ask(second, "Another one it doesn't keep.");
+      s.messages.length = history.length;
+      const { text } = await s.ask(first, "Done.");
+      for (const m of history) expect(text).toContain(m.content);
+      expect(text).not.toContain("doesn't keep");
+    });
+
+    it.each(PAIRS)("goes on in both conversations of two sessions that opened with the same message on %s and %s", async (first, second) => {
+      const opening = opener();
+      const [a, b] = [session(opening), session(opening)];
+      const conversations = [(await a.ask(first, "The first reply.", "a2")).conversation, ""];
+      for (const turn of [2, 3, 4]) {
+        // The other session is one turn behind, and its request comes while this one's turn runs.
+        let running!: ReturnType<typeof a.ask>;
+        const go = await new Promise<() => void>((waits) => {
+          scripted.gate = { then: waits } as unknown as Promise<void>;
+          running = a.ask(first, `One reply of turn ${turn}`, `a${turn + 1}`);
+        });
+        scripted.gate = null;
+        const other = await b.ask(second, `Another of turn ${turn}`, `b${turn}`);
+        go();
+        for (const [i, sent] of [await running, other].entries()) {
+          if (conversations[i]) expect(sent.text).not.toContain(opening);
+          conversations[i] ||= sent.conversation;
+          expect(sent.conversation).toBe(conversations[i]);
+        }
+      }
+    });
+
+    it.each(PAIRS)("a session that moves to %s from %s doesn't join the one that opened with the same message there", async (first, second) => {
+      const opening = opener();
+      const [there, moves] = [session(opening), session(opening)];
+      const before = await there.ask(first, "There 1", "there 2");
+      await moves.ask(second, "Moves 1", "moves 2");
+      expect((await moves.ask(second, FAILED)).status).toBe(502); // its conversation starts anew
+      for (let i = 0; i < 3; i++) expect((await moves.ask(first, FAILED)).status).toBe(502);
+      const moved = await moves.ask(first, "Moved", "moves 3");
+      expect(moved.conversation).not.toBe(before.conversation);
+      expect(moved.text).toContain("Moves 1");
+      expect(pool.size).toBe(3); // one for the requests that failed too
+      const after = await there.ask(first, "There 2", "there 3");
+      expect(after.conversation).toBe(before.conversation);
+      expect(after.text).not.toContain(opening);
+      // The longer session's request doesn't hide the reply that the other one got here.
+      for (const i of [3, 4]) await there.ask(first, `There ${i}`, `there ${i + 1}`);
+      expect((await moves.ask(second, "Back", "moves 4")).text).toContain("Moved");
+    });
+
+    it("takes a message that the client wrote itself for another backend's reply only after a request to one", async () => {
+      const s = session(opener());
+      await s.ask("gpt-5.5", "The first reply.", "two");
+      await s.ask("auto(word)", "The second reply.", "three");
+      await s.ask("gpt-5.5", "The third reply.", "four");
+      s.messages.push({ role: "assistant", content: "(The request failed: timed out.)" }, { role: "user", content: "Once more." });
+      const { text } = await s.ask("gpt-5.5", "The fourth reply.");
+      expect(text).toContain("Once more.");
+      expect(text).not.toContain("The first reply.");
+    });
+
+    it("goes on with what is new for a client that changes the replies in its history, also after it has come back", async () => {
+      const s = session(opener());
+      const changed = async (model: string, reply: string, next: string) => {
+        const sent = await s.ask(model, reply, next);
+        s.messages.at(-2).content += " (edited)";
+        return sent;
+      };
+      const start = await changed("auto(word)", "One.", "two");
+      const second = await changed("auto(word)", "Two.", "three");
+      expect(second.conversation).toBe(start.conversation);
+      await changed("gpt-5.5", "Three.", "four");
+      const back = await changed("auto(word)", "Four.", "five");
+      expect(back.text).toContain("Three.");
+      const next = await changed("auto(word)", "Five.", "six");
+      expect(next.conversation).toBe(back.conversation);
+      expect(next.text).not.toContain("Three.");
+    });
+  });
+
+  it("answers a used-up allowance with the 429 and then answers that model itself until the reset", async () => {
+    scripted.queue = [USED_UP];
+    const res = await ask("claude-opus-5.5(word)");
+    expect(res.status).toBe(429);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ code: "priority_access_exhausted", param: "day", type: "rate_limit_error" });
+    expect(err.message).toMatch(/allowance of Word's Copilot agent for claude-opus-5.5 is used up for today/);
+    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    officeAgentRuns.length = 0;
+    expect((await ask("claude-opus-5.5(word)")).status).toBe(429);
+    expect(officeAgentRuns).toEqual([]);
+    // Word's other models, and the `chat` backend's Opus 5.5, count on allowances of their own.
+    scripted.queue = [CALL, CALL];
+    expect((await ask("claude-sonnet-5.5(word)")).status).toBe(200);
+    expect((await ask("claude-opus-5.5")).status).toBe(200);
+  });
+
+  it("has the counts of the model's allowance refreshed on every request, an answered 429 included, and on no other backend's", async () => {
+    allowanceReads.length = 0;
+    scripted.queue = [CALL, USED_UP, CALL];
+    await ask("claude-sonnet-5.5(word)");
+    await ask("claude-opus-5.5(word)");
+    await ask("claude-opus-5.5(word)"); // answered without a turn
+    await ask("claude-opus-5.5");
+    expect(allowanceReads).toEqual(["claude-sonnet-5.5(word)", "claude-opus-5.5(word)", "claude-opus-5.5(word)"]);
+  });
+
+  it("answers the 429 without a turn while the counts leave the model none, and serves it again when they don't", async () => {
+    scripted.usedUp = { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "no turn is left for the day (ClaudeOpus55QueryDailyWord is 0, ClaudeOpus55QueryWeeklyWord 43)" };
+    const res = await ask("claude-opus-5.5(word)", opener(), { stream: true });
+    expect(res.status).toBe(429); // known before the turn, so a streamed request gets the status too
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ code: "priority_access_exhausted", param: "day" });
+    expect(err.message).toContain("no turn is left for the day (ClaudeOpus55QueryDailyWord is 0");
+    expect(officeAgentRuns).toEqual([]);
+    scripted.usedUp = null;
+    scripted.queue = [CALL];
+    expect((await ask("claude-opus-5.5(word)")).status).toBe(200);
+  });
+
+  it("runs a saved script on a used-up allowance: that takes no turn", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const write = { type: "function", function: { name: "write", parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } } };
+      const messages: any[] = [{ role: "system", content: "<cwd>\nC:/work/proj\n</cwd>" }, { role: "user", content: opener() }];
+      const send = () => handleChatCompletion(ChatCompletionRequest.parse({ model: "claude-opus-5.5(word)", tools: [...tools, write], messages }), pool);
+      scripted.queue = [{ fullText: `\`\`\`bash\npy - <<'EOF'\nprint(${"1+".repeat(5000)}1)\nEOF\n\`\`\`` }];
+      const saved = (await (await send()).json()).choices[0].message;
+      expect(saved.tool_calls[0].function.name).toBe("write");
+      scripted.usedUp = { window: "day", resetsAt: new Date(Date.now() + 3_600_000), message: "no turn is left for the day" }; // that turn took the last unit
+      messages.push({ role: "assistant", content: null, tool_calls: saved.tool_calls }, { role: "tool", tool_call_id: saved.tool_calls[0].id, content: "wrote it" });
+      const ran = await send();
+      expect(ran.status).toBe(200);
+      const call = (await ran.json()).choices[0].message.tool_calls[0];
+      expect(JSON.parse(call.function.arguments).command).toMatch(/^bash 'C:\/work\/proj\/m365-cmd-/);
+      messages.push({ role: "assistant", content: null, tool_calls: [call] }, { role: "tool", tool_call_id: call.id, content: "10001" });
+      expect((await send()).status).toBe(429); // its result needs a turn
+      expect(officeAgentRuns).toHaveLength(1);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("answers the 429 for both models that share an allowance", async () => {
+    scripted.queue = [USED_UP];
+    expect((await ask("claude-opus-5(word)")).status).toBe(429);
+    expect((await ask("claude-opus-4.8(word)")).status).toBe(429);
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("answers a request that the turn budget holds back with its 429, without a turn", async () => {
+    try {
+      for (const [reason, code] of [["throttle hold", "m365_throttle_hold"], ["refill", "m365_turn_budget"]] as const) {
+        scripted.budgetHold = new TurnBudgetHold(reason, 30 * 60_000, Date.now());
+        const res = await ask("auto(word)");
+        expect(res.status).toBe(429);
+        expect(res.headers.get("Retry-After")).toBe("1800");
+        expect((await res.json()).error.code).toBe(code);
+      }
+      expect(officeAgentRuns).toEqual([]);
+    } finally {
+      scripted.budgetHold = null;
+    }
+  });
+
+  it("answers a turn that the turn budget holds back when it would be sent again with that 429 too", async () => {
+    scripted.queue = [{ fullText: "", fails: new TurnBudgetHold("throttle hold", 30 * 60_000, Date.now()) }];
+    const res = await ask("auto(word)");
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("1800");
+    expect((await res.json()).error.code).toBe("m365_throttle_hold");
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("continues a conversation that opened with more than Chathub keeps for the model of that name, and so does the agent runtime", async () => {
+    for (const [model, texts] of [["gpt-6.2-sol(word)", () => officeAgentRuns.map((r) => r.text)], ["gpt-6.2-sol(cowork)", () => runtimeRuns.map((r) => r.text)]] as const) {
+      runtimeRuns.length = 0;
+      pool = new SessionPool();
+      pool.noteUnkeptOpening("gpt-6.2-sol", 250_000);
+      const content = `${opener()} ${"x".repeat(300_000)}`;
+      scripted.queue = [CALL, { fullText: "Done." }];
+      await ask(model, content);
+      expect((await followUp(model, content, "a.txt")).status, model).toBe(200);
+      expect(texts()).toHaveLength(2);
+      expect(texts()[1], model).toContain("a.txt");
+      expect(texts()[1].length, model).toBeLessThan(10_000);
+    }
+  });
+
+  it("serves no other model for a used-up Word allowance: the two fallback variables apply to the chat backend only", async () => {
+    process.env.M365_OPUS_FALLBACK_MODEL = "claude-opus-4.8";
+    process.env.M365_SONNET_FALLBACK_MODEL = "claude-sonnet-5";
+    for (const model of ["claude-opus-5.5(word)", "claude-sonnet-5.5(word)"]) {
+      scripted.queue = [USED_UP];
+      scripted.models = [];
+      officeAgentRuns.length = 0;
+      expect((await ask(model)).status, model).toBe(429); // the turn that was refused
+      expect((await ask(model)).status, model).toBe(429); // and the next request, without a turn
+      expect(officeAgentRuns, model).toHaveLength(1);
+      expect(scripted.models, model).toHaveLength(1);
+    }
+  });
+
+  it("takes no Word reply for the `chat` backend's refusal by its text, and applies none of that backend's ceiling to its length", async () => {
+    scripted.queue = [{ fullText: CHAT_REFUSAL_TEXT }, { fullText: "x".repeat(20_000) }];
+    const res = await ask("claude-opus-5.5(word)", opener(), { tools: undefined });
+    expect(res.status).toBe(200);
+    expect((await res.json()).choices[0].message.content).toBe(CHAT_REFUSAL_TEXT);
+    expect((await (await ask("claude-opus-5.5(word)", opener(), { tools: undefined })).json()).choices[0].finish_reason).toBe("stop");
+    scripted.queue = [{ fullText: "x".repeat(20_000) }];
+    const streamed = await (await ask("claude-opus-5.5(word)", opener(), { tools: undefined, stream: true })).text();
+    expect([...streamed.matchAll(/"finish_reason":"(\w+)"/g)].map((m) => m[1])).toEqual(["stop"]);
+  });
+
+  it("answers a turn billed by credits that the account can't pay with, or has used up, with a 403", async () => {
+    for (const [i, errorCode] of ["billing_access_denied", "disabled_by_billing", "error_metering_consumer_credits_exhausted"].entries()) {
+      scripted.queue = [{ fullText: "", result: { value: "Forbidden", errorCode, message: "M365 bills Word's ClaudeSlot13 by Copilot credits, and the signed-in account can't pay with them." } }];
+      const res = await ask("claude-fable-5.2(word)_credit");
+      expect(res.status, errorCode).toBe(403);
+      expect((await res.json()).error).toMatchObject({ type: "permission_error", code: "credits_unavailable", param: errorCode });
+      expect(officeAgentRuns).toHaveLength(i + 1); // no retry
+    }
+  });
+
+  it("has a turn wait for the turn budget, but not one that the model contract refuses, which isn't sent", async () => {
+    const result = { value: "Forbidden", errorCode: "billing_access_denied", message: "M365 bills Word's ClaudeSlot13 by Copilot credits, and the signed-in account can't pay with them." };
+    for (const refused of [false, true]) {
+      scripted.refusedByContract = refused;
+      scripted.awaitTurnBudgetCalls = [];
+      scripted.queue = [{ fullText: "", result }];
+      const res = await ask("claude-fable-5.2(word)_credit");
+      scripted.refusedByContract = false;
+      expect(res.status).toBe(403);
+      expect(scripted.awaitTurnBudgetCalls, `refused by the contract: ${refused}`).toHaveLength(refused ? 0 : 1);
+    }
+  });
+
+  it("re-sends the whole history in a fresh conversation when the server no longer has the conversation", async () => {
+    const content = `${opener()} ${"x".repeat(250_000)}`;
+    scripted.queue = [CALL, { fullText: "An answer without context.", conversationLost: true }, { fullText: "Done." }];
+    await ask("auto(word)", content);
+    const res = await followUp("auto(word)", content, "a.txt");
+    expect(res.status).toBe(200);
+    expect((await res.json()).choices[0].message.content).toBe("Done.");
+    expect(officeAgentRuns).toHaveLength(3);
+    expect(officeAgentRuns[1].text).not.toContain(content);
+    expect(officeAgentRuns[2].text).toContain(content);
+    expect(officeAgentRuns[2].text).toContain("a.txt");
+    expect(officeAgentRuns[2].conversation).not.toBe(officeAgentRuns[0].conversation);
+    // The turn sent into the lost conversation was stopped before its reply: the agent
+    // says so with the turn's first annotation, and a Claude entry's reply comes whole at the end.
+    expect(officeAgentRuns[1].yielded).toBe(0);
+    expect(scripted.signals.at(-2)?.aborted).toBe(true);
+    // It says nothing of the length that Chathub keeps.
+    expect(pool.unkeptOpeningChars("auto")).toBe(Infinity);
+  });
+
+  // Opus 4.8 is for premium accounts only on the `chat` backend, which sends its failed turns once.
+  it.each(["auto(word)", "claude-opus-4.8(word)"])("re-sends a failed turn on %s once in a fresh conversation, then says that Word's agent failed it", async (model) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const failed = { fullText: "", result: { value: "InternalError", errorCode: "AgentDisengaged", message: "Something went wrong. Please try again in a moment or start a new chat." }, turnState: "Failed" };
+      scripted.queue = [failed, failed];
+      const pending = ask(model);
+      await vi.runAllTimersAsync();
+      const res = await pending;
+      expect(res.status).toBe(502);
+      const { error } = await res.json();
+      expect(error.message).toMatch(/^Word's Copilot agent failed this turn twice \(AgentDisengaged: Something went wrong/);
+      expect(error.type).toBe("upstream_error");
+      expect(officeAgentRuns).toHaveLength(2);
+      expect(officeAgentRuns[1].conversation).not.toBe(officeAgentRuns[0].conversation);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers a failed turn of a million characters as too long, without sending it again", async () => {
+    const failed = { fullText: "", result: { value: "InternalError", errorCode: "AgentDisengaged", message: "Something went wrong. Please try again in a moment or start a new chat." }, turnState: "Failed" };
+    scripted.queue = [failed];
+    const res = await ask("auto(word)", `${opener()} ${"x".repeat(1_000_000)}`);
+    expect(res.status).toBe(400);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: "AgentDisengaged" });
+    expect(err.message).toMatch(/^Word's Copilot agent failed this turn \(AgentDisengaged: Something went wrong.*\), which carried \d+ characters\. It fails this way when the prompt is too long for the model\. /);
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("sends a turn of that length again when it failed in another way", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      scripted.queue = [{ fullText: "", result: { value: "InternalError", errorCode: "error_llm_error" }, turnState: "Failed" }, { fullText: "Done." }];
+      const pending = ask("auto(word)", `${opener()} ${"x".repeat(1_000_000)}`);
+      await vi.runAllTimersAsync();
+      expect((await pending).status).toBe(200);
+      expect(officeAgentRuns).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks once, in the same conversation, for a reply that came without text", async () => {
+    // As seen: the model wrote the tool block into its reasoning, where the server had replaced each run of spaces by one.
+    scripted.queue = [{ fullText: "", reasoning: ["```bash\npython3 - <<'PY'\nif True:\n print(1)\nPY\n```"] }, { fullText: "```bash\npython3 - <<'PY'\nif True:\n    print(1)\nPY\n```" }];
+    const content = opener();
+    const res = await ask("auto(word)", content);
+    expect(res.status).toBe(200);
+    const [call] = (await res.json()).choices[0].message.tool_calls;
+    expect(JSON.parse(call.function.arguments).command).toContain("\n    print(1)\n");
+    expect(officeAgentRuns).toHaveLength(2);
+    expect(officeAgentRuns[1].conversation).toBe(officeAgentRuns[0].conversation);
+    expect(officeAgentRuns[1].text).toMatch(/^Your last message reached me with no text in it\. /);
+    // The next request goes on in that conversation, with its new messages only.
+    scripted.queue = [{ fullText: "Done." }];
+    expect((await followUp("auto(word)", content, "1")).status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(3);
+    expect(officeAgentRuns[2].conversation).toBe(officeAgentRuns[0].conversation);
+    expect(officeAgentRuns[2].text).not.toContain("guide me through this from my terminal");
+  });
+
+  it("asks for it without the request's attachments, which the turn before had", async () => {
+    scripted.queue = [{ fullText: "" }, { fullText: "A chart." }];
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } };
+    const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "auto(word)", messages: [{ role: "user", content: [{ type: "text", text: opener() }, image] }] }), pool);
+    expect(res.status).toBe(200);
+    expect(officeAgentRuns.map((r) => r.images.length)).toEqual([1, 0]);
+  });
+
+  it("asks for it in a streamed response too: the reasoning once, then the reply", async () => {
+    scripted.queue = [{ fullText: "", reasoning: ["```bash\nls\n```"] }, { fullText: "```bash\nls\n```" }];
+    const res = await ask("auto(word)", opener(), { stream: true });
+    expect(res.status).toBe(200);
+    const deltas = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0]?.delta ?? {});
+    expect(deltas.map((d) => d.reasoning_content ?? "").join("")).toBe("```bash\nls\n```");
+    expect(deltas.flatMap((d) => d.tool_calls ?? []).map((c) => c.function?.arguments ?? "").join("")).toContain("ls");
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("answers as for any turn when the one that asks for the reply is throttled", async () => {
+    scripted.queue = [{ fullText: "" }, { fullText: "", result: { value: "Throttled", errorCode: "error_user_throttled" } }];
+    const res = await ask("auto(word)");
+    expect(res.status).toBe(429);
+    expect((await res.json()).error.code).toBe("m365_throttled");
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("answers with a 502 when the reply asked for comes without text too", async () => {
+    scripted.queue = [{ fullText: "" }, { fullText: "" }, { fullText: "not asked for" }];
+    const res = await ask("auto(word)");
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toMatchObject({ type: "upstream_empty_response", code: "word_no_reply", message: "Word's Copilot agent ended the turn without any reply text (Success), also after it was asked for one." });
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("doesn't answer with the part of a reply that a policy ended", async () => {
+    // As the real session: the pieces were streamed, and the text is removed at the end.
+    const ENDED = { fullText: "", deltas: ["```bash\nls\n```\n", "and then"], messageType: "Disengaged", result: { value: "Disengaged", errorCode: "error_rai_policy_violation" } };
+    scripted.queue = [ENDED, ENDED];
+    const res = await ask("gpt-6.1-sol(word)");
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toEqual({ message: "Word's Copilot agent refused this request (error_rai_policy_violation).", type: "disengaged", param: "error_rai_policy_violation" });
+    expect(officeAgentRuns).toHaveLength(2); // once more in a fresh conversation, as after any Disengaged turn with tools
+    // A reply that streams live has reached the client in part: the stream ends in the error.
+    scripted.queue = [{ ...ENDED, deltas: ["The first part of an answer that is long enough to be sent on, ", "and more of it."] }];
+    const live = await (await ask("gpt-6.1-sol(word)", opener(), { tools: undefined, stream: true })).text();
+    expect(live).toContain("The first part of an answer");
+    expect(live).toContain("Word's Copilot agent failed this turn after part of its reply had streamed (Disengaged, error_rai_policy_violation)");
+    expect(live).toContain('"type":"disengaged"');
+    expect(live).not.toContain('"finish_reason":"stop"');
+  });
+
+  it("answers a throttled turn with a 429 that names Word's agent", async () => {
+    scripted.queue = [{ fullText: "", result: { value: "Throttled", errorCode: "error_user_throttled", message: "Word's agent answered error_user_throttled." } }];
+    const res = await ask("auto(word)");
+    expect(res.status).toBe(429);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ code: "m365_throttled", param: "error_user_throttled" });
+    expect(err.message).toMatch(/^Word's Copilot agent throttled this account/);
+    expect(err.message).not.toMatch(/new conversations/);
+    expect(err.message).toMatch(/the account's throttle, which counts the turns of the `chat` backend and of the Office apps' agents together/);
+    // A model at its capacity is no throttle of the account's.
+    scripted.queue = [{ fullText: "", result: { value: "Throttled", errorCode: "error_metering_enterprise_at_capacity", message: "Something went wrong." } }];
+    const full = (await (await ask("auto(word)")).json()).error;
+    expect(full).toMatchObject({ code: "m365_throttled", param: "error_metering_enterprise_at_capacity" });
+    expect(full.message).toBe("Word's Copilot agent throttled the turn (error_metering_enterprise_at_capacity): Something went wrong.");
+  });
+
+  it("counts a throttled turn towards the backoff that the `chat` backend's throttled turns count towards, and an answer ends the count", async () => {
+    const THROTTLED = { fullText: "", result: { value: "Throttled", errorCode: "error_user_throttled", message: "Something went wrong." } };
+    const throttled = async (model: string) => {
+      scripted.queue = [THROTTLED];
+      expect((await ask(model)).status).toBe(429);
+    };
+    // Two conversations throttled, on Word's agent and on the `chat` backend, and then an answer: nothing is counted any more.
+    await throttled("auto(word)");
+    await throttled("gpt-5.5");
+    scripted.queue = [CALL];
+    expect((await ask("auto(word)")).status).toBe(200);
+    await throttled("auto(word)");
+    await throttled("gpt-5.5");
+    // A model at its capacity isn't the account's throttle.
+    scripted.queue = [{ fullText: "", result: { value: "Throttled", errorCode: "error_metering_enterprise_at_capacity", message: "Something went wrong." } }];
+    expect((await ask("claude-opus-5.5(word)")).status).toBe(429);
+    expect(isDegradationBackoff()).toBe(false);
+    // The third in a row, on either: the turns of both are paced.
+    await throttled("auto(word)");
+    expect(isDegradationBackoff()).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const model of ["auto(word)", "gpt-5.5"]) {
+        const sent = scripted.texts.length;
+        scripted.queue = [THROTTLED];
+        const paced = ask(model);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(scripted.texts, model).toHaveLength(sent);
+        await vi.runAllTimersAsync();
+        expect((await paced).status, model).toBe(429);
+        expect(scripted.texts, model).toHaveLength(sent + 1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends the whole history in a fresh conversation when a request names another (word) model", async () => {
+    const content = opener();
+    scripted.queue = [CALL, { fullText: "Done." }];
+    await ask("auto(word)", content);
+    expect((await followUp("gpt-6.2-sol(word)", content, "a.txt")).status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(2);
+    expect(officeAgentRuns[1].conversation).not.toBe(officeAgentRuns[0].conversation);
+    expect(officeAgentRuns[1].text).toContain(content);
+    expect(officeAgentRuns[1].text).toContain("a.txt");
+  });
+
+  it("names the agent's status when a turn fails after part of its reply was streamed, and doesn't send it again", async () => {
+    scripted.queue = [{ fullText: "", deltas: ["The first part of an answer that is long enough to be sent on, ", "and more of it."], turnState: "Failed", result: { value: "InternalError", errorCode: "error_llm_error", message: "Something went wrong." } }];
+    const live = await (await ask("gpt-5.6(word)", opener(), { tools: undefined, stream: true })).text();
+    expect(live).toContain("The first part of an answer");
+    expect(live).toContain("Word's Copilot agent failed this turn after part of its reply had streamed (InternalError, error_llm_error)");
+    expect(live).toContain('"type":"upstream_error"');
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("starts the request after a failed one in a fresh conversation", async () => {
+    const content = opener();
+    scripted.queue = [CALL, { fullText: "" }, { fullText: "" }, { fullText: "Done." }];
+    await ask("auto(word)", content);
+    expect((await followUp("auto(word)", content, "a.txt")).status).toBe(502);
+    const res = await followUp("auto(word)", content, "a.txt");
+    expect(res.status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(4);
+    expect(officeAgentRuns[3].conversation).not.toBe(officeAgentRuns[0].conversation);
+    expect(officeAgentRuns[3].text).toContain(content);
+  });
+
+  it("starts the request after one that failed twice in a fresh conversation too", async () => {
+    const content = opener();
+    const FAILED = { fullText: "", turnState: "Failed", result: { value: "InternalError", errorCode: "error_llm_error" } };
+    scripted.queue = [CALL, FAILED, FAILED, { fullText: "Done." }];
+    await ask("auto(word)", content);
+    expect((await followUp("auto(word)", content, "a.txt")).status).toBe(502);
+    expect((await followUp("auto(word)", content, "a.txt")).status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(4);
+    expect(officeAgentRuns[3].conversation).not.toBe(officeAgentRuns[2].conversation);
+    expect(officeAgentRuns[3].text).toContain(content);
+  });
+
+  it("goes on with the conversation after a request that failed before a turn was sent, the note on the last reply included", async () => {
+    const content = opener();
+    const NOTE = "only the first of the 2 tool calls in your previous reply was run";
+    const refusedUnsent = { fullText: "", unsent: true, result: { value: "Forbidden", errorCode: "billing_access_denied", message: "Not paid for." } };
+    scripted.queue = [{ fullText: "```bash\nls\n```\n```bash\npwd\n```" }, refusedUnsent, { fullText: "Done." }];
+    await ask("auto(word)", content);
+    // The turn budget holds the next request back …
+    scripted.budgetHold = new TurnBudgetHold("throttle hold", 30 * 60_000, Date.now());
+    try {
+      expect((await followUp("auto(word)", content, "a.txt")).status).toBe(429);
+    } finally {
+      scripted.budgetHold = null;
+    }
+    expect(officeAgentRuns).toHaveLength(1);
+    // … the session refuses the one after it by the model contract …
+    expect((await followUp("auto(word)", content, "a.txt")).status).toBe(403);
+    // … and the third is answered in the first one's conversation.
+    expect((await followUp("auto(word)", content, "a.txt")).status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(3);
+    expect(officeAgentRuns[2].conversation).toBe(officeAgentRuns[0].conversation);
+    expect(officeAgentRuns[2].text).toContain(NOTE);
+    expect(officeAgentRuns[2].text).not.toContain(content);
+  });
+
+  it("frames a tool request in the user voice: every Word turn is agent-less", async () => {
+    scripted.queue = [CALL];
+    await ask("gpt-6.2-sol(word)");
+    expect(officeAgentRuns[0].text).not.toContain("<system>");
+    expect(officeAgentRuns[0].useAgent).toBe(false);
   });
 });
