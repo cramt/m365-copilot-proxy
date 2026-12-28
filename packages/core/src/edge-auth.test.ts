@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +29,7 @@ const secretsFile = join(dir, "secrets");
 vi.stubEnv("M365_CACHE_FILE", join(dir, "cache"));
 vi.stubEnv("M365_SECRETS_FILE", join(dir, "secrets"));
 vi.stubEnv("M365_BROWSER_PROFILE", join(dir, "profile"));
+beforeEach(() => { rmSync(secretsFile, { force: true }); });
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 it("blocks the Edge path for headless and no-interactive callers", async () => {
@@ -67,7 +68,6 @@ const entries = {
 };
 describe.each(Object.keys(entries) as Array<keyof typeof entries>)("%s on a WSL host with Edge installed", (entry) => {
   it.each(rows)("secrets=$secrets INTERACTIVE_APPROVAL=$interactive EDGE_LOGIN=$edgeLogin", async ({ secrets, interactive, edgeLogin }) => {
-    rmSync(secretsFile, { force: true });
     if (secrets) writeFileSync(secretsFile, JSON.stringify({ email: "a@example.invalid", password: "p", mfaSecret: "m" }));
     vi.stubEnv("M365_EDGE_PATH", process.execPath);
     vi.stubEnv("M365_NO_INTERACTIVE", "0");
