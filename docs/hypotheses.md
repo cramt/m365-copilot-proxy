@@ -246,6 +246,16 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   the count that `Opus5` has and the allowances of a week (H82a), the credit-billed entries (H82b), whether
   one model answers `Auto` (H82c), the agent's own tools (H82d), the pane's Plan mode (H82e), a conversation
   longer than one turn (H82f) and how long the agent keeps an idle conversation (H82g), open
+- §83 — one proxy for the `chat` backend, Word's agent and Excel's agent at once, the Office allowances from
+  the model contracts, and the stored chats: Word's contract has the count of the period with fewer
+  turns left, also when that period is the week, and the proxy reads Word's allowances from it without a turn
+  for Chathub's map (F256); turns on the three at once, over Chathub and over StreamHub, which began before
+  any turn of their round ended, three real clients at once, and what conversations that begin together share
+  (F257); the temporary chats, which M365 stores and one request lists with the apps' chats, and which without
+  a manual deletion are not deleted any sooner than the chats that are not temporary, how long a deletion
+  takes, a script that deletes every conversation of M365 Copilot Chat and every chat of Word's and of Excel's
+  agent, and a `chat` conversation that ends when its chat is deleted (F258); when the proxy could delete the
+  chat of a `chat` conversation (H83a) and two sign-ins at the same moment (H83b), open
 
 ---
 
@@ -2977,6 +2987,8 @@ a distinct marker word. The Copilot web sidebar (Playwright, real first-party UI
 So the flag does exactly what it says: the thread is live and stateful while it runs, and leaves
 no trace in history afterwards. Note this also means a proxy conversation can't be recovered
 from the UI after the fact — an intentional trade, and the reason `M365_SAVE_HISTORY=1` exists.
+*(Superseded in part, Dec 27 2026 (§83 F258): the web client's sidebar doesn't show a temporary
+chat, and M365 stores it: the history's list has it.)*
 
 ### Not established
 
@@ -10996,6 +11008,8 @@ doesn't have.
   allowance (below). Two are at least 30 minutes apart, none goes while a throttle holds or the turn budget
   has no room for it and one request's turn above its reserve (§37), and none goes again on a UTC day on
   which one ended without a map. No request waits for it, or for anything else that is not known yet.
+  *(Superseded in part, Dec 27 2026 (§83 F256): no turn goes for a model whose count the contract has, so
+  none goes for a day's first request either, and none goes after an ask of the contract that failed.)*
 - The response reports what is left then, as `usage.x_m365_word_opus55_daily_remaining`, `…_weekly_remaining`
   and so on for each of Word's allowances that is known. The first response of a process can come before the
   map.
@@ -12046,3 +12060,261 @@ goes on with an idle conversation for 24 hours on both backends, so a client wou
 had lost one sooner. **Probe:** `--app excel --keep` with a turn on `auto` that gives a codeword, then
 `--app excel --resume <id>` with a question for it, on one conversation after 1 hour and on another after 24
 hours. **Answered** by whether each reply has its codeword.
+
+## 83. Dec 27 2026 — one proxy for the `chat` backend, Word's agent and Excel's agent at once; the Office allowances from the model contracts, without a turn for Chathub's map; the stored chats and their deletion
+
+**Question.** With the `excel` backend one proxy serves, by default, the `chat` backend over Chathub or
+StreamHub, and Word's agent and Excel's agent over AugLoop. Can clients use the three from one proxy at the
+same time, or does something in the proxy make one conversation's request wait for another's turn? The proxy
+read Word's allowances from Chathub's metering map with a turn on `Grok_Auto` (§78 F237, F239), and Excel's
+allowances from the model contract alone (§82 F250): does Word's contract have enough that no such turn is
+needed? And what does an account's Copilot history have of the conversations that proxies and probes opened,
+how is it listed, and how is a conversation deleted from it?
+
+Dec 27, 10:10Z to 11:40Z, on a premium and on a non-premium account (each finding says which); one run that
+F258 names is of Dec 28. The proxies ran with `M365_AVOID_THROTTLING=1`, and no turn was refused by a
+throttle. The runs of F256 and of F257's table are of the code with this section's changes. The two requests
+of the history are in the API doc, §8.
+
+### F256 — Word's contract has the count of the period with fewer turns left, also when that period is the week, and the proxy reads Word's allowances from it without a turn for Chathub's map 🟢 (1 process: 2 answered turns and 2 refused requests; the contracts of both kinds of account)
+F239 found that the contract has one of an allowance's two counts, and the proxy still sent one `Grok_Auto`
+turn a day and process for the other. On Dec 27, a Sunday, the week was the period with fewer turns left for
+four of the five Word allowances of a premium account. One run of `scripts/metering.mjs` sent a `Grok_Auto`
+turn for the map (11:02:11Z) and asked the contract in the 8 s after it:
+
+| allowance | the contract | the map's daily and weekly key |
+|---|---|---|
+| Sonnet 5.5 | `weekly`, 42 left of 150 | 74, 42 |
+| Opus 5.5 | `weekly`, 7 of 75 | 34, 7 |
+| GPT-6.2 Sol | `weekly`, 1 of 75 | 40, 1 |
+| Opus 5, 4.8 (`Opus5`) | `weekly`, 0 of 75, `disabled_by_usage` (`opus_turn_limit`) | 40, 0 |
+| GPT-6.1 Sol (`gpt61sol`) | `daily`, 40 of 40 | 40, 71 |
+
+In each row the contract's count is the lower of the map's two counts, as on Dec 22 (F239), and in four rows
+it is the count of the week. So a count of 0 from the contract means that the allowance is used up for the
+period that the contract names.
+
+**Through the proxy** (a new process on a premium account, 11:02:52Z): two requests on
+`claude-sonnet-5.5(word)`, whose count the contract had as 42 before. The responses had
+`usage.x_m365_word_sonnet55_weekly_remaining` 41 and then 40, with `x_m365_word_opus55_weekly_remaining: 7`
+and `x_m365_word_gpt62sol_weekly_remaining: 1`, and no `…_daily_remaining` field. The contract, asked by
+another process 32 s after the second response, had 40 of 150. In the proxy's process the contract answered
+2.4 s after the first turn's signal, and the process's log has no turn on `Grok_Auto`. A process of Dec 23
+sent one 3.4 s after its first turn's signal (F239). Then two requests on `claude-opus-5(word)`, which the
+contract had as used up. The first one's turn was sent, since the process had no answer about `Opus5` yet: it
+ended `OutOfCredits` (`opus_turn_limit`) 5.5 s after its signal, and the request got 429
+`priority_access_exhausted` with `param: "week"` and `Retry-After: 46589`, which is 2026-12-28T00:00:00Z. The
+second request, 6 s later, got the same 429, and no turn was sent for it.
+
+**A non-premium account's contracts** (10:29:58Z) had no count in any of Word's nine rows or of Excel's seven
+rows, and had the entries billed by credits as `disabled_by_billing` (`not_entitled`), as on Dec 22 and 23
+(F229, F241). The map of that account, read by the same run of `scripts/metering.mjs`, had 40 and 75 for three
+of Word's allowances and 80 and 150 for the allowance of Sonnet 5.5, which no turn of the agent lowers there
+(F241).
+
+**Shipped** (`metering.ts`, `office-agent.ts`, `priority-access.ts`, `scripts/metering.mjs`):
+- No turn is sent for a count that the contract has. A turn for the map goes only for a model that has an
+  allowance here (`gpt-6.2-astra(word)_credit` and `gpt-6.3-astra(word)_credit` have one too) and whose entry
+  the contract, asked on that UTC day, has as `available` and without a count, on an account whose contract
+  counts other entries. On the accounts above that is no model: a premium account's contract counted every
+  model that has an allowance here and that it served, and a non-premium account's contract counted none. No
+  turn goes after an ask of the contract that failed either: a request that comes a minute or more after it
+  has the contract asked again.
+- A response has the count that is known: the one that the contract has, and both counts of an allowance once
+  a Chathub turn of the `chat` backend has brought a map of that UTC day that has them. A paid-scenario turn's
+  map has those of all of Word's allowances, and the map of a premium account's included-scenario turn has
+  those of GPT-6.2 Sol alone (§61 F167; each `gpt-5.5` turn over Chathub in F257's runs on a premium account
+  brought them).
+- The contract's count at 0, with the other one not known, refuses the model for its period without a turn,
+  unless the account can pay with Copilot credits, for Word as for Excel (§82 F250). Two counts that are both
+  0 still refuse nothing (F229).
+- `scripts/metering.mjs` prints the map and then what each app's contract says: three asks an app on one
+  connection, for the picker's entries and then for one model of each allowance that no entry of the picker
+  counts on and that a model ID is known for. With `--contracts-only` it sends no turn: such a run, with its
+  six asks, took 9.5 s on a premium account.
+
+### F257 — one proxy answers the `chat` backend over both of its transports, Word's agent and Excel's agent at once, and the turns of a round of simultaneous requests begin before any of them ends 🟢 (64 turns of 3, 6, 4 and 3 conversations; 9 turns of 3 real clients)
+**What the code has.** Each conversation in the proxy's pool has a session of its own, and the pool's key has
+the backend. A `chat` conversation opens a socket for each turn, to Chathub or to StreamHub, and a
+conversation with an Office app's agent has its own AugLoop session. Nothing makes a request wait for
+the turn of another conversation. What all of them share is the account's state: the turn budget, which
+decides on one request's turn at a time (`awaitTurnBudget`, only under `M365_AVOID_THROTTLING=1`), the
+degradation backoff, the allowances' counts, and the sign-in.
+
+**Prediction** if requests on the three don't wait for each other: in a round in which every client sends at
+the same moment the proxy sends every turn before the first of them ends, and each reply answers its own
+conversation. If a request waited for another conversation's turn, its turn would begin after that turn's end,
+and the round would take as long as the round in which the clients send one after another.
+
+**Result** (one proxy with the five backends on, `scripts/concurrent-turns.mjs`; a premium account in the
+first three runs). Each client keeps a running total that starts at a value of its own, so a right reply needs
+its conversation's earlier turns. In three rounds all clients send at once, and in a fourth one after another.
+A round's time, and in parentheses the times of its requests together, each counted from the moment at which
+the script sent it:
+
+| run | round 1 | round 2 | round 3 | one after another | right replies |
+|---|---|---|---|---|---|
+| Chathub: `gpt-5.5`, `auto(word)`, `auto(excel)` (11:04Z) | 15.2 s (28.5 s) | 7.1 s (14.5 s) | 6.0 s (12.7 s) | 11.7 s | 12 of 12 |
+| StreamHub (`M365_TRANSPORT=streamhub`), two conversations on each of the three (11:05Z) | 13.4 s (56.6 s) | 10.2 s (32.3 s) | 7.3 s (29.5 s) | 26.9 s | 24 of 24 |
+| both transports in one proxy: `gpt-5.5` over Chathub, `claude-auto` over StreamHub, `auto(word)`, `auto(excel)` (11:21Z) | 14.5 s (32.2 s) | 7.5 s (20.0 s) | 6.8 s (18.1 s) | 17.1 s | 16 of 16 |
+| a non-premium account, Chathub: `gpt-5.5`, `auto(word)`, `auto(excel)` (11:22Z) | 13.2 s (27.3 s) | 7.2 s (16.0 s) | 7.5 s (16.8 s) | 14.1 s | 12 of 12 |
+
+A round at once takes as long as its longest request whatever the proxy does, so its time alone doesn't show
+whether a request waited. The proxies' logs do: in each of the 12 rounds at once every turn began within 1.0 s
+of the moment at which the round's first turn began, and no turn ended in the 2.8 s after that moment. The
+second and the third round took less time than the round one after another in each run, and the first round,
+which has the first turn of each conversation, in three runs of four. A turn on `gpt-5.5` took 3.4 to 5.8 s,
+one on `claude-auto` 4.0 to 4.8 s, one on `auto(word)` 2.9 to 10.2 s and one on `auto(excel)` 4.8 to 15.2 s,
+and the first turn of an Office conversation was its longest turn. In the third run the proxy's log has four
+turns with `transport=chathub` (`Gpt_5_5_Chat`) and four with `transport=streamhub` (`Claude_Auto`, which the
+proxy sends over StreamHub whatever `M365_TRANSPORT` says). The proxy deleted the chat of each Office
+conversation, as it does for one conversation alone, and sent no turn on `Grok_Auto`.
+
+**Three real clients at once** (10:44Z, a premium account, a proxy with `M365_HARNESS_PROMPT=lean`, the
+bench's `fix-bug`): Claude Code 2.1.358 on `claude-opus-4.8` on the `chat` backend, Codex 0.180.0 on
+`auto(word)` and Claude Code on `auto(excel)`, started in the same second. Each solved the task in 3 turns,
+after 23 s, 20 s and 30 s. The nine turns overlap in the proxy's log: between the start and the end of the
+first turn of Excel's agent (10:44:46Z to 10:44:59Z), the first turn of Word's agent ended, its second turn
+began and ended, and the second turn on the `chat` backend began.
+
+**A prompt that the classifier refuses** (a premium account, n=1 conversation each). A prompt that asked each
+model to remember a "code word" and to reply with one token "and nothing else": `gpt-5.5` on the `chat`
+backend answered "Sorry, it looks like I can't chat about this. Let's try a different topic.", and the turn's
+`Disengaged` message had `contentOrigin: "JailBreakClassifier"`; Excel's `Auto` ended `Disengaged`
+(`error_rai_policy_violation`), and Word's `Auto` answered it in 4 turns of 4. On a non-premium account
+`gpt-5.5` gave the same answer to another prompt that asked it to remember a code word. No turn with the
+running total was refused.
+
+**Shipped.** One acquisition and one provisioning for conversations that begin at the same moment, a cache
+that takes the contract's answers in either order, and a test:
+- `getTokenForScope` shares one acquisition among the callers that ask for the same scopes while it runs. Each
+  Office conversation asks for AugLoop's token when its session opens. When the cache has no such token, or
+  one that has expired or is due for a refresh, two that begin together would each acquire one, and where
+  the silent acquisition fails, each would start a browser login on the one browser profile.
+- `getOrCreateAgent` shares one provisioning. Two `chat` conversations that begin with no agent cached for the
+  current instructions would each list the tenant's agents, find none and create one.
+- The model contract's cache keeps what a later ask said of a model when an earlier ask's answer arrives after
+  it. Two asks overlap when a turn names an ID outside the picker before the ask for the picker's entries is
+  answered; a test answers two asks of one session in the other order.
+- A handler test has turns on `gpt-5.5`, `auto(word)` and `auto(excel)` running at the same time and ending in
+  another order than they began, over two rounds.
+
+### F258 — M365 stores a temporary chat too; one request lists it with the chats of the apps' agents; a deletion request deletes its conversations one after another, and several requests run at the same time; a `chat` conversation ends when its chat is deleted 🟢 (30 list requests; 8 timed deletions and one run of the script; a conversation and a control for the last)
+F29 found a temporary chat absent from the web client's sidebar. Is it stored?
+
+**One list has the temporary chats and the apps' chats.** `GET substrate.office.com/m365Copilot/GetChats` with
+`{source: "officeweb", threadType: "appchat"}` and no `productThreadType`, on a premium account (10:10Z to
+10:16Z, service `1.0.03642.75780`), answered in several pages with:
+
+- chats with a `tone`, which a conversation of M365 Copilot Chat has. The chats of the turns that were sent
+  for a metering map (`Grok_Auto`) are among them, and nearly all of those have `turnState: "Failed"`;
+- chats that name a `copilotReferenceId` and no tone: those of Word's agent (`WordAgentV2`), of Excel's agent
+  (`ExcelAgentV2`), of PowerPoint's agent (`PPTAgentV2-<64 hex digits>`) and of Outlook (`OutlookAuditLog`).
+
+Every Chathub session that the account's recent debug logs record as temporary (`temporaryChat=true`: the
+socket's URL has `disableMemory=1`) was in the list, by its conversation ID. So `disableMemory=1` keeps a
+conversation out of the sidebar, and M365 stores it. Without a manual deletion, a temporary chat is not
+deleted any sooner than a chat that is not temporary: the oldest chats of the list were temporary ones. The
+`webchat` list has the conversations that are not temporary: of two that two proxies opened 4.4 s apart on a
+non-premium account, one of them with `M365_SAVE_HISTORY=1`, the one without `disableMemory=1` was in the
+`webchat` list and the temporary one in the `appchat` list, each within 15 s of its turn (n=1). The `bizchat`
+list, read on both kinds of account, and the `coworkchat` list, read on a premium account, had none of the
+conversations that the `chat` backend had opened. A page has at most 200 chats when the request names no
+number, at most 1,000 with `MaxReturnedChatsCount: 1000`, and at most 1,100 with 5000. Each page with chats
+had a `syncState`, which the next request sends, and the last page of every list that was read to its end had
+no chat and no `syncState`. The server reads a batch of chats and leaves some out of its answer: the message
+of an answer named fewer chats returned than read, for a page of this list and for Excel's list. A full page
+took 1.7 to 1.8 s. Without `X-Scenario` the request got 403, whichever of the other headers it had.
+
+**On a premium account a chat opened since about Dec 18 had the time of its latest answered turn as its
+`createTimeUtc`.** Of the conversations with several requests that a premium account's debug logs of December
+record, each one opened until Dec 16 had a `createTimeUtc` 0.5 to 3.3 s after its first request. Of those
+opened from Dec 19 on, all but one had one of whole seconds, 2.0 s or more after their last request began
+(median 3.1 s), and that one, whose later turns failed, had one 1.9 s after its first request. Over the whole
+list, 98% of the `Completed` chats with a `createTimeUtc` from Dec 18 on had whole seconds, and more than 99%
+of the chats before Dec 17 had milliseconds. So the script's `--since` selects a conversation opened since
+about Dec 18 by its latest answered turn: it also takes one that was opened before the time it names, when a
+turn of it was answered after that time. It selects one opened until Dec 16 by its first request.
+
+**Deleting.** `POST …/DeleteConversation` with `{conversationIdsToDelete, source: "officeweb", traceId}`
+deleted conversations of M365 Copilot Chat, temporary and saved. Every conversation that these tests deleted
+had been opened by this repository's proxies or probes: its ID is in the account's debug logs, or its title is
+a probe's prompt. A request that names one conversation took 1.1 s on a non-premium account. How fast the
+requests that name more than one deleted them, each on a non-premium account:
+
+| requests at the same time | conversations deleted a second |
+|---|---|
+| 1 (four requests, of three sizes) | 2.5 to 3.0 |
+| 4 | 9.8 |
+| 8 | 17 |
+| 16 | 28 |
+
+So one request deletes its conversations one after another, 0.34 to 0.40 s each, and several requests run at
+the same time. At that rate a request that names more than about 40 conversations takes longer than the 15 s
+that the proxy gives a request to the history. No request was refused. `scripts/delete-conversations.mjs`,
+which names 10 conversations a request and has 8 requests running at once, read a history on a non-premium
+account, deleted its conversations of M365 Copilot Chat and read it again, at 17 conversations a second over
+the whole run, and the second reading had none of them. On a premium account its `--dry-run` (11:02Z) listed a
+history of several pages, with chats of Word's agent, of Excel's agent and of other clients, which it leaves;
+and two requests there deleted the `chat` conversations that the runs of F257 had opened on that account.
+
+**A `chat` conversation ends when its chat is deleted, and an Office one doesn't** (a non-premium account,
+`gpt-5.5`, 10:34Z). Two temporary conversations on one proxy, each with a first turn that set a running total.
+The chat of the second was deleted 25 s after its turn began. Then the second turn of each. The conversation
+whose chat was not deleted answered with its total, and its message count was 2. The message count of the
+conversation whose chat was deleted was 1, by which the proxy knows that M365 has lost a conversation (§46
+F127): it sent the whole history again in a new conversation, and the request was answered with the right
+total, with one more turn. Word's agent goes on with a conversation whose chat is deleted (§78 F232), and so
+does Excel's agent: in the first run of F257 the proxy had deleted the chat of the `auto(excel)` conversation
+0.4 s before it sent that conversation's fourth turn, and the reply was the conversation's total.
+
+**The chat of a turn sent for a map.** `scripts/metering.mjs` had sent `Grok_Auto` turns on a premium account
+earlier that day, each in a temporary chat, and the list had their chats. With the change below, a run of the
+script and then a call of core's `readMetering`, which is the proxy's own turn for a map, left none on a
+premium account (11:39Z): the history, read 47 s after the second turn, had no chat that it dated since the
+first one. A run of the script on a non-premium account (10:43Z) left none either. A script that awaits the
+deletion has to keep its process running for it: the waits between the deletion's requests don't, so that a
+proxy can end during one, and without that Node ends a script that awaits the deletion at the first
+wait, with exit status 13 and no request sent (`keepAlive`).
+
+**Shipped:**
+- `packages/core/src/copilot-history.ts` has the list, page by page, and the deletion, for any client.
+  `office-agent.ts` uses them for an app's chats, so an app's list is read past its first page. A list is read
+  until a page names no `syncState` or names the one that it was asked with, until three consecutive pages
+  have brought no new chat, and for 1,000 pages at most. An answer whose result is not `Success` is an error,
+  not an empty list.
+- `scripts/delete-conversations.mjs` deletes every conversation of M365 Copilot Chat (the chats of the
+  `appchat`, `bizchat` and `webchat` lists that name a tone) and every chat of Word's and of Excel's agent,
+  and leaves the chats of the other clients, which it counts. `--dry-run` lists only, `--only` names the
+  surfaces, and `--since` takes the conversations that the history dates from a time on. It asks once before
+  it deletes, and with `--yes` it doesn't ask.
+- `scripts/metering.mjs` and the proxy's own turn for a map (`readMetering`) delete the chat that the turn
+  leaves. The history names no conversation for an ID that it doesn't have, so the deletion is asked for about
+  4, 10 and 20 s after the turn (about 5, 15 and 35 s in the proxy) until the history names the conversation.
+  Where a run of the script shows which request found the chat, it was the first one (a non-premium account on
+  Dec 27, a premium one on Dec 28); how soon after a turn the history has its chat wasn't measured. The proxy
+  asks for it after a turn that failed once it had a connection, too.
+- The proxy deletes none of its other `chat` conversations (H83a).
+
+### H83a — when can the proxy delete the chat of a `chat` conversation that it opened? 🔴
+Every conversation that the `chat` backend opens is stored (F258), and deleting its chat ends it: the
+conversation's next request then sends the whole history again, which takes one more turn, or one for each
+part of a long history. By the code, when the conversation had opened with a turn of 200,000 characters or
+more, the proxy then also sends that model's histories in smaller parts for 24 hours (`noteUnkeptOpening` in
+`handler.ts`, for the openings of §46 F125). So the time to delete is after a conversation's last turn, and
+the proxy doesn't know which turn is the last. By the code a deletion adds no turn at one moment: the pool
+removes a conversation after 24 hours without a request, or when it holds 1,000, and a request that comes
+after that goes with the whole history in a new conversation whether the chat is deleted or not (`resolve` in
+`handler.ts`). A deletion at that moment leaves the chats of the conversations that a proxy has in its pool
+when it stops. **Probe:** a proxy with `M365_CONVERSATION_TTL_HOURS` of a few minutes that deletes the chat of
+a conversation which its pool removes, and one conversation that pauses for longer and goes on. **Answered**
+by the history's list after the removal, and by the turns that the conversation's next request takes with the
+deletion and without it.
+
+### H83b — do the sign-ins for Chathub's token and for AugLoop's token interfere when both start at the same moment? 🔴
+Each kind of token has one acquisition at a time (F257). The two are of different scopes, so with a cache that
+can refresh neither silently, a `chat` request and a request for an Office app's agent that arrive together
+each start a browser login, on the one browser profile. That has not been seen. **Probe:** two calls of
+`chromium.launchPersistentContext` on one new profile folder at the same moment, without a sign-in: does the
+second browser start? **Answered** for the profile by that. Whether each of the two requests gets its token
+when both logins start at the same moment takes two sign-ins of one account at once, which was not tried.

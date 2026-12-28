@@ -430,6 +430,40 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   history after each cell unless `--keep` is given.
 - **Last run:** 2026-12-26 on Word's agent (hypotheses §78), 2026-12-28 on Excel's agent (§82).
 
+### E-CONCURRENT — does one proxy answer clients on the `chat` backend, Word's agent and Excel's agent at once? (§83 F257)
+- **Hypothesis:** each conversation has a session and a connection of its own, so requests on several
+  backends, and several conversations on one, don't wait for each other and don't get each other's replies.
+- **Before a run:** this experiment begins several conversations at the same moment, where operating
+  principle 1 of `AGENTS.md` has experiments run one conversation at a time: it measures what the proxy and
+  M365 do then. Run one command at a time, against a proxy started with `M365_AVOID_THROTTLING=1`: the runs of
+  F257 were made in that way, and no turn of them was refused by a throttle.
+- **Run:** start one proxy with every backend on, which is the default, and with `M365_AVOID_THROTTLING=1`
+  and `M365_DEBUG=1` set, then send it the requests of three clients at once, then those of four clients with
+  both of the `chat` backend's transports among them, and then those of six clients:
+  ```bash
+  node scripts/concurrent-turns.mjs --port 4141 gpt-5.5 "auto(word)" "auto(excel)"
+  node scripts/concurrent-turns.mjs --port 4141 gpt-5.5 claude-auto "auto(word)" "auto(excel)"
+  node scripts/concurrent-turns.mjs --port 4141 gpt-5.5 "auto(word)" "auto(excel)" gpt-5.5 "auto(word)" "auto(excel)"
+  ```
+  `claude-auto` goes over StreamHub in every proxy, and `gpt-5.5` over Chathub unless the proxy was started
+  with `M365_TRANSPORT=streamhub`, which sends every model of the `chat` backend over StreamHub. The second
+  command needs a premium account: M365 refuses a non-premium one `claude-auto`. For real clients, start three
+  runs of `scripts/harness-check.mjs` together, each with `--tasks=fix-bug --shim=false`,
+  `--gateway=http://127.0.0.1:4141` and its own `--harness`, `--model` and `--out`; the proxy of F257's run
+  had `M365_HARNESS_PROMPT=lean`.
+- **Read:** each round's time against the time of the last round, in which the clients send one after another,
+  and the count of right replies: a reply is the running total of its own conversation, so one from another
+  conversation or without the history is wrong. A round at once takes as long as its longest request whatever
+  the proxy does, and as long as the last round when each request waits for the turn before it. In the proxy's
+  log, the times of the `Chat turn`, `Word turn` and `Excel turn` lines of one round overlap, each from its
+  start to its `ended` line or to the next line of its conversation, and the `Routing:` line after a
+  `Chat turn` line names that turn's transport. `harness-check.mjs` takes the turns, threads and Disengaged
+  turns that it prints from all that the proxy's log got during its run: the turns and threads of the `chat`
+  backend alone, and the Disengaged turns of every backend. So with three runs at once take from it whether a
+  task was solved and how long that took, and count each client's turns by their lines in the proxy's log.
+- **Cost:** 4 turns a client with the default 3 rounds, and 3 turns for each real client in F257's run;
+  `auto(word)` and `auto(excel)` count on no allowance.
+
 ### E-HISTORY — what does the account's Copilot history hold, and what does deleting a chat do? (§83 F258)
 - **Run:** `node scripts/delete-conversations.mjs --dry-run` reads the history and deletes nothing: the
   conversations of M365 Copilot Chat (temporary ones too), the chats of Word's and of Excel's agent, and how

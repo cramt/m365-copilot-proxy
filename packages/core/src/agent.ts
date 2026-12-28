@@ -310,6 +310,9 @@ async function publishBot(
 /** Set once publishing is refused by tenant policy; no retries this process. */
 let agentBlockedByPolicy = false;
 
+/** The provisioning that is going on. Concurrent callers share it: two conversations that begin at once, with no agent cached for the current instructions, would otherwise each create one. */
+let provisioning: Promise<string | null> | null = null;
+
 /**
  * Get or create the tool-calling agent for the CURRENT instructions.
  * The agent is versioned by name (AGENT_BASE_NAME-<instructionsHash>), so editing
@@ -344,6 +347,11 @@ export async function getOrCreateAgent(
     );
   }
 
+  return (provisioning ??= provisionAgent(wantHash, wantName).finally(() => { provisioning = null; }));
+}
+
+/** Find the agent of the current instructions in the tenant, or create it, publish it and cache its ID. */
+async function provisionAgent(wantHash: string, wantName: string): Promise<string | null> {
   // Need BAP token for environment discovery
   const bapToken = await getTokenForScope(BAP_SCOPES);
   if (!bapToken) {
