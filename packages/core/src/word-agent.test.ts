@@ -117,6 +117,7 @@ describe("Word's turns", () => {
       clientFeatures: ["ChainOfActionsSegmentV1", "ChainOfActionsSearchDetailsV1", "ReviewingChanges"],
       isConversationHandoff: false,
     });
+    expect(body.capabilities).toEqual({ skills: [], connectors: [], plugins: [], "vertical-app": [] });
     expect(JSON.stringify(body)).not.toMatch(/FileUrl|xMetadata|SensitivityLabel/i);
   });
 

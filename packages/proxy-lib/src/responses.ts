@@ -419,8 +419,9 @@ function codexInstructions(): string {
  *  Office app's model, so it only caps that; the agent runtime (Cowork, Code) keeps the history itself, so
  *  its measured window stands. An Office app's agent puts a summary in place of a conversation that is
  *  longer than about 1.7M characters of code and text on Auto, 1.6M to 2.0M on Sonnet 5.5 and 3.1M on
- *  GPT-6.1 Sol, the entries measured that far, and sooner when the text is denser (§78 F234). Codex adds up
- *  the proxy's estimates, 4 UTF-8 bytes a token (usage.ts), and compacts at 90%: here at 1.35M and 2.34M. */
+ *  GPT-6.1 Sol, the entries measured that far, and sooner when the text is denser (§78 F234; Excel's Auto
+ *  and Sonnet 5.5 between 1.50M and 1.60M characters of dense logs, §82 F254). Codex adds up the proxy's
+ *  estimates, 4 UTF-8 bytes a token (usage.ts), and compacts at 90%: here at 1.35M and 2.34M. */
 function codexWindow(id: string, runtime: boolean, measured?: number, officeFamily?: "Claude" | "GPT"): number {
   const fixed = Number(process.env.M365_CODEX_CONTEXT_WINDOW);
   if (fixed > 0) return fixed;

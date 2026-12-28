@@ -97,10 +97,10 @@ What the settings do:
   generation, no tool agent. They apply to every model of the `chat` backend, and only the framing to
   the models of the other backends as well. With them Codex solved 7/7 on `gpt-6.1-sol`
   (hypotheses §40 F109), and Claude Code on `claude-sonnet-5` passed step 6's check; its 6/6 in §39
-  was on Chathub with only `lean`. If you also use the `(word)` models, leave `M365_FRAMING_VARIANT` out:
-  it would replace their own framing (hypotheses §78 F240). The `chat` backend's models from GPT-6 on and
-  `gpt-5.6-think-deeper` take `relay_batch` without it. `gpt-5.6`, `gpt-5.5` and `gpt-5.5-think-deeper`
-  don't: for those run a second proxy that sets it.
+  was on Chathub with only `lean`. If you also use the `(word)` or `(excel)` models, leave
+  `M365_FRAMING_VARIANT` out: it would replace their own framing (hypotheses §78 F240, §82 F255). The `chat`
+  backend's models from GPT-6 on and `gpt-5.6-think-deeper` take `relay_batch` without it. `gpt-5.6`,
+  `gpt-5.5` and `gpt-5.5-think-deeper` don't: for those run a second proxy that sets it.
 
 Check: `curl -s http://127.0.0.1:4143/v1/models` lists the models. Debug log:
 `~/.config/opencode-m365/debug.log`.
@@ -210,8 +210,8 @@ each with the context window the gateway advertises for it (the proxy's `M365_CO
 1,000,000 by default); `--window=N` gives them all one, and `MODEL=WINDOW` gives one model its own.
 For a smaller picker, replace `--all` with explicit model IDs, for example
 `m365/gpt-6.1-sol m365/claude-sonnet-5 m365/claude-opus`. Re-run after the proxy adds models.
-`--all` takes the models of all the proxy's backends, the `(cowork)`, `(code)` and `(word)` ones included. A
-model shown only in the web apps' pickers is not automatically supported here.
+`--all` takes the models of all the proxy's backends, the `(cowork)`, `(code)`, `(word)` and `(excel)` ones
+included. A model shown only in the web apps' pickers is not automatically supported here.
 
 Then `~/.codex/config.toml` (the top-level keys go above the first `[table]`):
 
@@ -248,7 +248,13 @@ app's account menu; the CLI ran with this file and no ChatGPT login. Things to k
   summarizes or drops turns. For the `(word)` models that is 375,000 on `auto(word)` and the Claude ones,
   388,000 on `gpt-6.2-sol(word)` and 650,000 on the other GPT ones. The window that `/v1/models` gives for
   them, and that `--all` takes, is what one turn can hold, so name these after it:
-  `--all 'm365/auto(word)=375000' 'm365/gpt-6.1-sol(word)=650000'`.
+  `--all 'm365/auto(word)=375000' 'm365/gpt-6.1-sol(word)=650000'`. Name the `(excel)` models after
+  `--all` in the same way (`'m365/auto(excel)=375000'`): 375,000 on `auto(excel)` and the Claude ones and
+  650,000 on the GPT ones, the windows that the proxy's own Codex catalog gives them. In a conversation of
+  dense logs on a non-premium account, Excel's agent had a summary in place of the first turns between
+  375,000 and 400,000 tokens of that estimate on `auto(excel)` and on `claude-sonnet-5.5(excel)`;
+  `gpt-5.6(excel)` still gave a marked line of each log at 845,000, which a summary can keep (hypotheses
+  §82 F254).
 - **Metered models.** On Chathub `claude-opus` (Opus 5.5) is limited to 40 turns a day and
   `claude-sonnet-5.5` to 80, every tool call a turn, while `gpt-6.1-sol` and `claude-sonnet-5` spend no
   allowance. StreamHub reports no meters at all (hypotheses §41), so prefer the unmetered models.
@@ -349,6 +355,6 @@ Each should create `hello.txt`. After a reboot, start the proxy, then copilot-ap
 | copilot-api 400 "This model does not support the responses endpoint" | A model name without `m365/`, often one the app saved from another provider | Pick an `m365/…` model; keep only gateway models in the catalog |
 | copilot-api 400 "does not support tool 'web_search'" | Codex's hosted search | `web_search = "disabled"` |
 | The Codex app shows the provider's name instead of your ChatGPT account | `requires_openai_auth = false` | Step 4 |
-| 429 `priority_access_exhausted` | An allowance of turns is used up, the day's or the week's: Opus 5.5's or Sonnet 5.5's, or one of Word's for a `(word)` model | Another model, or wait for midnight UTC (Monday's for the week) |
+| 429 `priority_access_exhausted` | An allowance of turns is used up, the day's or the week's: Opus 5.5's or Sonnet 5.5's, or one of Word's or Excel's allowances for a `(word)` or `(excel)` model | Another model, or wait for midnight UTC (Monday's for the week) |
 | 429 `m365_throttled` | The account's turn budget | Wait; keep `M365_AVOID_THROTTLING=1` |
 | The model says it's Microsoft Copilot and won't act | Harness identity text | `M365_HARNESS_PROMPT=lean` |

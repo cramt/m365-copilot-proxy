@@ -106,7 +106,8 @@ api_key_model_discovery = true
 The catalog is what fits Codex to M365. Every model gets a three-sentence brief as its
 instructions instead of Codex's own ~40k-character prompt, which M365's models refuse to play; direct
 tools, not Code Mode; and the context window M365 keeps whole, 450,000 tokens for Claude and 225,000
-for the rest, with [others for the `(word)` models](../README.md#words-copilot-agent-as-a-backend-word)
+for the rest, with others for the [`(word)`](../README.md#words-copilot-agent-as-a-backend-word) and
+[`(excel)`](../README.md#excels-copilot-agent-as-a-backend-excel) models
 (Codex compacts at 90%). Codex 0.157 fetches a custom provider's catalog only with
 `model_catalog_url`, a provider key (`experimental_bearer_token` or `env_key`) and the
 under-development `api_key_model_discovery` feature, which it warns about at startup; newer Codex
@@ -214,6 +215,10 @@ of the examples' models, or one of the `(word)` models, such as `m365/claude-son
 ([Word's Copilot agent](../README.md#words-copilot-agent-as-a-backend-word) answers such an account on
 Claude and GPT-6.x models). Of those, `auto(word)` has been run in Codex and `claude-sonnet-5.5(word)` in
 Claude Code, each on one small task that it solved, on a premium account ([hypotheses §78 F242](hypotheses.md)).
+The `(excel)` models are served the same way
+([Excel's Copilot agent](../README.md#excels-copilot-agent-as-a-backend-excel)): on a task of that kind
+`auto(excel)` was run in both clients, `claude-sonnet-5.5(excel)` in Claude Code and `gpt-5.6(excel)` in
+Codex, and each solved it, on a premium account ([§82 F255](hypotheses.md)).
 GPT-5.6 Think Deeper was tested in both clients, though only on a premium
 account (below). `claude-opus` (Opus 5.5) and `claude-sonnet-5.5` spend small daily
 budgets (40 and 80 turns), shared with your own Copilot Chat use, and every tool call is a turn.
@@ -231,9 +236,10 @@ GPT models need more care ([F105](hypotheses.md), §40):
   `gpt-5.6-think-deeper`: Claude Code 3/3 and Codex 5/8. Without the tool agent GPT models need the
   user-voice framing and no code interpreter, or they work in their own cloud sandbox (`/mnt/data`)
   instead of yours: `M365_FRAMING_VARIANT=relay_batch M365_NO_CODE_INTERPRETER=1 M365_NO_IMAGE_GEN=1`.
-  Leave the first out if you use the `(word)` models too, whose own framing it would replace: the `chat`
-  backend's models from GPT-6 on, and `gpt-5.6-think-deeper`, take `relay_batch` by default. `gpt-5.6`,
-  `gpt-5.5` and `gpt-5.5-think-deeper` (`m365/think-deeper`) don't: for those run a second proxy that sets it.
+  Leave the first out if you use the `(word)` or `(excel)` models too, whose own framing it would replace:
+  the `chat` backend's models from GPT-6 on, and `gpt-5.6-think-deeper`, take `relay_batch` by default.
+  `gpt-5.6`, `gpt-5.5` and `gpt-5.5-think-deeper` (`m365/think-deeper`) don't: for those run a second proxy
+  that sets it.
 - In Codex, don't name a GPT-5.5 model: Codex then adds its hosted `tool_search` tool, which copilot-api
   rejects. `m365/think-deeper` is the same tone under a name Codex doesn't know.
 - For Codex's commentary between steps (the sentence its own models write before a command), set
@@ -321,7 +327,10 @@ settings ([hypotheses §41](hypotheses.md)):
   applies to every provider and overrides both discovery and `model_catalog_url` (F114).
   For `m365/*` models, 225,000 for GPT-6.x and 450,000 for Claude make Codex compact before M365
   summarizes or drops turns (hypotheses §47). For the `(word)` models it takes 375,000 (`auto` and Claude),
-  388,000 (`gpt-6.2-sol`) and 650,000 (the other GPT ones, §78 F234). Name these after `--all` too
+  388,000 (`gpt-6.2-sol`) and 650,000 (the other GPT ones, §78 F234). The proxy's own catalog gives the
+  `(excel)` models 375,000 (`auto` and Claude) and 650,000 (the GPT ones). On `auto(excel)` and
+  `claude-sonnet-5.5(excel)` Codex then compacts before the agent's summary; whether it does on the
+  other `(excel)` models isn't known (§82 F254, H82f). Name these windows after `--all` too
   (`'m365/auto(word)=375000'`): the window that it takes from `/v1/models` is what one turn can hold.
 - **One provider for every model.** The app saves the model you last picked as `model` in
   `config.toml`, without its provider. With a second provider, picking one of its models breaks new
@@ -340,8 +349,8 @@ settings ([hypotheses §41](hypotheses.md)):
   sends them all, is `<namespace>__<name>` to the model and goes back in its namespace, and
   copilot-api's `m365/<id>` model names are read as `<id>`. Claude Code's `system` messages between
   turns go as user text ([F217](hypotheses.md)), its session id (`metadata.user_id`) keys the
-  conversation, and its effort is the Cowork/Code runtime's, the level that a `(word)` turn carries, or on
-  Chat the thinking level of a tone that has levels. `/v1/messages/count_tokens` estimates
+  conversation, and its effort is the Cowork/Code runtime's, the level that a `(word)` or `(excel)` turn
+  carries, or on Chat the thinking level of a tone that has levels. `/v1/messages/count_tokens` estimates
   (4 UTF-8 bytes a token, leaving out base64 images and documents, which go up as attachments), and
   `/v1/models` answers an `anthropic-version` request with Anthropic's
   list and Codex with its catalog. Neither endpoint keeps state of its own.
@@ -351,7 +360,7 @@ settings ([hypotheses §41](hypotheses.md)):
   user-agent's assistant-text errors are for clients behind a gateway, not these endpoints.
 - **Images in tool output reach the model.** An image a tool returns (Claude Code's `Read` of a PNG,
   Codex's `view_image`) goes up with the turn that carries the result, as a user's image does. That is the
-  `chat` backend: the agent runtime and Word's agent take no images.
+  `chat` backend: the agent runtime and the Office apps' agents (Word's agent, Excel's agent) take no images.
 - **No output cap.** Messages' `max_tokens` and Responses' `max_output_tokens` are accepted and not
   applied, like Chat Completions' `max_tokens`: M365 has no such setting. The proxy only marks an answer
   at Chat's ~12k-character ceiling as cut off (`stop_reason: max_tokens`, `status: incomplete`).

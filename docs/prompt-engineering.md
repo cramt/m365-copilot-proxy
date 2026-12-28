@@ -252,7 +252,8 @@ inherits Sonnet 5's relay, hyp §26) → `relay` — though on the bench relay_b
 third (3.35 → 2.20, 40/40, both paths, hyp §30); real pi decides, ~90 budget units. **Every other model keeps `baseline` byte-for-byte** (including
 `claude-sonnet-think-deeper`, unmeasured under relay), so no other GPT-5.x bench number moves, and
 `M365_FRAMING_*` still wins. On Word's Copilot agent every model (`(word)`) takes `relay_answer`
-(`defaultFramingOf` in `handler.ts`). Opus used to default to `minimal`, to spend less of its priority-access
+(`defaultFramingOf` in `handler.ts`), and so does every model of Excel's agent (`(excel)`, hyp §82 F255).
+Opus used to default to `minimal`, to spend less of its priority-access
 budget by sending a shorter prompt; that budget counts turns, not tokens (docs/hypotheses.md §24
 F55), so it saved nothing — see the Opus section below for why relay_batch replaced it.
 

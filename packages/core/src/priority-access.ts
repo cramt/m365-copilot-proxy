@@ -131,11 +131,13 @@ export function secondsUntilReset(
 // metered); in November a premium account's carry GPT-6.2 Sol's keys (below).
 
 /** A separately metered model's priority-access budget. The `word-` ones are the
- *  allowances of Word's Copilot agent (word-agent.ts). */
+ *  allowances of Word's Copilot agent (word-agent.ts), and the `excel-` ones
+ *  those of Excel's Copilot agent (excel-agent.ts). */
 export type MeteredBudget =
   | "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra"
   | "word-opus-5.5" | "word-opus" | "word-sonnet-5.5" | "word-gpt-6.1-sol" | "word-gpt-6.2-sol"
-  | "word-gpt-6.2-astra" | "word-gpt-6.3-astra" | "word-gpt-6.3-supernova";
+  | "word-gpt-6.2-astra" | "word-gpt-6.3-astra" | "word-gpt-6.3-supernova"
+  | "excel-opus-5.5" | "excel-opus" | "excel-sonnet-5.5" | "excel-gpt-6.1-sol" | "excel-gpt-6.2-sol";
 
 /** Where a budget sits in `throttling.metering`, and what to call it. */
 export interface MeteredBudgetKeys {
@@ -146,6 +148,8 @@ export interface MeteredBudgetKeys {
   weekly: string;
   /** The Office app whose agent counts turns on it, by its backend; absent for a budget of the `chat` backend's. */
   app?: string;
+  /** False for a budget whose keys no account's `throttling.metering` has been seen to have: no turn is ever sent to read them (metering.ts). */
+  inMap?: false;
 }
 
 /**
@@ -183,6 +187,16 @@ export interface MeteredBudgetKeys {
  *   the count of one of the two periods for the first five, and the proxy takes
  *   their counts from it (metering.ts); WORD_MODELS says which model counts on
  *   which.
+ * - Excel's agent (`…Excel`, §82 F250): counters apart from Word's counters and from
+ *   those of Chathub's models, and no account's map has been seen to have them
+ *   (`inMap: false`): the model contract has the count of one of an allowance's two
+ *   periods, and nothing has the other. On a premium account, for the day: Opus 5.5 40,
+ *   Sonnet 5.5 80, GPT-6.2 Sol 40, GPT-6.1 Sol 40, and 40 that the agent's IDs `Opus5`
+ *   and `Opus45` to `Opus48` share. Excel's session names the first four allowances'
+ *   units in its flights (`…AugLoop.DailyMeteringUnit.<model ID>`,
+ *   `…WeeklyMeteringUnit.<model ID>`), and the names here are those. None of its flights
+ *   names the unit of the fifth: its two names here are formed as the names of Word's keys
+ *   are (`ClaudeOpusQuery…Word`), and the proxy made them.
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
  * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
  * nothing where they were served: these three are here for `usage` and
@@ -202,6 +216,11 @@ export const METERED_BUDGETS: Readonly<Record<MeteredBudget, MeteredBudgetKeys>>
   "word-gpt-6.2-astra": { label: "Word GPT-6.2 Astra", usageKey: "word_gpt62astra", daily: "GPT62AstraQueryDailyWord", weekly: "GPT62AstraQueryWeeklyWord", app: "word" },
   "word-gpt-6.3-astra": { label: "Word GPT-6.3 Astra", usageKey: "word_gpt63astra", daily: "GPT63AstraQueryDailyWord", weekly: "GPT63AstraQueryWeeklyWord", app: "word" },
   "word-gpt-6.3-supernova": { label: "Word GPT-6.3 Supernova", usageKey: "word_gpt63supernova", daily: "GPT63SupernovaQueryDailyWord", weekly: "GPT63SupernovaQueryWeeklyWord", app: "word" },
+  "excel-opus-5.5": { label: "Excel Opus 5.5", usageKey: "excel_opus55", daily: "ClaudeOpus55QueryDailyExcel", weekly: "ClaudeOpus55QueryWeeklyExcel", app: "excel", inMap: false },
+  "excel-opus": { label: "Excel Opus 5", usageKey: "excel_opus", daily: "ClaudeOpusQueryDailyExcel", weekly: "ClaudeOpusQueryWeeklyExcel", app: "excel", inMap: false },
+  "excel-sonnet-5.5": { label: "Excel Sonnet 5.5", usageKey: "excel_sonnet55", daily: "ClaudeSonnet55DailyExcel", weekly: "ClaudeSonnet55WeeklyExcel", app: "excel", inMap: false },
+  "excel-gpt-6.1-sol": { label: "Excel GPT-6.1 Sol", usageKey: "excel_gpt61sol", daily: "GPT61SolQueryDailyExcel", weekly: "GPT61SolQueryWeeklyExcel", app: "excel", inMap: false },
+  "excel-gpt-6.2-sol": { label: "Excel GPT-6.2 Sol", usageKey: "excel_gpt62sol", daily: "GPT62SolQueryDailyExcel", weekly: "GPT62SolQueryWeeklyExcel", app: "excel", inMap: false },
 };
 
 /** `throttling.metering` as `{budget: remainingAllowance}`; null when absent or empty. */

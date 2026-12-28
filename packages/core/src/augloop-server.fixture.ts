@@ -206,13 +206,14 @@ export interface FakeTurn {
  * An Office app's agent on a fake AugLoop: it answers the permissions and model
  * contract signals, and each chat signal with the next of `turns`. `contract`
  * changes what the contract says of a model, by its ID; `reads` names the
- * function the agent asks the client to run before it answers.
+ * function the agent asks the client to run before it answers, and its
+ * arguments when it has any.
  */
 export function fakeOfficeAgent(
   fake: FakeAugLoop,
   turns: FakeTurn[],
   contract: Record<string, Json> = {},
-  reads: { namespace: string; functionName: string } = { namespace: "testapp", functionName: "read_document" },
+  reads: { namespace: string; functionName: string; argumentsJson?: string } = { namespace: "testapp", functionName: "read_document" },
 ) {
   const state = {
     /** The chat signals received, in order. */
@@ -303,7 +304,7 @@ export function fakeOfficeAgent(
       id: `call-${n}`,
       namespace: reads.namespace,
       functionName: reads.functionName,
-      argumentsJson: "{}",
+      argumentsJson: reads.argumentsJson ?? "{}",
       timeoutMs: 60_000,
       invokeMetadata: { conversationId, requestId },
       workflowExecutionCorrelation: { callerMessageId: `caller-${n}`, workflowExecutionId: `execution-${n}` },

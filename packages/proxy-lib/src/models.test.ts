@@ -51,6 +51,24 @@ describe("model input capabilities", () => {
     expect(runtimeCatalog).not.toHaveBeenCalled();
   });
 
+  it("lists Excel's models text-only with the ID their turns send and the window measured without the pane's Chat mode", async () => {
+    vi.stubEnv("M365_BACKENDS", "chat,excel");
+    const { data } = await buildModelsPayload();
+    expect(data.find((m) => m.id === "claude-opus-5.5(excel)")).toMatchObject({
+      context_window: 620_000,
+      x_m365_measured_window: 620_000,
+      input_modalities: ["text"],
+      x_m365_backend: "excel",
+      x_m365_model: "claude-opus-5.5",
+      x_m365_office_model: "ClaudeSlot6",
+      x_m365_uses_credits: false,
+    });
+    expect(data.find((m) => m.id === "gpt-6.2-sol(excel)")).toMatchObject({ context_window: 850_000, x_m365_office_model: "Gpt5Slot9" });
+    expect(data.find((m) => m.id === "auto(excel)")).toMatchObject({ context_window: 620_000, x_m365_office_model: "Auto" });
+    expect(data.find((m) => m.id === "claude-fable-5.1(excel)_credit")).toMatchObject({ x_m365_uses_credits: true, x_m365_office_model: "ClaudeSlot8" });
+    expect(data.some((m) => /\(word\)/.test(m.id))).toBe(false);
+  });
+
   it("uses the resolved backend when an alias defaults to Cowork", async () => {
     vi.stubEnv("M365_BACKENDS", "chat,cowork,code");
     vi.stubEnv("M365_DEFAULT_BACKEND", "cowork");
