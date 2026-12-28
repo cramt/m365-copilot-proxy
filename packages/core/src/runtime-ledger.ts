@@ -17,30 +17,30 @@ const INVALID_WRITTEN = -1;
 /** Where this process's pid is valid. */
 const HERE = pidSpace();
 
-/** A conversation a proxy opened on the agent runtime (Cowork or Code). */
-export interface LedgerEntry {
-  /** The runtime's session key: a UUID (Cowork) or `code-<uuid>` (Code). */
+/** A conversation a proxy opened on the agent runtime (Cowork or Code), or one with an Office app's agent (`mode` is the app's backend, for example `word`). */
+export interface LedgerEntry<M extends string = "cowork" | "code"> {
+  /** The runtime's session key: a UUID (Cowork) or `code-<uuid>` (Code). For an Office app's agent, the server's conversation ID. */
   session: string;
-  mode: "cowork" | "code";
+  mode: M;
   /** When the proxy opened it (ms). */
   at: number;
 }
 
 /** What a process's file holds. */
-interface LedgerFile {
+interface LedgerFile<M extends string> {
   /** Where the process's pid is valid. */
   where?: string;
   /** When the process last wrote the file (ms). */
   written?: number;
-  conversations: LedgerEntry[];
+  conversations: LedgerEntry<M>[];
 }
 
-interface Candidate {
+interface Candidate<M extends string> {
   /** Omitted when the file's process is already confirmed dead by pid. */
   written?: number;
   /** True for `<pid>-<uuid>.json`, false for legacy `<pid>.json`. */
   hasUuid: boolean;
-  conversations: LedgerEntry[];
+  conversations: LedgerEntry<M>[];
 }
 
 /**
@@ -49,6 +49,10 @@ interface Candidate {
  * user's Copilot sidebar until it's deleted, and a proxy deletes the ones it
  * leaves (AetherSession.discard); a proxy that's stopped or restarted can't, so
  * the next one deletes them from its files (aether.ts `trackRuntimeConversations`).
+ * office-agent.ts's `trackOfficeAgentChats` keeps a list of the same kind, in a
+ * directory of its own, of the conversations with the Office apps' agents whose
+ * chats are in the user's Copilot history until the process deletes them: `modes`
+ * names the entries a list holds, and `what` names them in the log.
  *
  * The pid shows whether a file's process still runs only where that pid is valid.
  * It shows nothing for a proxy in another container, nor for one that had this
@@ -56,9 +60,9 @@ interface Candidate {
  * process writes its file again every minute while it has conversations open, and
  * such a file is a leftover once nobody has written it for five minutes.
  */
-export class RuntimeLedger {
+export class RuntimeLedger<M extends string = "cowork" | "code"> {
   private readonly file: string;
-  private readonly open = new Map<string, LedgerEntry>();
+  private readonly open = new Map<string, LedgerEntry<M>>();
   private rewrite: ReturnType<typeof setTimeout> | undefined;
   private written = 0;
   private stopped = false;
@@ -67,11 +71,13 @@ export class RuntimeLedger {
   constructor(
     readonly dir: string = DEFAULT_LEDGER_DIR,
     private readonly pid: number = process.pid,
+    private readonly modes: readonly string[] = ["cowork", "code"],
+    private readonly what: string = "agent runtime conversations",
   ) {
     this.file = join(dir, `${pid}-${randomUUID()}.json`);
   }
 
-  add(entry: LedgerEntry): void {
+  add(entry: LedgerEntry<M>): void {
     if (this.open.has(entry.session)) return;
     this.open.set(entry.session, entry);
     this.save();
@@ -93,12 +99,12 @@ export class RuntimeLedger {
    * The conversations of processes confirmed dead by pid right now; their files are removed.
    * Does not wait for files from other PID namespaces or with this process's own pid.
    */
-  takeImmediateLeftovers(): LedgerEntry[] {
+  takeImmediateLeftovers(): LedgerEntry<M>[] {
     if (this.stopped) return [];
-    const out: LedgerEntry[] = [];
+    const out: LedgerEntry<M>[] = [];
     for (const [file, { written, conversations }] of this.others()) {
       if (written !== undefined) continue;
-      if (claim(file)) out.push(...conversations);
+      if (claim(file, this.what)) out.push(...conversations);
     }
     return out;
   }
@@ -107,7 +113,7 @@ export class RuntimeLedger {
    * The conversations of processes no longer running; their files are removed.
    * Takes five minutes when there's a file whose pid shows nothing.
    */
-  async takeLeftovers(): Promise<LedgerEntry[]> {
+  async takeLeftovers(): Promise<LedgerEntry<M>[]> {
     if (this.stopped) return [];
     const before = this.others();
     if ([...before.values()].some(({ written }) => written !== undefined)) {
@@ -119,17 +125,17 @@ export class RuntimeLedger {
       if (this.stopped) return [];
     }
     const after = this.others();
-    const out: LedgerEntry[] = [];
+    const out: LedgerEntry<M>[] = [];
     const seen = new Set<string>();
     for (const [file, { written, conversations }] of after) {
       if (before.get(file)?.written !== written) continue;
       seen.add(file);
-      if (claim(file)) out.push(...conversations);
+      if (claim(file, this.what)) out.push(...conversations);
     }
     // A `<pid>-<uuid>.json` file already confirmed dead by pid in `before` stays dead even if its pid was reused during the wait.
     for (const [file, { written, hasUuid, conversations }] of before) {
       if (written !== undefined || !hasUuid || seen.has(file)) continue;
-      if (claim(file)) out.push(...conversations);
+      if (claim(file, this.what)) out.push(...conversations);
     }
     return out;
   }
@@ -138,8 +144,8 @@ export class RuntimeLedger {
    * The files of other processes, except those whose pid shows that the process
    * runs. `written` is left out where the pid shows that it has ended.
    */
-  private others(): Map<string, Candidate> {
-    const out = new Map<string, Candidate>();
+  private others(): Map<string, Candidate<M>> {
+    const out = new Map<string, Candidate<M>>();
     let names: string[];
     try {
       names = readdirSync(this.dir);
@@ -171,13 +177,13 @@ export class RuntimeLedger {
    * read failures never delete a live file; corrupt JSON in `<pid>-<uuid>.json` uses INVALID_WRITTEN so it waits five
    * minutes before removal.
    */
-  private read(file: string, hasUuid: boolean): LedgerFile | null {
+  private read(file: string, hasUuid: boolean): LedgerFile<M> | null {
     let raw: string;
     try {
       raw = readFileSync(file, "utf8");
     } catch (err: any) {
       if (err?.code !== "ENOENT") {
-        log.info(`Unreadable list of agent runtime conversations ${file}: ${err?.message ?? err}`);
+        log.info(`Unreadable list of ${this.what} ${file}: ${err?.message ?? err}`);
       }
       return null;
     }
@@ -188,10 +194,10 @@ export class RuntimeLedger {
       }
       const where = typeof parsed.where === "string" ? parsed.where : undefined;
       const written = typeof parsed.written === "number" && Number.isFinite(parsed.written) ? parsed.written : undefined;
-      const conversations = Array.isArray(parsed.conversations) ? parsed.conversations.filter(isEntry) : [];
+      const conversations = Array.isArray(parsed.conversations) ? parsed.conversations.filter((e: unknown): e is LedgerEntry<M> => isEntry(e, this.modes)) : [];
       return { where, written: written ?? (hasUuid ? INVALID_WRITTEN : undefined), conversations };
     } catch (err: any) {
-      log.info(`Unreadable list of agent runtime conversations ${file}: ${err?.message ?? err}`);
+      log.info(`Unreadable list of ${this.what} ${file}: ${err?.message ?? err}`);
       return hasUuid ? { written: INVALID_WRITTEN, conversations: [] } : { where: HERE, conversations: [] };
     }
   }
@@ -219,7 +225,7 @@ export class RuntimeLedger {
         throw err;
       }
     } catch (err: any) {
-      log.info(`Couldn't record the agent runtime's conversations in ${this.file}: ${err?.message ?? err}`);
+      log.info(`Couldn't record the ${this.what} in ${this.file}: ${err?.message ?? err}`);
     }
   }
 
@@ -238,19 +244,19 @@ export class RuntimeLedger {
   }
 }
 
-function isEntry(value: unknown): value is LedgerEntry {
-  const e = value as LedgerEntry;
-  return !!e && typeof e.session === "string" && (e.mode === "cowork" || e.mode === "code") && typeof e.at === "number";
+function isEntry(value: unknown, modes: readonly string[]): boolean {
+  const e = value as LedgerEntry<string>;
+  return !!e && typeof e.session === "string" && modes.includes(e.mode) && typeof e.at === "number";
 }
 
 /** Remove a leftover file to claim it; false if another process already removed it or removal fails. */
-function claim(file: string): boolean {
+function claim(file: string, what: string): boolean {
   try {
     unlinkSync(file);
     return true;
   } catch (err: any) {
     if (err?.code !== "ENOENT") {
-      log.info(`Couldn't remove leftover list of agent runtime conversations ${file}: ${err?.message ?? err}`);
+      log.info(`Couldn't remove leftover list of ${what} ${file}: ${err?.message ?? err}`);
     }
     return false;
   }

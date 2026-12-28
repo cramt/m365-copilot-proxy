@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { defaultBackend, envFlag, resolveModelRoute, thinkingLevelsForModel } from "@m365-copilot/core";
+import { defaultBackend, envFlag, officeAgentFor, officeAgentModelFor, resolveModelRoute, thinkingLevelsForModel } from "@m365-copilot/core";
 import { z } from "zod/v4";
 import { chatEvents, estimateTokens, gatewayModelId, randomId, sseFrame, type ChatUsage } from "./chat-events.js";
 import { handleChatCompletion, type SessionPool } from "./handler.js";
@@ -415,18 +415,23 @@ function codexInstructions(): string {
 }
 
 /** The window Codex compacts against: what M365 keeps of a conversation whole (hypotheses §47), not
- *  the advertised 1M. A Chat ID's measured window (`_272k`) is what one turn reads, so it only caps
- *  that; the agent runtime (Cowork, Code) keeps the history itself, so its measured window stands. */
-function codexWindow(id: string, runtime: boolean, measured?: number): number {
+ *  the advertised 1M. A Chat ID's measured window (`_272k`) is what one turn reads, and so is that of an
+ *  Office app's model, so it only caps that; the agent runtime (Cowork, Code) keeps the history itself, so
+ *  its measured window stands. An Office app's agent puts a summary in place of a conversation that is
+ *  longer than about 1.7M characters of code and text on Auto, 1.6M to 2.0M on Sonnet 5.5 and 3.1M on
+ *  GPT-6.1 Sol, the entries measured that far, and sooner when the text is denser (§78 F234). Codex adds up
+ *  the proxy's estimates, 4 UTF-8 bytes a token (usage.ts), and compacts at 90%: here at 1.35M and 2.34M. */
+function codexWindow(id: string, runtime: boolean, measured?: number, officeFamily?: "Claude" | "GPT"): number {
   const fixed = Number(process.env.M365_CODEX_CONTEXT_WINDOW);
   if (fixed > 0) return fixed;
   if (runtime && measured && measured > 0) return measured;
-  const kept = /claude/i.test(id) ? 450_000 : 225_000;
+  const kept = officeFamily ? (officeFamily === "GPT" ? 650_000 : 375_000) : /claude/i.test(id) ? 450_000 : 225_000;
   return measured && measured > 0 ? Math.min(kept, measured) : kept;
 }
 
-/** Efforts a Codex user can pick: the agent runtime also takes xhigh and max (core aether.ts), and so does
- *  a Chat tone with thinking levels (core copilot.ts); Chat ignores an effort for the other tones. */
+/** Efforts a Codex user can pick: the agent runtime also takes xhigh and max (core aether.ts), and so do
+ *  an Office app's agent (core office-agent.ts) and a Chat tone with thinking levels (core copilot.ts);
+ *  Chat ignores an effort for the other tones. */
 const CHAT_EFFORTS = ["low", "medium", "high"];
 const RUNTIME_EFFORTS = [...CHAT_EFFORTS, "xhigh", "max"];
 
@@ -437,9 +442,14 @@ export function codexModelEntry(
 ): Record<string, unknown> {
   const instructions = opts.instructions ?? codexInstructions();
   const runtime = opts.backend === "cowork" || opts.backend === "code";
-  const window = codexWindow(id, runtime, opts.measured);
-  const levels = runtime ? [] : thinkingLevelsForModel(opts.model ?? id);
-  const efforts = runtime ? RUNTIME_EFFORTS : levels.length ? levels : CHAT_EFFORTS;
+  const officeApp = opts.backend ? officeAgentFor(opts.backend) : undefined;
+  // An ID without a backend is listed without its measured window (M365_DEFAULT_BACKEND can send it to the app's agent).
+  const officeModel = officeApp && officeAgentModelFor(officeApp, opts.model ?? id);
+  const window = codexWindow(id, runtime, opts.measured ?? officeModel?.window, officeModel?.family);
+  const chat = !runtime && officeApp === undefined;
+  // An Office app's models carry the names of the `chat` backend's, whose thinking levels aren't theirs.
+  const levels = chat ? thinkingLevelsForModel(opts.model ?? id) : [];
+  const efforts = !chat ? RUNTIME_EFFORTS : levels.length ? levels : CHAT_EFFORTS;
   return {
     slug: id,
     display_name: id,
@@ -467,8 +477,8 @@ export function codexModelEntry(
     // One tool call per turn unless M365_ALLOW_MULTI_TOOL: say so, and Codex asks for one at a time.
     supports_parallel_tool_calls: envFlag("M365_ALLOW_MULTI_TOOL"),
     supports_image_detail_original: false,
-    // What /v1/models says (Chat takes images, the agent runtime's turns don't yet), else by backend.
-    input_modalities: opts.inputModalities ?? (runtime ? ["text"] : ["text", "image"]),
+    // What /v1/models says (Chat takes images, the agent runtime and an Office app's agent don't), else by backend.
+    input_modalities: opts.inputModalities ?? (chat ? ["text", "image"] : ["text"]),
     context_window: window,
     max_context_window: window,
     auto_compact_token_limit: null,

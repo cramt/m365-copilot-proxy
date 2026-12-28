@@ -3,61 +3,77 @@
 // The final item of every Chathub turn under the paid scenario (`OfficeWebPaidCopilot` + `Premium`)
 // carries `throttling.metering`, a map of `{<key>: {remainingAllowance: n}}` (API doc §5, priority
 // access). StreamHub turns carry no such map (API doc §13), so this script always uses Chathub. It
-// sends one turn, agent-less, on a tone that no budget counts (`Magic`, the web client's "Auto",
+// sends one turn, agent-less, on a tone that no model answers (`Grok_Auto`, core's METERING_ROUTE,
 // unless --tone names another), and prints three parts, a blank line apart:
 //
 // 1. Whose map it is (the token's `upn`), when it was read, and the turn it came from, with the
 //    service version the turn's result names:
 //
-//      Chathub metering for user@contoso.com, read 2026-11-28T04:11:21.641Z
-//      from a Magic turn on OfficeWebPaidCopilot (service 1.0.03611.67938)
+//      Chathub metering for user@contoso.com, read 2026-12-22T03:03:11.641Z
+//      from a Grok_Auto turn on OfficeWebPaidCopilot (service 1.0.03640.75410)
 //
-// 2. The budgets in METERED_BUDGETS (priority-access.ts) as a table: each budget's daily and weekly
-//    allowance left and the keys they are read from, "-" for a key the map doesn't have:
+// 2. The budgets in METERED_BUDGETS (priority-access.ts) that the map has as a table: each one's
+//    daily and weekly allowance left and the keys they are read from, "-" for a key of the two that
+//    the map doesn't have. A budget with neither key in the map is left out: accounts differ in the
+//    models they have an allowance of. The `Word` ones are those of Word's Copilot agent:
 //
-//      Budget       Daily  Weekly  Keys (daily / weekly)
-//      Opus            40      61  ClaudeOpusQueryDaily / ClaudeOpusQuery75
-//      Sonnet 5.5      80     147  ClaudeSonnet55QueryDaily / ClaudeSonnet55QueryWeekly
-//      GPT-6.1 Sol     40      75  GPT61SolQueryDaily / GPT61SolQueryWeekly
-//      GPT-6.2 Sol     40      72  GPT62SolQueryDaily / GPT62SolQueryWeekly
+//      Budget            Daily  Weekly  Keys (daily / weekly)
+//      Opus                 40      74  ClaudeOpusQueryDaily / ClaudeOpusQuery75
+//      Sonnet 5.5           80     150  ClaudeSonnet55QueryDaily / ClaudeSonnet55QueryWeekly
+//      Word Opus 5.5        38      44  ClaudeOpus55QueryDailyWord / ClaudeOpus55QueryWeeklyWord
+//      Word Opus 5, 4.8     40      44  ClaudeOpusQueryDailyWord / ClaudeOpusQueryWeeklyWord
 //
 // 3. Every other key in the map, sorted by name, one line each, indented two spaces: the key, then
 //    its allowance left, right-aligned in a column of its own, four spaces after the widest key:
 //
 //      Other keys (no budget in METERED_BUDGETS)
-//        ClaudeOpus55QueryDailyWord      40
-//        ClaudeOpus55QueryWeeklyWord     75
-//        ClaudeOpusQuery                100
+//        ClaudeOpusQuery       100
+//        ClaudeOpusQueryDev      5
+//        DeepResearch          100
 //
 // An entry that holds anything but a number in `remainingAllowance` is printed as JSON. The map is
 // read after the turn, so with a tone that a budget counts, that budget shows one less than it had
-// before the turn. A turn that doesn't end `Success` is reported on stderr, with its result's value,
-// error code and message, or the connection's error; when it carried no map, the script exits 1.
+// before the turn. No model answers the default tone: M365 refuses the turn itself, and that is no
+// failure here when the turn carries the map. Any other turn that doesn't end `Success`, a throttled
+// one among them, is reported on stderr, with its result's value, error code and message, or the
+// connection's error. When the turn carried no map, the script exits 1: with `--tone Magic` it sends
+// a turn that a model answers.
 //
 // Usage (inside `nix develop`, from the repository root):
 //   node scripts/metering.mjs [--tone <tone>]
 //
-// Cost: one Chathub turn, which lowered no allowance on 2026-11-28 (hypotheses §65 F184). On a
-// premium account `Magic` answered, and the map was the same before and after (3 of 3). On a
-// non-premium account it left `TotalTurnUsageDaily`, the account's daily turns left, unchanged (2 of
-// 2; the one reply recorded was empty), so there the script reads it without spending one.
+// Cost: one Chathub turn of about 2 s, which counts towards the account's throttle like any other. It
+// lowers no allowance: 109 in a row on a premium account left all 26 keys of its map as they were, and
+// 3 on a non-premium account all 61 of its, `TotalTurnUsageDaily` (its turns left today) among them
+// (2026-12-22, hypotheses §78 F237). Word's model contract has the lower of a Word model's two counts
+// without a turn: `node scripts/office-agent-probe.mjs --contract` prints them for the models of Word's
+// picker, and with `claude-opus-5` behind it for Opus 5 and 4.8 too (§78 F239).
+//
+// The turn and the account's turn budget (core turn-budget.ts):
+// - With M365_AVOID_THROTTLING=1 the turn waits until the budget has room for it, as a turn of the
+//   proxy does, and the script says on stderr how long that is. When it is longer than the proxy lets
+//   a request wait (M365_BUDGET_MAX_WAIT_MIN, 15 minutes; a throttle that still holds, usually), no
+//   turn is sent and the script exits 75.
+// - With M365_DEBUG=1 the turn is written to the debug log as the proxy writes its own, so a proxy or
+//   a bench on the same account counts it. Without it they don't see it.
 
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { METERED_BUDGETS, decodeJwt, getToken } from "../packages/core/dist/index.mjs";
+import { METERED_BUDGETS, METERING_ROUTE, createLogger, decodeJwt, getToken } from "../packages/core/dist/index.mjs";
 import { oneTurn } from "./_probe-chat.mjs";
+import { EXIT_HELD, turnMayGo } from "./_turn-budget.mjs";
 
-/** The paid scenario, and the licence type it is sent with. */
-export const SCENARIO = "OfficeWebPaidCopilot";
-export const LICENSE_TYPE = "Premium";
-
-/** A tone that no budget counts. */
-export const DEFAULT_TONE = "Magic";
+/** The paid scenario, the licence type it is sent with, and the tone that no model answers there. */
+export const { scenario: SCENARIO, licenseType: LICENSE_TYPE, tone: DEFAULT_TONE } = METERING_ROUTE;
 
 const PROMPT = "Reply with exactly the single word: pong";
 
 const USAGE = "Usage: node scripts/metering.mjs [--tone <tone>]";
+
+// The turn budget counts the turns in the debug logs by the lines that core's session writes for each
+// one. This turn doesn't go through that session, so the same lines are written here.
+const sessionLog = createLogger("session");
 
 /**
  * What a metering entry holds: its `remainingAllowance` when that is a number and the entry holds
@@ -80,9 +96,12 @@ export function readMetering(raw) {
   return entries.length ? new Map(entries.map(([key, entry]) => [key, allowanceOf(entry)])) : null;
 }
 
-/** One row per budget, in the order `budgets` lists them: its label, its two keys and their values. */
+/**
+ * One row per budget that the map has a key of, in the order `budgets` lists them: its label, its two
+ * keys and their values.
+ */
 export function budgetRows(metering, budgets = METERED_BUDGETS) {
-  return Object.values(budgets).map(({ label, daily, weekly }) => ({
+  return Object.values(budgets).filter(({ daily, weekly }) => metering.has(daily) || metering.has(weekly)).map(({ label, daily, weekly }) => ({
     label,
     dailyKey: daily,
     weeklyKey: weekly,
@@ -147,6 +166,15 @@ export function failureOf(turn) {
   return message ? `${what}: ${message}` : what;
 }
 
+/**
+ * What to report of a turn on `tone`: how it failed (failureOf), or null when it ended as it should.
+ * A turn on DEFAULT_TONE should end in M365's own refusal, which comes from `BotConnection`.
+ */
+export function reportOf(turn, tone) {
+  const refused = tone === DEFAULT_TONE && turn.contentOrigin === "BotConnection" && turn.result?.value !== "Throttled";
+  return refused && !turn.error ? null : failureOf(turn);
+}
+
 function parseOptions(argv) {
   try {
     return parseArgs({ args: argv, options: { tone: { type: "string", default: DEFAULT_TONE } } }).values;
@@ -157,16 +185,23 @@ function parseOptions(argv) {
 
 async function main() {
   const { tone } = parseOptions(process.argv.slice(2));
+  if (!(await turnMayGo())) {
+    process.exitCode = EXIT_HELD;
+    return;
+  }
   const token = await getToken();
   const claims = decodeJwt(token);
+  sessionLog.info(`Chat turn 0: model=${tone}, isFirst=true, text=${JSON.stringify(PROMPT)}`);
   const r = await oneTurn({
     token, claims, agentId: null, text: PROMPT,
     transport: "chathub", scenario: SCENARIO, licenseType: LICENSE_TYPE, tone,
   });
+  if (r.result?.value === "Throttled") sessionLog.info(`Turn result: Throttled${r.result.errorCode ? ` (${r.result.errorCode})` : ""}`);
   const readAt = new Date().toISOString();
-  const failure = failureOf(r);
-  if (failure) console.error(`The ${tone} turn on ${SCENARIO} did not succeed: ${failure}`);
   const metering = readMetering(r.throttle?.metering);
+  // Without a map M365's refusal is reported too, since it says why there is none.
+  const failure = metering ? reportOf(r, tone) : failureOf(r);
+  if (failure) console.error(`The ${tone} turn on ${SCENARIO} did not succeed: ${failure}`);
   if (!metering) throw new Error("The turn carried no metering map");
   const account = claims.upn ?? claims.unique_name ?? claims.oid;
   console.log([

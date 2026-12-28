@@ -3,6 +3,8 @@ import {
   activePriorityAccessExhaustion,
   couldBePriorityAccessPrefix,
   DAILY_TURN_LIMIT_KEY,
+  exhaustionOfAllowance,
+  METERED_BUDGETS,
   notePriorityAccessExhausted,
   meteredAllowance,
   parseMetering,
@@ -174,12 +176,58 @@ describe("parseMetering / meteredAllowance", () => {
     expect(meteredAllowance(parseMetering(METERING), "gpt-6.3-astra")).toBeNull();
   });
 
+  it("picks out the allowances of Word's agent, each apart from the `chat` backend's of the same model (§78 F229)", () => {
+    // The `…Word` keys of a premium account's map on 2026-12-22.
+    const m = parseMetering(Object.fromEntries(Object.entries({
+      ClaudeOpusQueryDaily: 40, ClaudeOpusQuery75: 74,
+      ClaudeOpus55QueryDailyWord: 38, ClaudeOpus55QueryWeeklyWord: 44,
+      ClaudeOpusQueryDailyWord: 40, ClaudeOpusQueryWeeklyWord: 44,
+      ClaudeSonnet55DailyWord: 78, ClaudeSonnet55WeeklyWord: 98,
+      GPT61SolQueryDailyWord: 40, GPT61SolQueryWeeklyWord: 73,
+      GPT62SolQueryDailyWord: 37, GPT62SolQueryWeeklyWord: 32,
+    }).map(([k, n]) => [k, { remainingAllowance: n }])))!;
+    expect(meteredAllowance(m, "opus")).toEqual({ daily: 40, weekly: 74 });
+    expect(meteredAllowance(m, "word-opus-5.5")).toEqual({ daily: 38, weekly: 44 });
+    expect(meteredAllowance(m, "word-opus")).toEqual({ daily: 40, weekly: 44 });
+    expect(meteredAllowance(m, "word-sonnet-5.5")).toEqual({ daily: 78, weekly: 98 });
+    expect(meteredAllowance(m, "word-gpt-6.1-sol")).toEqual({ daily: 40, weekly: 73 });
+    expect(meteredAllowance(m, "word-gpt-6.2-sol")).toEqual({ daily: 37, weekly: 32 });
+    // The keys that only some accounts' maps have.
+    for (const b of ["word-gpt-6.2-astra", "word-gpt-6.3-astra", "word-gpt-6.3-supernova"] as const) expect(meteredAllowance(m, b), b).toBeNull();
+    const other = { GPT62AstraQueryDailyWord: 0, GPT62AstraQueryWeeklyWord: 0, GPT63AstraQueryDailyWord: 0, GPT63AstraQueryWeeklyWord: 0, GPT63SupernovaQueryDailyWord: 0, GPT63SupernovaQueryWeeklyWord: 0 };
+    for (const b of ["word-gpt-6.2-astra", "word-gpt-6.3-astra", "word-gpt-6.3-supernova"] as const) expect(meteredAllowance(other, b), b).toEqual({ daily: 0, weekly: 0 });
+  });
+
+  it("gives every budget keys and a usage name of its own", () => {
+    const all = Object.values(METERED_BUDGETS);
+    expect(new Set(all.flatMap((b) => [b.daily, b.weekly])).size).toBe(all.length * 2);
+    expect(new Set(all.map((b) => b.usageKey)).size).toBe(all.length);
+    expect(new Set(all.map((b) => b.label)).size).toBe(all.length);
+    // The `…Word` keys, and no other, belong to Word's agent.
+    for (const b of all) expect([b.daily, b.weekly].every((k) => k.endsWith("Word")), b.label).toBe(b.app === "word");
+  });
+
   it("returns null when there is nothing to read (included scenario: no metering)", () => {
     expect(parseMetering(undefined)).toBeNull();
     expect(parseMetering({})).toBeNull();
     expect(parseMetering({ X: { remainingAllowance: "3" } })).toBeNull();
     expect(meteredAllowance(null, "opus")).toBeNull();
     expect(meteredAllowance({ DeepResearch: 100 }, "opus")).toBeNull();
+  });
+});
+
+describe("exhaustionOfAllowance (a budget's two counts)", () => {
+  it("is used up for the day or for the week when that count alone is 0", () => {
+    expect(exhaustionOfAllowance("word-opus-5.5", { daily: 0, weekly: 12 }, WED)).toMatchObject({ window: "day", resetsAt: new Date("2026-09-17T00:00:00.000Z") });
+    expect(exhaustionOfAllowance("word-opus-5.5", { daily: 40, weekly: 0 }, WED)).toMatchObject({ window: "week", resetsAt: new Date("2026-09-21T00:00:00.000Z") });
+    expect(exhaustionOfAllowance("word-opus-5.5", { daily: 0, weekly: 12 }, WED)!.message).toContain("ClaudeOpus55QueryDailyWord is 0");
+  });
+
+  it("says nothing when turns are left, when a count is missing, or when both are 0", () => {
+    // Both at 0 is an account without an allowance of the model, or one that uses up both at once: the server says which.
+    for (const left of [{ daily: 3, weekly: 12 }, { daily: 3 }, { weekly: 12 }, { daily: 0 }, { weekly: 0 }, { daily: 0, weekly: 0 }, null]) {
+      expect(exhaustionOfAllowance("word-opus-5.5", left, WED), JSON.stringify(left)).toBeNull();
+    }
   });
 });
 

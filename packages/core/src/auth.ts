@@ -164,7 +164,7 @@ const BROWSER_PROFILE_DIR = resolveFile("M365_BROWSER_PROFILE", "browser-profile
 // ask a Linux browser for it (the device shows as "Unregistered" on Linux, and a policy
 // that requires a registered device refuses the sign-in), so that sign-in needs a macOS
 // or Windows M365_LOGIN_UA.
-const LOGIN_USER_AGENT =
+export const LOGIN_USER_AGENT =
   process.env.M365_LOGIN_UA ??
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
 

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { untilAborted } from "./abort.js";
 import { getTokenForScope } from "./auth.js";
 import { runtimeModelFor } from "./backends.js";
 import { envFlag } from "./env-flags.js";
@@ -243,19 +244,6 @@ function catalogModels(getToken: () => Promise<string>): Promise<CatalogModel[] 
   })();
   catalog = entry;
   return entry.models;
-}
-
-/** `promise`, or a rejection with the abort once `signal` aborts first; the promise itself runs on. */
-function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  const abortError = () => signal.reason ?? new DOMException("Aborted", "AbortError");
-  if (signal.aborted) return Promise.reject(abortError());
-  let onAbort = () => {};
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(abortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
 /**

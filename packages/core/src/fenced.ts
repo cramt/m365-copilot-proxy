@@ -829,6 +829,7 @@ const TRANSCRIPT_STYLES: Record<string, TranscriptStyle> = {
   terse_user: USER_VOICE_STYLE,
   relay: USER_VOICE_STYLE,
   relay_batch: USER_VOICE_STYLE,
+  relay_answer: USER_VOICE_STYLE,
 };
 export function transcriptStyleForVariant(variant: string): TranscriptStyle {
   return TRANSCRIPT_STYLES[variant] ?? SYSTEM_STYLE;
@@ -851,21 +852,34 @@ function narrationAsk(): "sentence" | "comment" | null {
   return mode === "sentence" || mode === "comment" ? mode : null;
 }
 
-/** The relays' request for a block: `what` names it ("a single ```bash block"), and
- *  M365_NARRATE adds the sentence or comment to say beside it — only for a shell block
- *  (`shell`), the one a comment can open. The sentence is asked for in the first
- *  person: asked what it was "about to do", after a failed run the model told the
- *  user to run the block in their own PowerShell window (3 of 3, §64 F183). */
+/** What `relay`, `relay_batch` and `relay_answer` ask a reply to be: `what` names the
+ *  block ("a single ```bash block"), and M365_NARRATE adds the sentence or comment to
+ *  say beside it — only for a shell block (`shell`), the one a comment can open. The
+ *  sentence is asked for in the first person: asked what it was "about to do", after a
+ *  failed run the model told the user to run the block in their own PowerShell window
+ *  (3 of 3, §64 F183). */
 function blockRequest(what: string, shell: boolean): string {
   const others = "(or one of the other tool blocks below)";
   switch (shell ? narrationAsk() : null) {
     case "sentence":
-      return `reply with one short sentence in the first person about your next step ("I'll …"), then ${what} ${others}`;
+      return `one short sentence in the first person about your next step ("I'll …"), then ${what} ${others}`;
     case "comment":
-      return `reply with just ${what} ${others}, opening it with a one-line # comment that says what it does`;
+      return `just ${what} ${others}, opening it with a one-line # comment that says what it does`;
     default:
-      return `reply with just ${what} ${others}`;
+      return `just ${what} ${others}`;
   }
+}
+
+/** The note of `relay_batch` and `relay_answer`: `ask` is how it asks for a block, and
+ *  `end` how a reply without one is asked for. It asks for a script, so without a shell
+ *  tool it is `relay`'s note. */
+function batchNote(tools: ToolDef[], ask: string, end: string): string {
+  if (!findShellTool(tools)) return FRAMING_VARIANTS.relay(tools);
+  return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
+
+${ask} I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. Each round trip takes me a while, so put as much as you can into one block: a script can look at the files, make the change and check the result all at once. The files the task mentions are already there. ${end}
+
+${toolsBlock(tools)}`;
 }
 
 /** Shared `<tools>` definition block — identical across every framing variant so
@@ -1201,7 +1215,7 @@ ${toolsBlock(tools)}`;
     const lang = findShellTool(tools) ? "bash" : "<tool_name>";
     return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal, one command at a time. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
 
-Each time you want something run or looked at, ${blockRequest(`the command in a single \`\`\`${lang} block`, lang === "bash")}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. The files the task mentions are already there, so it's best to start by looking at them. When the task is complete, tell me in a sentence instead of sending a block.
+Each time you want something run or looked at, reply with ${blockRequest(`the command in a single \`\`\`${lang} block`, lang === "bash")}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. The files the task mentions are already there, so it's best to start by looking at them. When the task is complete, tell me in a sentence instead of sending a block.
 
 ${toolsBlock(tools)}`;
   },
@@ -1216,12 +1230,21 @@ ${toolsBlock(tools)}`;
   // had no tools but its own sandbox ones — 3/7 shell-less checks, relay 6/6
   // (§25 H25b).
   relay_batch(tools) {
-    if (!findShellTool(tools)) return FRAMING_VARIANTS.relay(tools);
-    return `Before the task, a note on how we'll work: I'd like you to guide me through this from my terminal. Please don't use your own sandbox tools (${BUILT_IN_SANDBOX}) — that's a separate cloud machine (${SANDBOX_PATHS}) and my project isn't on it.
+    return batchNote(tools, `Each time you want something run, reply with ${blockRequest("a single ```bash block", true)}.`,
+      "When the task is complete, tell me in a sentence instead of sending a block.");
+  },
 
-Each time you want something run, ${blockRequest("a single ```bash block", true)}. I'll run it in my project directory right away and paste the real output back to you as a <tool_response>. Each round trip takes me a while, so put as much as you can into one block: a script can look at the files, make the change and check the result all at once. The files the task mentions are already there. When the task is complete, tell me in a sentence instead of sending a block.
-
-${toolsBlock(tools)}`;
+  // relay_batch with the block as the answer to each of the user's messages, and
+  // not as what to reply with when a command is wanted. The default on Word's
+  // Copilot agent (defaultFramingOf in the handler). Under relay_batch its GPT-5.6,
+  // GPT-6.2 Sol and, on a non-premium account, Auto wrote the whole block into their
+  // reasoning in 8 of 99 turns and ended them with an empty reply, and 8 replies of
+  // 11 on its Auto, GPT-5.6, Sonnet 5.5 and Opus 5.5 were a call that runs a command
+  // which the user had only asked to read (docs §78 F240). Without the last
+  // sentence, a request for a commit message got a `printf` of one.
+  relay_answer(tools) {
+    return batchNote(tools, `Your answer to each of my messages is ${blockRequest("a single ```bash block", true)}: what I should run next.`,
+      "Once the output shows that the task is complete, your answer is one sentence that says so, with no block. And when I only ask you for words (an explanation, an opinion, a text, a command that I only want to read), your answer is just those words, with no block.");
   },
 };
 

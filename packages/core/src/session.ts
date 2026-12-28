@@ -19,11 +19,13 @@ import {
   decodeJwt,
   getToneForModel,
   getTurnRouting,
+  METERING_ROUTE,
   thinkingLevelFor,
   toneUsesWebSearch,
   workIqEnabled,
   type CopilotStream,
   type CapturedImage,
+  type TurnRoute,
 } from "./copilot.js";
 import {
   parseActionConfirmation,
@@ -33,6 +35,7 @@ import {
 } from "./native-actions.js";
 import { createLogger, trunc, FRAME_DIR } from "./log.js";
 import { recordThrottle, recordTurn } from "./turn-budget.js";
+import { noteMetering } from "./metering.js";
 import { parseMetering, meteredAllowance, METERED_BUDGETS, type MeteredBudget } from "./priority-access.js";
 
 const RS = "\x1E";
@@ -459,6 +462,8 @@ export interface ChatTurnOptions {
   /** The request's `reasoning_effort`, sent as the turn's `thinkingLevel` when
    *  the tone takes one (copilot.ts `thinkingLevelFor`). */
   reasoningEffort?: string;
+  /** Send the turn on this route, whatever the model and the environment say (`readMetering`). */
+  route?: TurnRoute;
 }
 
 export interface CopilotSessionOptions {
@@ -613,6 +618,7 @@ export class CopilotSession {
 
     log.info(`Chat turn ${this._turnCount - 1}: model=${model}, isFirst=${isFirst}, text=${JSON.stringify(trunc(text, 200))}`);
     recordTurn(); // the throttle-avoidance bucket counts what that line counts (turn-budget.ts)
+    const sent = Date.now();
 
     const claims = decodeJwt(token);
     const requestId = crypto.randomUUID();
@@ -624,9 +630,9 @@ export class CopilotSession {
     // 4.8 (premium only) and Opus 5.5, and some tones (`Gpt_6_Reasoning`) serve on
     // the paid one only.
     // See getScenarioForModel / docs §5.
-    const tone = getToneForModel(model);
+    const tone = opts?.route?.tone ?? getToneForModel(model);
     const thinkingLevel = thinkingLevelFor(tone, opts?.reasoningEffort);
-    const { transport, scenario, licenseType } = getTurnRouting(model);
+    const { transport, scenario, licenseType } = opts?.route ?? getTurnRouting(model);
     const streamHub = transport === "streamhub";
     log.info(`Routing: tone=${tone}${thinkingLevel ? `, thinkingLevel=${thinkingLevel}` : ""}, scenario=${scenario}, licenseType=${licenseType}, transport=${transport}`);
 
@@ -1273,10 +1279,15 @@ export class CopilotSession {
       const noteThrottling = (t: any) => {
         throttleInfo = { current: t.numUserMessagesInConversation, max: t.maxNumUserMessagesInConversation };
         metering = parseMetering(t.metering);
-        for (const [budget, { label }] of Object.entries(METERED_BUDGETS)) {
+        noteMetering(metering, sent);
+        const ofApps: string[] = [];
+        for (const [budget, { label, app }] of Object.entries(METERED_BUDGETS)) {
           const left = meteredAllowance(metering, budget as MeteredBudget);
-          if (left) log.info(`${label} priority access left: ${left.daily ?? "?"} today, ${left.weekly ?? "?"} this week`);
+          if (!left) continue;
+          if (app) ofApps.push(`${label}: ${left.daily ?? "?"}, ${left.weekly ?? "?"}`);
+          else log.info(`${label} priority access left: ${left.daily ?? "?"} today, ${left.weekly ?? "?"} this week`);
         }
+        if (ofApps.length) log.info(`Left of the Office apps' allowances, today and this week: ${ofApps.join("; ")}`);
       };
 
       // A chain-of-thought snapshot (an update's, or the final item's restatement).
@@ -1501,4 +1512,19 @@ export class CopilotSession {
       }
     });
   }
+}
+
+/** How long a turn sent for its metering map may take. One takes 2 to 3 s (docs/hypotheses.md §78 F237). */
+const READING_MS = 60_000;
+
+/**
+ * Send one turn for its metering map, which reaches metering.ts as every turn's
+ * does. It goes on METERING_ROUTE, where M365 refuses it itself, in a temporary
+ * chat, and counts as a turn of the account's like any other. Null when it ends,
+ * or is stopped after READING_MS, without a map. Rejects when it gets no connection.
+ */
+export async function readMetering(token: string): Promise<Record<string, number> | null> {
+  const stream = await new CopilotSession().chat(token, "Reply with exactly the single word: pong", METERING_ROUTE.tone, AbortSignal.timeout(READING_MS), { route: METERING_ROUTE });
+  for await (const _ of stream) { /* the refusal */ }
+  return stream.metering ?? null;
 }

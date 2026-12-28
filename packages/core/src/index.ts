@@ -76,7 +76,9 @@ export {
   PAID_SCENARIO_TONES,
   PAID_SCENARIO_MODELS,
   INCLUDED_SCENARIO_MODELS,
+  METERING_ROUTE,
   type ScenarioRouting,
+  type TurnRoute,
   type CopilotStream,
   type CapturedImage,
 } from "./copilot.js";
@@ -88,15 +90,26 @@ export {
   parseMetering,
   meteredAllowance,
   METERED_BUDGETS,
+  exhaustionOfAllowance,
   priorityAccessExhaustionOf,
   notePriorityAccessExhausted,
   activePriorityAccessExhaustion,
   resetPriorityAccessState,
   DAILY_TURN_LIMIT_KEY,
   type MeteredBudget,
+  type MeteredBudgetKeys,
   type PriorityAccessExhaustion,
   type PriorityAccessWindow,
 } from "./priority-access.js";
+
+export {
+  allowancesLeft,
+  noteAllowanceCount,
+  noteMeteredTurn,
+  noteMetering,
+  refreshAllowances,
+  resetMetering,
+} from "./metering.js";
 
 export {
   currentFramingVariant,
@@ -116,6 +129,7 @@ export {
 export {
   CopilotSession,
   ChainOfThoughtComposer,
+  readMetering,
   type CopilotSessionOptions,
   type ChatTurnOptions,
   type NativeActionConfig,
@@ -160,17 +174,75 @@ export {
 export { DEFAULT_LEDGER_DIR, RuntimeLedger, type LedgerEntry } from "./runtime-ledger.js";
 
 export {
+  AugLoopConnection,
+  AUGLOOP_SCOPE,
+  apologyReason,
+  frameForLog,
+  redactFrame,
+  tokenRefreshDelay,
+  typeHeader,
+  type AugLoopClient,
+  type AugLoopOpenOptions,
+} from "./augloop.js";
+
+export {
+  OfficeAgentSession,
+  OFFICE_AGENT_ANNOTATIONS,
+  OFFICE_AGENT_APOLOGIES,
+  OFFICE_AGENT_LONG_TURN_CHARS,
+  OFFICE_AGENT_USER_THROTTLED,
+  DEFAULT_OFFICE_AGENT_LEDGER_DIR,
+  ChatDeleter,
+  adjustmentResult,
+  contractResult,
+  deleteOfficeAgentChats,
+  listOfficeAgentChats,
+  noteOfficeAgentUsedUp,
+  officeAgentChatDeletionsSettled,
+  officeAgentChatSignal,
+  officeAgentContractSignal,
+  officeAgentEffort,
+  officeAgentModelFor,
+  officeAgentRefuses,
+  officeAgentUsedUp,
+  parseThought,
+  refreshOfficeAgentAllowance,
+  resetOfficeAgentChatTracking,
+  resetOfficeAgentContracts,
+  resetOfficeAgentEfforts,
+  restOfMessage,
+  resultOfStatus,
+  trackOfficeAgentChats,
+  type OfficeAgentApp,
+  type OfficeAgentModel,
+  type OfficeAgentSessionOptions,
+} from "./office-agent.js";
+
+export {
+  WORD_AGENT,
+  WORD_CLIENT,
+  WORD_EMPTY_DOCUMENT_HTML,
+  WORD_FLIGHTS,
+  WORD_MODELS,
+} from "./word-agent.js";
+
+export {
   BACKENDS,
   defaultBackend,
   enabledBackends,
+  enabledOfficeAgents,
   formatModelId,
   formatWindow,
+  isRuntimeBackend,
   listModelEntries,
+  officeAgentFor,
   resolveModelRoute,
   runtimeModelFor,
   type Backend,
   type ModelEntry,
   type ModelRoute,
+  type OfficeBackend,
+  type RuntimeBackend,
 } from "./backends.js";
 
 export {

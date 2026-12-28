@@ -926,6 +926,17 @@ describe("defaultFramingForTone", () => {
     expect(transcriptStyleForVariant("relay_batch").framingTag).toBeNull();
   });
 
+  it("makes the block the answer to each message in relay_answer, with relay_batch's batching and user voice (§78 F240)", () => {
+    const out = formatFencedToolDefinitions([bash, readFile], "relay_answer");
+    expect(out).toContain("Your answer to each of my messages is just a single ```bash block (or one of the other tool blocks below): what I should run next.");
+    expect(out).toContain("put as much as you can into one block");
+    expect(out).toContain("Once the output shows that the task is complete, your answer is one sentence that says so, with no block.");
+    expect(out).toContain("when I only ask you for words (an explanation, an opinion, a text, a command that I only want to read), your answer is just those words, with no block.");
+    expect(out).not.toContain("Each time you want something run");
+    expect(transcriptStyleForVariant("relay_answer")).toEqual(transcriptStyleForVariant("relay_batch"));
+    expect(formatFencedToolDefinitions([readFile], "relay_answer")).toBe(formatFencedToolDefinitions([readFile], "relay"));
+  });
+
   it("asks for batching only when there's a shell to batch in — otherwise it is relay (§25 H25b)", () => {
     // Shell-less, "a script can look at the files…" read as a request only its
     // own sandbox could meet: Sonnet 4.6 3/7 vs relay 6/6.
@@ -949,6 +960,7 @@ describe("defaultFramingForTone", () => {
       expect(formatFencedToolDefinitions([bash], "relay")).toContain("reply with one short sentence in the first person about your next step (\"I'll …\"), then the command in a single ```bash block");
       process.env.M365_NARRATE = "comment";
       expect(formatFencedToolDefinitions([bash], "relay_batch")).toContain("opening it with a one-line # comment that says what it does. I'll run it");
+      expect(formatFencedToolDefinitions([bash], "relay_answer")).toContain("Your answer to each of my messages is just a single ```bash block (or one of the other tool blocks below), opening it with a one-line # comment that says what it does: what I should run next.");
     });
 
     it("asks nothing extra of a shell-less toolset", () => {

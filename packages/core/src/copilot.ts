@@ -742,6 +742,21 @@ export function workIqEnabled(): boolean {
 /** The included scenario: the one a non-premium account is served under. */
 export const INCLUDED_SCENARIO = DEFAULT_SCENARIO;
 
+/** A tone and the connection a turn on it goes out on. */
+export interface TurnRoute extends ScenarioRouting {
+  tone: string;
+  transport: Transport;
+}
+
+/**
+ * The route of a turn sent for its metering map alone (session.ts `readMetering`):
+ * the paid scenario, whose maps have every key of the account, over Chathub, since
+ * StreamHub's turns carry no map, on a tone that no model answers there. M365
+ * refuses the turn itself (`contentOrigin: "BotConnection"`) in about 2 s, and it
+ * lowers no key (2026-12-22, docs/hypotheses.md §78 F237).
+ */
+export const METERING_ROUTE: TurnRoute = { tone: "Grok_Auto", transport: "chathub", scenario: PAID_SCENARIO, licenseType: PAID_LICENSE_TYPE };
+
 /**
  * The transport and `scenario`/`licenseType` pair a turn for this model goes
  * out under: StreamHub's pair (`getStreamHubScenario`) under
@@ -902,7 +917,8 @@ export interface CopilotStream {
   result?: { value: string; errorCode?: string; message?: string } | null;
   /** The final item's `throttling.metering` as `{budget: remainingAllowance}`
    *  (e.g. `ClaudeOpusQueryDaily`, `ClaudeOpusQuery75`), read after the turn.
-   *  Paid-scenario turns only (docs §24 F55). */
+   *  Paid-scenario turns only (docs §24 F55). On a turn of an Office app's agent,
+   *  what is known to be left of that app's allowances after it (metering.ts). */
   metering?: Record<string, number> | null;
   /** True if the model triggered a native custom action this turn (H-NATIVE-6). */
   sawAction?: boolean;
@@ -913,4 +929,8 @@ export interface CopilotStream {
   /** The model's chain of thought this turn (`ChainOfThoughtSummary` messages,
    *  joined by blank lines); empty when the model sent none. */
   reasoning?: string;
+  /** An Office app's agent answered in another conversation than the one the turn
+   *  was sent into: the server no longer had that one, so the turn was read
+   *  without its history (office-agent.ts). */
+  conversationLost?: boolean;
 }
