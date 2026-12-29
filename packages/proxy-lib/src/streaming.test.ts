@@ -457,6 +457,98 @@ describe("a tool call the proxy can't read", () => {
     expect(scripted.texts).toHaveLength(1);
   });
 
+  it("asks again instead of running a write block with an empty required body, and skips a retracted one (#200)", async () => {
+    const piTools = [
+      { type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
+      { type: "function", function: { name: "write", parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } } },
+    ];
+    const run = async (replies: string[], pool = new SessionPool(), messages?: unknown[]) => {
+      scripted.result = null;
+      scripted.texts = [];
+      scripted.queue = replies.map((fullText) => ({ fullText }));
+      const body = ChatCompletionRequest.parse({
+        model: "gpt-5.6-think-deeper",
+        stream: false,
+        tools: piTools,
+        messages: messages ?? [{ role: "user", content: `create file ${Math.random()}` }],
+      });
+      const msg = (await (await handleChatCompletion(body, pool)).json()).choices[0].message;
+      scripted.queue = [];
+      return msg;
+    };
+
+    // Lone empty write block: re-asked instead of writing content: "".
+    const retried = await run([
+      "I'll create the file.\n\n```write\npath: README.md\n```",
+      "```write\npath: README.md\n\n# Readme\n```",
+    ]);
+    expect(scripted.texts).toHaveLength(2);
+    expect(scripted.texts[1]).toContain("couldn't be read as a tool call — its content is empty");
+    expect(retried.tool_calls).toHaveLength(1);
+    expect(retried.tool_calls[0].function.name).toBe("write");
+    expect(JSON.parse(retried.tool_calls[0].function.arguments)).toEqual({ path: "README.md", content: "# Readme" });
+    expect(retried.content).toBe("I'll create the file.");
+
+    // Retracted empty write followed by a real bash call: skips the empty write, runs bash in one turn,
+    // and does not report a dropped second call on the next request.
+    const retracted = [
+      "I'll create SAMPLE.md now.",
+      "",
+      "```write",
+      "path: SAMPLE.MD",
+      "```",
+      "",
+      "Wait — let me do this correctly in one shot:",
+      "",
+      "```bash",
+      "printf 'hello\\n' > SAMPLE.md",
+      "```",
+    ].join("\n");
+    const pool = new SessionPool();
+    const prompt = { role: "user", content: `create sample ${Math.random()}` };
+    const skipped = await run([retracted], pool, [prompt]);
+    expect(scripted.texts).toHaveLength(1);
+    expect(skipped.tool_calls).toHaveLength(1);
+    expect(skipped.tool_calls[0].function.name).toBe("bash");
+    expect(JSON.parse(skipped.tool_calls[0].function.arguments)).toEqual({ command: "printf 'hello\\n' > SAMPLE.md" });
+
+    const followUp = await run(["Done."], pool, [
+      prompt,
+      { role: "assistant", content: skipped.content, tool_calls: skipped.tool_calls },
+      { role: "tool", tool_call_id: skipped.tool_calls[0].id, content: "" },
+    ]);
+    expect(followUp.content).toBe("Done.");
+    expect(scripted.texts[0]).not.toContain("only the first of the");
+
+    // With M365_INJECT_REPLY_TOOL=1 and long prose, a retracted empty write ahead of bash is not
+    // misread as a two-call prose document either.
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+    try {
+      const withReplyBlock = [
+        "```reply",
+        "I will create SAMPLE.md with a clean example directory listing and then inspect its first lines. ".repeat(4),
+        "```",
+        "",
+        "```write",
+        "path: SAMPLE.MD",
+        "```",
+        "",
+        "Wait — let me do this correctly in one shot:",
+        "",
+        "```bash",
+        "printf 'hello\\n' > SAMPLE.md",
+        "```",
+      ].join("\n");
+      const msg = await run([withReplyBlock]);
+      expect(scripted.texts).toHaveLength(1);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(msg.tool_calls[0].function.name).toBe("bash");
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "printf 'hello\\n' > SAMPLE.md" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("runs after an Apology retry and still sends the closed call through the [Type]: guard", async () => {
     const psTools = [{ type: "function", function: { name: "exec_command", description: "Runs a PowerShell command", parameters: { type: "object", properties: { cmd: { type: "string" } }, required: ["cmd"] } } }];
     scripted.result = null;

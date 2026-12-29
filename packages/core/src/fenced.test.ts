@@ -102,7 +102,25 @@ describe("deriveFencedSpec", () => {
   it("recognizes a named body param and keeps the rest as headers", () => {
     const s = deriveFencedSpec(writeFile);
     expect(s.bodyParam).toBe("content");
+    expect(s.bodyRequired).toBe(true);
     expect(s.headerParams).toEqual(["path"]);
+  });
+
+  it("leaves bodyRequired unset when the body parameter is optional", () => {
+    const optionalWrite: ToolDef = {
+      type: "function",
+      function: {
+        name: "note",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string" }, content: { type: "string" } },
+          required: ["path"],
+        },
+      },
+    };
+    const s = deriveFencedSpec(optionalWrite);
+    expect(s.bodyParam).toBe("content");
+    expect(s.bodyRequired).toBeUndefined();
   });
 
   it("detects an old/new pair as a SEARCH/REPLACE edit", () => {
@@ -549,6 +567,77 @@ describe("unreadableToolFence", () => {
       name: "bash",
       reason: "it was inside a ```text block that was never closed",
     });
+  });
+
+  // #200: a tool block whose required body parameter is empty must not run with "".
+  it("rejects and names a tool block whose required body parameter is empty (#200)", () => {
+    const piWrite: ToolDef = {
+      type: "function",
+      function: {
+        name: "write",
+        parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
+      },
+    };
+    const claudeWrite: ToolDef = {
+      type: "function",
+      function: {
+        name: "Write",
+        parameters: { type: "object", properties: { file_path: { type: "string" }, content: { type: "string" } }, required: ["file_path", "content"] },
+      },
+    };
+    const optionalBody: ToolDef = {
+      type: "function",
+      function: {
+        name: "touch",
+        parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path"] },
+      },
+    };
+    const piSpecs = buildSpecMap([bash, readFile, piWrite, claudeWrite, optionalBody]);
+
+    for (const emptyWrite of [
+      "I'll create the file.\n\n```write\npath: README.md\n```",
+      "```write\npath: README.md\n\n```",
+      "```write\npath: README.md\n\n   \t\n```",
+    ]) {
+      expect(parseFencedToolCalls(emptyWrite, piSpecs).calls).toEqual([]);
+      expect(unreadableToolFence(emptyWrite, piSpecs)).toEqual({ name: "write", reason: "its content is empty" });
+    }
+    const leadIn = "I'll create the file.\n\n";
+    expect(unreadableToolFenceAt(`${leadIn}\`\`\`write\npath: README.md\n\`\`\``, piSpecs)).toBe(leadIn.length);
+
+    // Claude Code's Write (file_path + required content), empty bash, and empty read_file.
+    const emptyClaudeWrite = "```Write\nfile_path: /repo/README.md\n```";
+    expect(parseFencedToolCalls(emptyClaudeWrite, piSpecs).calls).toEqual([]);
+    expect(unreadableToolFence(emptyClaudeWrite, piSpecs)).toEqual({ name: "Write", reason: "its content is empty" });
+
+    expect(parseFencedToolCalls("```bash\n```", piSpecs).calls).toEqual([]);
+    expect(unreadableToolFence("```bash\n```", piSpecs)).toEqual({ name: "bash", reason: "its command is empty" });
+
+    expect(parseFencedToolCalls("```read_file\n```", piSpecs).calls).toEqual([]);
+    expect(unreadableToolFence("```read_file\n```", piSpecs)).toEqual({ name: "read_file", reason: "its path is empty" });
+
+    // Live #200 shape: an empty write block retracted before a valid bash block is skipped so bash runs alone.
+    const retracted = [
+      "```write",
+      "path: SAMPLE.MD",
+      "```",
+      "",
+      "Wait — let me do this correctly in one shot:",
+      "",
+      "```bash",
+      "printf 'hello\\n' > SAMPLE.md",
+      "```",
+    ].join("\n");
+    const parsed = parseFencedToolCalls(retracted, piSpecs);
+    expect(parsed.calls).toHaveLength(1);
+    expect(parsed.calls[0].function.name).toBe("bash");
+    expect(JSON.parse(parsed.calls[0].function.arguments)).toEqual({ command: "printf 'hello\\n' > SAMPLE.md" });
+    expect(unreadableToolFence(retracted, piSpecs)).toBeNull();
+
+    // A tool whose body parameter is optional still parses with an empty body.
+    const opt = parseFencedToolCalls("```touch\npath: empty.txt\n```", piSpecs);
+    expect(opt.calls).toHaveLength(1);
+    expect(JSON.parse(opt.calls[0].function.arguments)).toEqual({ path: "empty.txt", content: "" });
   });
 });
 
