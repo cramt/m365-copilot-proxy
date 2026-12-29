@@ -13,6 +13,7 @@ import {
   formatFencedToolDefinitions,
   parseFencedToolCalls,
   renderFencedCall,
+  resolveSpec,
   textAfterFirstToolFence,
   textAheadOfFirstToolFence,
   textAroundToolCalls,
@@ -1179,21 +1180,22 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
 
   // The spec map carries the shell aliases too, so a JSON call naming a leaked
   // runtime tool (`container.exec`) resolves to the harness shell tool here.
-  // The name `reply` is that of the request's own tool of that name in another
-  // letter case (`Reply`), as a ```reply fence is (fenced.ts, resolveSpec): the
-  // handler leaves the name to such a request (isSyntheticReply), and under
-  // the name as the model wrote it the call would reach the client as one to
-  // a tool that it doesn't have (hypotheses §69 F192). Two such tools leave
-  // the name as written.
+  // Resolve names the same way fenced blocks do (fenced.ts, resolveSpec):
+  // exact match, else the single name matching ignoring case. Unknown or
+  // ambiguous names are ignored so quoted JSON examples stay text (#188).
+  // Lowercase `reply` remains the synthetic reply tool when the request has
+  // no `reply` tool of its own (in any letter case).
   const ownReply = (tools ?? []).filter((t) => namesReply(t.function.name));
   const resolveName = (raw: unknown): string | undefined => {
     if (typeof raw !== "string") return undefined;
-    const exact = specMap?.get(raw)?.name;
-    if (exact !== undefined) return exact;
-    return raw === REPLY_TOOL && ownReply.length === 1 ? ownReply[0].function.name : raw;
+    if (!specMap) return raw;
+    const resolved = resolveSpec(specMap, raw);
+    if (resolved) return resolved.name;
+    return raw === REPLY_TOOL && ownReply.length === 0 ? REPLY_TOOL : undefined;
   };
 
   const toolCalls: ParsedToolCall[] = [];
+  const matchedSpans: Array<[number, number]> = [];
 
   // Tolerance fallback: a stray JSON tool call {"tool": "...", "arguments": {...}}
   const jsonRegex = new RegExp(TOOL_CALL_REGEX.source, "g");
@@ -1204,6 +1206,7 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
       const parsed = JSON.parse(match[0]);
       const name = resolveName(parsed.tool);
       if (name) {
+        matchedSpans.push([match.index, match.index + match[0].length]);
         toolCalls.push({
           id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
           type: "function",
@@ -1228,6 +1231,7 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
         const parsed = JSON.parse(match[1]);
         const name = resolveName(parsed.tool || parsed.name);
         if (name) {
+          matchedSpans.push([match.index, match.index + match[0].length]);
           toolCalls.push({
             id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
             type: "function",
@@ -1249,15 +1253,22 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
     return { hasToolCalls: false, toolCalls: [], textContent: cleanLooseText(text) };
   }
 
-  // Strip matched tool calls from text to get remaining content.
-  // M365 is a markdown model and often wraps the JSON in a ```json / ```tool_call
-  // fence even when told not to; remove the now-empty fence markers it leaves
-  // behind so they aren't mistaken for real assistant prose. Also drop the
-  // invented confidence/final objects so a premature "✅ SUCCESS" never reaches
-  // the client and a junk-only leftover isn't flagged as mixed output.
-  let remaining = text
-    .replace(jsonRegex, "")
-    .replace(new RegExp(FENCED_TOOL_CALL_REGEX.source, "g"), "")
+  // Strip only the matched tool call spans from text so unaccepted JSON
+  // examples quoted in prose stay intact. M365 is a markdown model and often
+  // wraps the JSON in a ```json / ```tool_call fence even when told not to;
+  // remove the now-empty fence markers it leaves behind so they aren't
+  // mistaken for real assistant prose. Also drop the invented confidence/final
+  // objects so a premature "✅ SUCCESS" never reaches the client and a
+  // junk-only leftover isn't flagged as mixed output.
+  let withoutCalls = "";
+  let cursor = 0;
+  for (const [start, end] of matchedSpans) {
+    withoutCalls += text.slice(cursor, start);
+    cursor = end;
+  }
+  withoutCalls += text.slice(cursor);
+
+  const remaining = withoutCalls
     .replace(CONFIDENCE_REGEX, "")
     .replace(FINAL_OBJECT_REGEX, "")
     .replace(/```(?:json|tool_call)?\s*```/g, "") // empty fence pair
