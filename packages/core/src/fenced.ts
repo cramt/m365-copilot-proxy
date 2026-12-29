@@ -1475,7 +1475,156 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
     const dent = new RegExp(`^[ \\t]{0,${indent}}`);
     return inner.split("\n").map((l) => l.replace(dent, "")).join("\n");
   };
+  // Split and parse fence lines once for this scanFences call (#202).
+  // Line offsets remain valid across in-place mid-line resumes and glued-closer
+  // restarts because only the suffix of the current line changes.
+  const rawLines = text.slice(from).split("\n");
+  const n = rawLines.length;
+  const lineStarts = new Int32Array(n);
+  const parsed: Array<FenceLine | null> = new Array(n);
+  const maxBareTick = new Int32Array(n + 1);
+  const maxBareTilde = new Int32Array(n + 1);
+  {
+    let pos = from;
+    for (let k = 0; k < n; k++) {
+      lineStarts[k] = pos;
+      const raw = rawLines[k];
+      parsed[k] = fenceLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+      pos += raw.length + 1;
+    }
+    for (let k = n - 1; k >= 0; k--) {
+      let bt = maxBareTick[k + 1];
+      let btl = maxBareTilde[k + 1];
+      const pf = parsed[k];
+      if (pf && pf.bare) {
+        if (pf.char === "`") { if (pf.len > bt) bt = pf.len; }
+        else if (pf.len > btl) btl = pf.len;
+      }
+      maxBareTick[k] = bt;
+      maxBareTilde[k] = btl;
+    }
+  }
+  interface Lookahead {
+    minDeltaFrom: Int32Array;
+    prefixDelta: Int32Array;
+    hasBadFrom: Uint8Array;
+    hasUnclosedCallFrom: Uint8Array;
+    longDepthAt: Int32Array;
+  }
+  // Memoize per-(char, len, openIsTool) nesting lookaheads (bounded so
+  // adversarial inputs with many distinct fence lengths stay O(n)).
+  const lookaheads = new Map<string, Lookahead | null>();
+  const getLookahead = (ch: string, len: number, openIsTool: boolean): Lookahead | null => {
+    const key = `${ch}:${len}:${openIsTool ? 1 : 0}`;
+    if (lookaheads.has(key)) return lookaheads.get(key)!;
+    if (lookaheads.size >= 8) {
+      lookaheads.set(key, null);
+      return null;
+    }
+    // Pass 1: find matched atomic spans (opener length > len closed by a bare
+    // fence of length >= opener.len) and track any unclosed longer openers.
+    // Openers already in asBody are excluded so rescans unlock the fast path.
+    const stk: Array<{ len: number; idx: number; isTool: boolean }> = [];
+    const spanClose = new Int32Array(n).fill(-1);
+    const hasBadFrom = new Uint8Array(n + 1);
+    const hasUnclosedCallFrom = new Uint8Array(n + 1);
+    const longDepthDelta = new Int32Array(n + 1);
+    for (let k = 0; k < n; k++) {
+      const pf = parsed[k];
+      if (!pf || pf.char !== ch) continue;
+      const top = stk.length > 0 ? stk[stk.length - 1] : null;
+      if (pf.bare) {
+        if (top && pf.len >= top.len) {
+          stk.pop();
+          if (top.len > len) {
+            spanClose[top.idx] = k;
+            longDepthDelta[top.idx] += 1;
+            longDepthDelta[k + 1] -= 1;
+          }
+        }
+        continue;
+      }
+      if (asBody.has(lineStarts[k])) continue;
+      if (top) {
+        const nests = pf.len === top.len || (pf.len > top.len && rescans < MAX_RESCANS);
+        if (nests) stk.push({ len: pf.len, idx: k, isTool: isTool(pf.info) });
+      } else if (pf.len === len || (pf.len > len && rescans < MAX_RESCANS)) {
+        stk.push({ len: pf.len, idx: k, isTool: isTool(pf.info) });
+      }
+    }
+    // Any remaining opener with len > len is unclosed. Mark whether it can
+    // trigger unmatched.length > 0 (conservative: if unsure, mark bad).
+    for (const s of stk) {
+      if (s.len > len) {
+        const isCall = s.isTool && (!openIsTool || s.len >= len + 3);
+        if (isCall) hasUnclosedCallFrom[s.idx] = 1;
+        else hasBadFrom[s.idx] = 1;
+      }
+    }
+    // Track how many matched longer spans cover each line k.
+    const longDepthAt = new Int32Array(n + 1);
+    for (let k = 0; k < n; k++) {
+      longDepthAt[k] = (k > 0 ? longDepthAt[k - 1] : 0) + longDepthDelta[k];
+    }
+    // Pass 2: compute prefix depth delta for len == len openers (+1) and bare
+    // closers >= len (-1), jumping atomically over matched len > len spans.
+    // Unclosed len > len openers mark lines unsafe for the balance path.
+    const prefixDelta = new Int32Array(n + 1);
+    let delta = 0;
+    for (let k = 0; k < n; k++) {
+      prefixDelta[k] = delta;
+      if (spanClose[k] !== -1) {
+        const end = spanClose[k];
+        for (let m = k + 1; m <= end; m++) prefixDelta[m] = delta;
+        k = end;
+        continue;
+      }
+      if (hasBadFrom[k] || hasUnclosedCallFrom[k]) {
+        // Conservatively stop advancing delta inside an unclosed longer block;
+        // callers check hasBadFrom[start] (and hasUnclosedCallFrom when bare closers exist).
+        continue;
+      }
+      const pf = parsed[k];
+      if (!pf || pf.char !== ch) continue;
+      if (pf.bare) {
+        if (pf.len >= len) delta -= 1;
+      } else if (!asBody.has(lineStarts[k]) && pf.len === len) {
+        delta += 1;
+      }
+    }
+    prefixDelta[n] = delta;
+    const minDeltaFrom = new Int32Array(n + 1);
+    minDeltaFrom[n] = prefixDelta[n];
+    for (let k = n - 1; k >= 0; k--) {
+      if (hasBadFrom[k + 1]) hasBadFrom[k] = 1;
+      if (hasUnclosedCallFrom[k + 1]) hasUnclosedCallFrom[k] = 1;
+      minDeltaFrom[k] = prefixDelta[k] < minDeltaFrom[k + 1] ? prefixDelta[k] : minDeltaFrom[k + 1];
+    }
+    const la: Lookahead = { minDeltaFrom, prefixDelta, hasBadFrom, hasUnclosedCallFrom, longDepthAt };
+    lookaheads.set(key, la);
+    return la;
+  };
+  const canFastFinalize = (nextLineIdx: number, ch: string, len: number, openIsTool: boolean, isMidLine: boolean): boolean => {
+    if (nextLineIdx >= n) return true;
+    const maxBare = ch === "`" ? maxBareTick[nextLineIdx] : maxBareTilde[nextLineIdx];
+    const la = getLookahead(ch, len, openIsTool);
+    if (!la) return false;
+    if (la.hasBadFrom[nextLineIdx]) return false;
+    // Fast-path A: no bare closer >= len anywhere ahead, and no non-call
+    // unclosed longer opener ahead. Also safe for unclosed doubled tool openers.
+    if (maxBare < len) return true;
+    // Fast-path B: requires no unclosed longer opener ahead and no matched
+    // longer span opened strictly before nextLineIdx straddling nextLineIdx.
+    // Mid-line resumes (opensNext) rewrite line nextLineIdx - 1 from len*2 to len,
+    // so fall back conservatively whenever a bare closer >= len exists ahead.
+    if (isMidLine) return false;
+    if (la.hasUnclosedCallFrom[nextLineIdx]) return false;
+    if (la.longDepthAt[nextLineIdx] > 0) return false;
+    return la.minDeltaFrom[nextLineIdx] >= la.prefixDelta[nextLineIdx];
+  };
+
   let cursor = from;
+  let startLine = 0;
   while (true) {
     const iterBlocks: FenceBlock[] = [];
     const stack: OpenFence[] = [];
@@ -1486,55 +1635,27 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
     // Where a glued closer, or a closer with prose glued on, could end the open
     // top-level block if nothing else does: the first such line.
     let glued: { bodyEnd: number; end: number; next: number; proseLineEnd?: number; opensNext?: boolean } | null = null;
-    const rawLines = text.slice(cursor).split("\n");
-    const n = rawLines.length;
-    const parsed: Array<FenceLine | null> = new Array(n);
-    const maxBareTick = new Int32Array(n + 1);
-    const maxBareTilde = new Int32Array(n + 1);
-    const maxOpenerTick = new Int32Array(n + 1);
-    const maxOpenerTilde = new Int32Array(n + 1);
-    for (let i = 0; i < n; i++) {
-      const raw = rawLines[i];
-      parsed[i] = fenceLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
-    }
-    for (let i = n - 1; i >= 0; i--) {
-      let bt = maxBareTick[i + 1];
-      let btl = maxBareTilde[i + 1];
-      let ot = maxOpenerTick[i + 1];
-      let otl = maxOpenerTilde[i + 1];
-      const pf = parsed[i];
-      if (pf) {
-        if (pf.char === "`") {
-          if (pf.bare) { if (pf.len > bt) bt = pf.len; }
-          else if (pf.len > ot) ot = pf.len;
-        } else {
-          if (pf.bare) { if (pf.len > btl) btl = pf.len; }
-          else if (pf.len > otl) otl = pf.len;
+    for (let i = startLine; i < n; i++) {
+      const rawFull = rawLines[i];
+      const fullStart = lineStarts[i];
+      const lineEnd = fullStart + rawFull.length;
+      let offset = i === startLine ? cursor : fullStart;
+      let raw = offset === fullStart ? rawFull : rawFull.slice(offset - fullStart);
+      let f = offset === fullStart ? parsed[i] : fenceLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+      while (true) {
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+        if (!open) {
+          const prose = f && !f.bare && !isTool(f.info) && looksLikeProse(line.slice(f.indent + f.len));
+          const mid = f ? null : FENCE_OPEN_MIDLINE.exec(line);
+          if (f && !prose) {
+            open = { info: f.info, start: offset, bodyStart: lineEnd + 1, indent: f.indent };
+            stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
+          } else if (mid) {
+            open = { info: mid[2], start: offset + mid.index, bodyStart: lineEnd + 1, indent: 0 };
+            stack.push({ indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false, start: open.start, bodyStart: open.bodyStart });
+          }
+          break;
         }
-      }
-      maxBareTick[i] = bt;
-      maxBareTilde[i] = btl;
-      maxOpenerTick[i] = ot;
-      maxOpenerTilde[i] = otl;
-    }
-    let offset = cursor;
-    let restarted = false;
-    for (let i = 0; i < n; i++) {
-      const raw = rawLines[i];
-      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-      const lineEnd = offset + raw.length;
-      const f = parsed[i];
-      if (!open) {
-        const prose = f && !f.bare && !isTool(f.info) && looksLikeProse(line.slice(f.indent + f.len));
-        const mid = f ? null : FENCE_OPEN_MIDLINE.exec(line);
-        if (f && !prose) {
-          open = { info: f.info, start: offset, bodyStart: lineEnd + 1, indent: f.indent };
-          stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
-        } else if (mid) {
-          open = { info: mid[2], start: offset + mid.index, bodyStart: lineEnd + 1, indent: 0 };
-          stack.push({ indent: 0, char: "`", len: mid[1].length, info: mid[2], bare: false, start: open.start, bodyStart: open.bodyStart });
-        }
-      } else {
         const top = stack[stack.length - 1];
         // Inside a tool block whose body leaves a shell heredoc open, a bare fence
         // line is part of the heredoc text, not the closing fence (#196).
@@ -1566,76 +1687,75 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
           } else if (isTool(popped.info) && !stack.slice(1).some((s) => isTool(s.info))) {
             nestedTools.push({ info: popped.info, start: popped.start, end: lineEnd });
           }
-        } else {
-          // The fallback closers, at the outermost level. The prose one is checked
-          // apart from fenceLine: its sentence may hold inline code ("`data.csv`"),
-          // which makes the line no fence line at all.
-          if (stack.length === 1 && !glued) {
-            const t = FENCE_RUN_THEN_TEXT.exec(line);
-            const g = top.char === "`" ? FENCE_CLOSE_GLUED.exec(line) : null;
-            if (t && t[2][0] === top.char && t[2].length === top.len && looksLikeProse(t[3])) {
-              const runEnd = offset + t[1].length + t[2].length;
-              glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd, proseLineEnd: lineEnd };
-            } else if (g && g[1].length >= top.len) {
-              glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
-            } else if (
-              f && !f.bare && f.char === top.char && f.len === top.len * 2 &&
-              SHELL_LANGS.has(top.info.toLowerCase()) && isTool(top.info) && isTool(f.info) &&
-              text.slice(top.bodyStart, offset).trim() !== "" &&
-              !openHeredoc(text.slice(top.bodyStart, offset))
-            ) {
-              // A non-empty shell call's closer and the next tool opener can be glued as ``````bash.
-              const closerEnd = offset + f.indent + top.len;
-              glued = { bodyEnd: offset - 1, end: closerEnd, next: closerEnd, opensNext: true };
-            }
-            // If no later line can close this top-level fence or push a longer
-            // opener, finalize the glued closer immediately without rescanning
-            // to EOF or recursing (#202).
-            if (
-              glued &&
-              (top.char === "`"
-                ? maxBareTick[i + 1] < top.len && maxOpenerTick[i + 1] <= top.len
-                : maxBareTilde[i + 1] < top.len && maxOpenerTilde[i + 1] <= top.len) &&
-              !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))
-            ) {
-              iterBlocks.push({
-                info: open.info,
-                inner: body(open.bodyStart, glued.bodyEnd, open.indent),
-                start: open.start,
-                end: glued.end,
-                closedByGlued: true,
-                ...(glued.opensNext ? { gluedToNext: true } : {}),
-                ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
-              });
-              const resumeAt = glued.next;
-              open = null;
-              stack.length = 0;
-              glued = null;
-              toolInside = null;
-              toolInsideAt = -1;
-              nestedTools = [];
-              if (resumeAt === lineEnd + 1) {
-                offset = lineEnd + 1;
-                continue;
-              }
-              cursor = resumeAt;
-              restarted = true;
+          break;
+        }
+        // The fallback closers, at the outermost level. The prose one is checked
+        // apart from fenceLine: its sentence may hold inline code ("`data.csv`"),
+        // which makes the line no fence line at all.
+        if (stack.length === 1 && !glued) {
+          const t = FENCE_RUN_THEN_TEXT.exec(line);
+          const g = top.char === "`" ? FENCE_CLOSE_GLUED.exec(line) : null;
+          if (t && t[2][0] === top.char && t[2].length === top.len && looksLikeProse(t[3])) {
+            const runEnd = offset + t[1].length + t[2].length;
+            glued = { bodyEnd: offset - 1, end: runEnd, next: runEnd, proseLineEnd: lineEnd };
+          } else if (g && g[1].length >= top.len) {
+            glued = { bodyEnd: offset + line.trimEnd().length - g[1].length, end: lineEnd, next: lineEnd + 1 };
+          } else if (
+            f && !f.bare && f.char === top.char && f.len === top.len * 2 &&
+            SHELL_LANGS.has(top.info.toLowerCase()) && isTool(top.info) && isTool(f.info) &&
+            text.slice(top.bodyStart, offset).trim() !== "" &&
+            !openHeredoc(text.slice(top.bodyStart, offset))
+          ) {
+            // A non-empty shell call's closer and the next tool opener can be glued as ``````bash.
+            const closerEnd = offset + f.indent + top.len;
+            glued = { bodyEnd: offset - 1, end: closerEnd, next: closerEnd, opensNext: true };
+          }
+          // If no later line can close this top-level fence or trigger an
+          // unmatched rescan, commit the glued block immediately and advance
+          // cursor so later rescans never revisit it (#202).
+          if (
+            glued &&
+            canFastFinalize(i + 1, top.char, top.len, isTool(open.info), glued.next <= lineEnd) &&
+            !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))
+          ) {
+            blocks.push(...iterBlocks, {
+              info: open.info,
+              inner: body(open.bodyStart, glued.bodyEnd, open.indent),
+              start: open.start,
+              end: glued.end,
+              closedByGlued: true,
+              ...(glued.opensNext ? { gluedToNext: true } : {}),
+              ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
+            });
+            iterBlocks.length = 0;
+            const resumeAt = glued.next;
+            cursor = resumeAt;
+            open = null;
+            stack.length = 0;
+            glued = null;
+            toolInside = null;
+            toolInsideAt = -1;
+            nestedTools = [];
+            if (resumeAt === lineEnd + 1) {
+              startLine = i + 1;
               break;
             }
+            // Resume mid-line in place without re-splitting or rebuilding tables.
+            startLine = i;
+            offset = resumeAt;
+            raw = rawFull.slice(resumeAt - fullStart);
+            f = fenceLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+            continue;
           }
-          if (f && !f.bare && isTool(f.info) && toolInside === null) {
-            toolInside = f.info;
-            toolInsideAt = offset;
-          }
-          const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
-          if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
         }
+        if (f && !f.bare && isTool(f.info) && toolInside === null) {
+          toolInside = f.info;
+          toolInsideAt = offset;
+        }
+        const nests = f && (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS));
+        if (f && f.char === top.char && !f.bare && nests && !asBody.has(offset)) stack.push({ ...f, start: offset, bodyStart: lineEnd + 1 });
+        break;
       }
-      offset = lineEnd + 1;
-    }
-    if (restarted) {
-      blocks.push(...iterBlocks);
-      continue;
     }
     // A longer opener nests only when its closer comes. When the text ends with
     // openers still open, scan again with each one that is longer than the fence it
@@ -1669,6 +1789,7 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
         ...(glued.proseLineEnd !== undefined ? { proseCloserLineEnd: glued.proseLineEnd } : {}),
       });
       cursor = glued.next;
+      while (startLine < n && lineStarts[startLine] + rawLines[startLine].length < cursor) startLine++;
       continue;
     }
     blocks.push(...iterBlocks);

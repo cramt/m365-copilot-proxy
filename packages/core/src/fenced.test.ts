@@ -357,11 +357,37 @@ describe("fence shapes the models write", () => {
   // #202: repeated blocks with glued closers must scan linearly without recursing.
   it("scans repeated blocks with glued closers in linear time without overflowing the stack (#202)", () => {
     const unit = "```python\nprint(1)```\n";
+    const repeatTo = (s: string, len: number) => s.repeat(Math.ceil(len / s.length));
     for (const n of [50_000, 100_000]) {
-      const text = unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+      const text = repeatTo(unit, n);
       const start = performance.now();
       expect(cmds(text)).toEqual([]);
       expect(performance.now() - start).toBeLessThan(1000);
+    }
+    // Scaling with trailing normal block, bare closer, unclosed longer opener,
+    // and matched longer fence must stay linear as well.
+    for (const n of [50_000, 100_000]) {
+      const cases: Array<[string, Array<{ command: string }>]> = [
+        [`${repeatTo(unit, n)}\`\`\`bash\necho ok\n\`\`\``, [{ command: "echo ok" }]],
+        [`${repeatTo(unit, n)}\`\`\`\n`, []],
+        [`${repeatTo(unit, n)}\`\`\`\`python\nx = 1\n`, []],
+        [`${repeatTo(unit, n)}\`\`\`\`md\nhi\n\`\`\`\`\n`, []],
+        [repeatTo("```python\nprint(1)\n``` and some trailing prose\n", n), []],
+        [repeatTo("~~~python\nprint(1)\n~~~ and some trailing prose\n", n), []],
+      ];
+      for (const [text, expected] of cases) {
+        const start = performance.now();
+        expect(cmds(text)).toEqual(expected);
+        expect(performance.now() - start).toBeLessThan(1000);
+      }
+      const doubled = `\`\`\`bash\necho 1\n${repeatTo("``````bash\necho 1\n", n)}`;
+      const dStart = performance.now();
+      expect(cmds(doubled)).toEqual([{ command: "echo 1" }]);
+      expect(performance.now() - dStart).toBeLessThan(1000);
+      const gluedBashBare = `${repeatTo("```bash\necho 1```\n", n)}\`\`\`\n`;
+      const gStart = performance.now();
+      expect(cmds(gluedBashBare).length).toBeGreaterThan(1000);
+      expect(performance.now() - gStart).toBeLessThan(1000);
     }
     // A trailing bash call after repeated glued blocks still parses, and a
     // glued closer followed by a bare closer still lets the outer block close normally.
@@ -376,6 +402,12 @@ describe("fence shapes the models write", () => {
     expect(cmds("```bash\necho a```\n````md\nhi\n````\necho b\n```")).toEqual([
       { command: "echo a```\n````md\nhi\n````\necho b" },
     ]);
+    // A fast-path glued block preceding a MAX_RESCANS rescan must not be
+    // re-scanned at higher rescans or truncated.
+    const block0 = "````bash\n`````md\nhi\n`````\necho done````\n";
+    const rescanUnit = ["~~~~~~x", "~~~~", "```", "~~~~~~~~bash", "```", "~~~~bash"];
+    const rescanText = block0 + ["~~~~bash", ...Array(10).fill(rescanUnit).flat()].join("\n");
+    expect(cmds(rescanText)[0]).toEqual({ command: "`````md\nhi\n`````\necho done" });
   });
 
   it("doesn't take a line that reads as prose for an opener, unless it names a tool", () => {
