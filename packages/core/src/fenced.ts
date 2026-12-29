@@ -1611,6 +1611,19 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   };
 }
 
+/**
+ * Outermost examples in the answer before a call. No fence here is a call,
+ * even when a nested example names a tool. Preserve an unfinished example
+ * through the end of the answer.
+ */
+export function fencedExampleSpans(text: string): { start: number; end: number }[] {
+  const { blocks, unclosed } = scanFences(text, () => false);
+  // scanFences splits at LF. Leave both bytes of a CRLF with the following prose.
+  const spans = blocks.map(({ start, end }) => ({ start, end: text[end - 1] === "\r" ? end - 1 : end }));
+  if (unclosed) spans.push({ start: unclosed.start, end: text.length });
+  return spans;
+}
+
 /** The spec a fence's info word names: exact, else the one name that matches it
  *  ignoring case (```Bash, ```PowerShell). */
 function resolveSpec(specs: Map<string, FencedToolSpec>, info: string): FencedToolSpec | undefined {

@@ -1,4 +1,4 @@
-import { firstToolCallSpan } from "@m365-copilot/core";
+import { fencedExampleSpans, firstToolCallSpan } from "@m365-copilot/core";
 
 type Tools = Parameters<typeof firstToolCallSpan>[1];
 
@@ -44,37 +44,32 @@ function cleanParagraph(text: string): { content: string; prose: string } {
     from = span.index + span[0].length;
   }
   const rest = text.slice(from).replace(CITATION, "");
-  return { content: content.join("") + rest, prose: [...prose, rest].join(" ").trim() };
+  // Leave a non-space boundary in the check only: "You `don't` run" is not "You run".
+  return { content: content.join("") + rest, prose: [...prose, rest].join("\0").trim() };
+}
+
+/** Keep blank lines verbatim. An inline span cannot cross a paragraph break. */
+function cleanProse(text: string, beforeCall: boolean): string {
+  const parts = text.split(/(\r?\n[ \t]*\r?\n)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const { content, prose } = cleanParagraph(parts[i]);
+    parts[i] = beforeCall && i === parts.length - 1 && tellsUserToRunIt(prose) ? "" : content;
+  }
+  return parts.join("");
 }
 
 /** Only the final paragraph outside a fenced example can be an instruction
  *  to run the call. Keep earlier paragraphs and the examples themselves. */
 function answerBeforeCall(text: string): string {
+  const answer = text.trimEnd();
   const output: string[] = [];
-  const paragraph: string[] = [];
-  let fence: string | undefined;
-  for (const line of text.trimEnd().split("\n")) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1];
-      if (close && close[0] === fence[0] && close.length >= fence.length) fence = undefined;
-      output.push(line);
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/.exec(line);
-    if (open && (open[1][0] === "~" || !open[2].includes("`"))) fence = open[1];
-    if (!fence && line.trim()) {
-      paragraph.push(line);
-      continue;
-    }
-    if (paragraph.length) {
-      output.push(cleanParagraph(paragraph.join("\n")).content);
-      paragraph.length = 0;
-    }
-    output.push(line);
+  let from = 0;
+  for (const { start, end } of fencedExampleSpans(answer)) {
+    output.push(cleanProse(answer.slice(from, start), false), answer.slice(start, end));
+    from = end;
   }
-  const { content, prose } = cleanParagraph(paragraph.join("\n"));
-  if (!tellsUserToRunIt(prose)) output.push(content);
-  return output.join("\n").trim();
+  output.push(cleanProse(answer.slice(from), true));
+  return output.join("").trim();
 }
 
 function cappedComment(text: string): string {

@@ -528,6 +528,14 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
   }
 
   for (const stream of [false, true]) {
+    it(`keeps a nested example and drops the following instruction (#201), stream=${stream}`, async () => {
+      const answer = "Example:\n```\n```bash\necho example\n```\n```";
+      const msg = await ask([answer + "\nRun this to list the files.\n```bash\nls\n```"], stream);
+      expect(msg.content).toBe(answer);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls" });
+    });
+
     it(`keeps the example but drops the instruction to run the call (#201), stream=${stream}`, async () => {
       const answer = "Here is an example:\n```markdown\nYou can copy [1](https://example.com).\n```";
       const msg = await ask([answer + "\nRun this to list the files.\n```bash\nls\n```"], stream);

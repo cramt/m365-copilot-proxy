@@ -39,6 +39,30 @@ describe("toolTurnNarration", () => {
     ]) expect(toolTurnNarration(answer + listing, tools)).toBe(answer);
   });
 
+  const nested = "A fenced example:\n```markdown\n```sh\necho example\n```\n```";
+
+  it("removes a prose citation after a nested example (#201)", () => {
+    const answer = nested + "\n\nChecking the folder.";
+    expect(toolTurnNarration(answer + " [1](https://contoso-my.sharepoint.com/a.pdf)" + listing, tools)).toBe(answer);
+  });
+
+  it("keeps links in a bare block following a nested example (#201)", () => {
+    const answer = nested + "\nOutput:\n```\nSee [1](https://example.com) for details.\n```\nChecking now:";
+    expect(toolTurnNarration(answer + listing, tools)).toBe(answer);
+  });
+
+  it("drops instructions after nested examples in the caller's prefix (#201)", () => {
+    for (const example of [nested, "~~~md\n~~~~sh\necho example\n~~~~\n~~~"]) {
+      const ahead = example + "\nOpen PowerShell in the project folder first.\n";
+      expect(toolTurnNarration(listing, tools, ahead + listing, ahead)).toBe(example);
+    }
+  });
+
+  it("does not join words across inline code into an instruction (#201)", () => {
+    const answer = "You `don't` run it directly — I will check the script first.";
+    expect(toolTurnNarration(answer + listing, tools)).toBe(answer);
+  });
+
   it("drops only the instruction after an answer or a closing fence (#201)", () => {
     const example = "Here is the output:\n```text\nName Size\n```";
     for (const advice of ["Run this to list the files.", "Open PowerShell in the project folder first."]) {

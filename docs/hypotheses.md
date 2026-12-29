@@ -12344,3 +12344,12 @@ survived intact and the trailing instruction disappeared. All five failed
 with the narration from b3568f5 on 455d541. All five pass when the check
 reads only the final paragraph and citation removal skips code. The
 scripted client still receives one `ls` call. No live turns were used.
+
+**Nested examples.** Tracking a single fence should make the inner closer
+end the example early. Treating inline code as whitespace should also turn
+“You `don't` run” into an instruction. On 6f64d5a, four narration tests and
+the JSON and SSE paths of a scripted reply reproduced these failures.
+Using the core scanner's outer spans and a non-space boundary for the
+instruction check passes all six. Prose citations disappear after the
+example, links in the next block survive, and the client receives only
+the final `ls` call. No live turns were used.
