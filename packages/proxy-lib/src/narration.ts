@@ -1,14 +1,12 @@
-import { firstToolCallSpan } from "@m365-copilot/core";
+import { fencedExampleSpans, firstToolCallSpan } from "@m365-copilot/core";
 
 type Tools = Parameters<typeof firstToolCallSpan>[1];
 
-/** The longest narration a tool turn passes on; past it the text is cut at a word. */
-const NARRATION_MAX_CHARS = 800;
+/** Only the fallback from shell comments is abbreviated. The answer may precede the call. */
+const COMMENT_MAX_CHARS = 800;
 
 /** A fence opening a line: three or more backticks or tildes, then its info string. */
 const FENCE_OPENER = /^[ \t]*(?:`{3,}|~{3,})[^\n]*\n/m;
-/** A line that opens or closes a fence. */
-const FENCE_LINE = /^[ \t]*(?:`{3,}|~{3,})/;
 /** A shell comment line (not a `#!` shebang). */
 const COMMENT_LINE = /^[ \t]*#(?!!)[ \t]?(.*)$/;
 /** M365's citation of what it grounded a sentence in: a bare number linking to the
@@ -24,25 +22,66 @@ const RUN_IT_YOURSELF: readonly RegExp[] = [
   /\bpaste\b/i,
   /\bstart menu\b/i,
   /\bneed you to\b/i,
-  /\byou(?:'ll| will| can| could| need to| should| may want to)?\s+(?:run|open|paste|copy|execute)\b/i,
+  /\byou(?:'ll| will| can| could| need to| should| may want to)?\s+(?:run|paste|copy|execute)\b/i,
   /(?:^|[.;:!?]\s+|,\s*so\s+|\bso\s+)(?:please\s+)?(?:run|copy|execute) (?:this|it|that|the (?:block|command|script|check))\b/i,
-  /(?:^|[.;:!?]\s+|,\s*so\s+|\bso\s+)(?:please\s+)?open (?:a |an |the |your )?(?:new |own |local )?(?:\*\*)?(?:windows )?(?:powershell|terminal|command prompt)\b/i,
+  /(?:^|[.;:!?]\s+|,\s*so\s+|\bso\s+|\byou(?:'ll| will| can| could| need to| should| may want to)?\s+)(?:please\s+)?open (?:a |an |the |your )?(?:new |own |local )?(?:\*\*)?(?:windows )?(?:powershell|terminal|command prompt)\b/i,
 ];
 
 function tellsUserToRunIt(text: string): boolean {
   return RUN_IT_YOURSELF.some((re) => re.test(text));
 }
 
-function capped(text: string): string {
-  if (text.length <= NARRATION_MAX_CHARS) return text;
-  const cut = text.slice(0, NARRATION_MAX_CHARS);
+/** Strip citations in prose, keeping inline code verbatim and out of the
+ *  instruction check. Backtick runs must match even in a multi-line span. */
+function cleanParagraph(text: string): { content: string; prose: string } {
+  const content: string[] = [];
+  const prose: string[] = [];
+  let from = 0;
+  for (const span of text.matchAll(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g)) {
+    const before = text.slice(from, span.index).replace(CITATION, "");
+    content.push(before, span[0]);
+    prose.push(before);
+    from = span.index + span[0].length;
+  }
+  const rest = text.slice(from).replace(CITATION, "");
+  // Leave a non-space boundary in the check only: "You `don't` run" is not "You run".
+  return { content: content.join("") + rest, prose: [...prose, rest].join("\0").trim() };
+}
+
+/** Keep blank lines verbatim. An inline span cannot cross a paragraph break. */
+function cleanProse(text: string, beforeCall: boolean): string {
+  const parts = text.split(/(\r?\n[ \t]*\r?\n)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const { content, prose } = cleanParagraph(parts[i]);
+    parts[i] = beforeCall && i === parts.length - 1 && tellsUserToRunIt(prose) ? "" : content;
+  }
+  return parts.join("");
+}
+
+/** Only the final paragraph outside a fenced example can be an instruction
+ *  to run the call. Keep earlier paragraphs and the examples themselves. */
+function answerBeforeCall(text: string): string {
+  const answer = text.trimEnd();
+  const output: string[] = [];
+  let from = 0;
+  for (const { start, end } of fencedExampleSpans(answer)) {
+    output.push(cleanProse(answer.slice(from, start), false), answer.slice(start, end));
+    from = end;
+  }
+  output.push(cleanProse(answer.slice(from), true));
+  return output.join("").trim();
+}
+
+function cappedComment(text: string): string {
+  if (text.length <= COMMENT_MAX_CHARS) return text;
+  const cut = text.slice(0, COMMENT_MAX_CHARS);
   const space = cut.lastIndexOf(" ");
-  return `${(space > NARRATION_MAX_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  return `${(space > COMMENT_MAX_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
 /**
  * What the model says it's doing on a tool turn, for the client to show beside
- * the call, as Codex shows its own models' commentary: the prose that leads into
+ * the call, as Codex shows its own models' commentary: the answer, including examples, before
  * the first tool block, or else the comment lines that open it (`# Map each form
  * to its pages`). Claude models wrote a sentence before the block on most calls and
  * GPT-6.2 Astra opened its commands with a comment (§60 F165). The text after the
@@ -66,10 +105,10 @@ export function toolTurnNarration(reply: string, tools?: Tools, saidIn: string =
   const block = toolBlock(reply, tools);
   if (!block) return null;
   const lead = (): number => (saidIn === reply ? block.start : ((toolBlock(saidIn, tools) ?? firstFence(saidIn))?.start ?? saidIn.length));
-  const said = leadIn(ahead ?? saidIn.slice(0, lead())).replace(CITATION, "").trim();
-  if (said && !tellsUserToRunIt(said)) return capped(said);
+  const said = answerBeforeCall(ahead ?? saidIn.slice(0, lead()));
+  if (said) return said;
   const comments = openingComments(reply.slice(block.start, block.end));
-  return comments && !tellsUserToRunIt(comments) ? capped(comments) : null;
+  return comments && !tellsUserToRunIt(comments) ? cappedComment(comments) : null;
 }
 
 /** The first tool block: by the parser's rule when the tools are known, else the first fence. */
@@ -80,16 +119,6 @@ function toolBlock(reply: string, tools?: Tools): { start: number; end: number }
 function firstFence(text: string): { start: number; end: number } | null {
   const opener = FENCE_OPENER.exec(text);
   return opener ? { start: opener.index, end: text.length } : null;
-}
-
-/** The prose that leads into the block: what follows the last example block ahead
- *  of it (`It prints this: ```text…``` Checking it:`), else all of it. */
-function leadIn(preamble: string): string {
-  const lines = preamble.split("\n");
-  const fences = lines.flatMap((line, i) => (FENCE_LINE.test(line) ? [i] : []));
-  if (fences.length === 0) return preamble.trim();
-  const after = fences.length % 2 === 0 ? lines.slice(fences[fences.length - 1] + 1).join("\n").trim() : "";
-  return after || lines.slice(0, fences[0]).join("\n").trim();
 }
 
 /** The comment lines that open a block, whose first line is its fence. */

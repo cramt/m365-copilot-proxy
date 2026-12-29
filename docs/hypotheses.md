@@ -12318,3 +12318,38 @@ each start a browser login, on the one browser profile. That has not been seen. 
 `chromium.launchPersistentContext` on one new profile folder at the same moment, without a sign-in: does the
 second browser start? **Answered** for the profile by that. Whether each of the two requests gets its token
 when both logins start at the same moment takes two sign-ins of one account at once, which was not tried.
+
+---
+
+## 84. Dec 28–29 2026 — text before a tool call (#201)
+
+**Hypothesis.** The proxy loses the example and the answer around it after it
+has already found the right call. The test would disprove this if the full
+answer reached the client, or if the example ran in place of the call.
+
+**Probe.** `pnpm exec vitest run packages/proxy-lib/src/streaming.test.ts -t '#201'`
+uses a scripted reply with a nested Markdown example, “You open with three
+backticks”, more than 800 characters of text, a call to list the files and a
+claim about its result. Both paths (JSON and SSE) returned null content on
+92c4a1d. With the full prefix and the narrower terminal check, both return the
+answer through “Now the listing:”, one call for `ls` and no claim about its
+result. Both paths use the same scripted reply.
+
+**Follow-up.** Checking the entire answer for instructions to run the call
+should lose examples containing `paste` and miss “Run this” after a fence.
+Stripping citations throughout should also damage links shown as code.
+The three new cases in `narration.test.ts` and the second scripted reply
+in `streaming.test.ts` (JSON and SSE) would disprove this if the examples
+survived intact and the trailing instruction disappeared. All five failed
+with the narration from b3568f5 on 455d541. All five pass when the check
+reads only the final paragraph and citation removal skips code. The
+scripted client still receives one `ls` call. No live turns were used.
+
+**Nested examples.** Tracking a single fence should make the inner closer
+end the example early. Treating inline code as whitespace should also turn
+“You `don't` run” into an instruction. On 6f64d5a, four narration tests and
+the JSON and SSE paths of a scripted reply reproduced these failures.
+Using the core scanner's outer spans and a non-space boundary for the
+instruction check passes all six. Prose citations disappear after the
+example, links in the next block survive, and the client receives only
+the final `ls` call. No live turns were used.

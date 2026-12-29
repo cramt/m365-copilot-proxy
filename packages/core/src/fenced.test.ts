@@ -4,6 +4,7 @@ import {
   renderFencedCall,
   parseFencedToolCalls,
   findFirstToolFence,
+  fencedExampleSpans,
   unreadableToolFence,
   buildSpecMap,
   formatFencedToolDefinitions,
@@ -30,6 +31,15 @@ import {
   type LeftOutBlock,
 } from "./fenced.js";
 import type { ToolDef } from "./tools.js";
+
+describe("fencedExampleSpans", () => {
+  it("keeps nested examples whole and includes an unfinished last block", () => {
+    const first = "```markdown\r\n```sh\r\necho hello\r\n```\r\n```";
+    const last = "~~~text\r\n[1](https://example.com)";
+    const text = "First:\r\n" + first + "\r\nNext:\r\n" + last;
+    expect(fencedExampleSpans(text).map(({ start, end }) => text.slice(start, end))).toEqual([first, last]);
+  });
+});
 
 const bash: ToolDef = {
   type: "function",

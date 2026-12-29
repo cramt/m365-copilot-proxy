@@ -397,7 +397,7 @@ describe("a tool call the proxy can't read", () => {
     const first = "The script prints this:\n```python\nprint(1)\n```\nRunning it:\n```bash\npython demo.py";
     const msg = await ask([first, "Here it is again.\n```bash\npython demo.py\n```"]);
     expect(scripted.texts).toHaveLength(2);
-    expect(msg.content).toBe("Running it:");
+    expect(msg.content).toBe("The script prints this:\n```python\nprint(1)\n```\nRunning it:");
     expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "python demo.py" });
   });
 
@@ -620,6 +620,36 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
   }
 
   for (const stream of [false, true]) {
+    it(`keeps a nested example and drops the following instruction (#201), stream=${stream}`, async () => {
+      const answer = "Example:\n```\n```bash\necho example\n```\n```";
+      const msg = await ask([answer + "\nRun this to list the files.\n```bash\nls\n```"], stream);
+      expect(msg.content).toBe(answer);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls" });
+    });
+
+    it(`keeps the example but drops the instruction to run the call (#201), stream=${stream}`, async () => {
+      const answer = "Here is an example:\n```markdown\nYou can copy [1](https://example.com).\n```";
+      const msg = await ask([answer + "\nRun this to list the files.\n```bash\nls\n```"], stream);
+      expect(msg.content).toBe(answer);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls" });
+    });
+
+    it(`keeps the answer before a tool call, including its example and text past 800 characters (#201), stream=${stream}`, async () => {
+      const answer = [
+        "A fenced code block looks like this:",
+        "````markdown", "```sh", "echo hello", "```", "````",
+        "You open with three backticks and an optional language tag.",
+        "The language tag selects highlighting. ".repeat(24).trim(),
+        "Now the listing:",
+      ].join("\n");
+      const msg = await ask([answer + "\n```bash\nls\n```\nThe directory is empty."], stream);
+      expect(msg.content).toBe(answer);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls" });
+    });
+
     it(`uses the fresh conversation's text after a failed re-ask for an unclosed call (#194), stream=${stream}`, async () => {
       const first = "I'll list the files.\n\n```bash\nls";
       const failed = { fullText: "", messageType: "Disengaged" };
@@ -879,8 +909,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       const msg = await ask(["```reply\nIt prints this:\n```\nfoo\n```\nChecking the files next.\n```\n\n```bash\nls\n```\n```reply\nThe files are listed.\n```"], stream);
       expect(msg.tool_calls).toHaveLength(1);
       expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("ls");
-      // The prose that leads into the call: what follows the example block (narration.ts).
-      expect(msg.content).toBe("Checking the files next.");
+      expect(msg.content).toBe("It prints this:\n```\nfoo\n```\nChecking the files next.");
     });
 
     // The calls beside a reply block are read with the request's own list, as without
@@ -970,7 +999,8 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       const ASKED = "(Note: the tool block that the last note asked about was not run. ";
       // An answer's sample holds a tool block, more of the answer follows it, and a call stands after the block: for
       // the fence scanner alone the example is the reply's first tool block, and the proxy asks about it.
-      const sample = "```reply\nA fenced block looks like this:\n\n```\n```bash\necho example\n```\n```\n\n" + tail + "\n```\n\n```bash\nls\n```";
+      const exampleText = "A fenced block looks like this:\n\n```\n```bash\necho example\n```\n```";
+      const sample = "```reply\n" + exampleText + "\n\n" + tail + "\n```\n\n```bash\nls\n```";
       const declined = "That block was an example in my answer. I did not mean to run it.";
 
       /** One request with the upstream turns `replies`, and then the request that carries the result of the call
@@ -1000,10 +1030,10 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       it("says which block ran when the model answers the proxy's question without a call", async () => {
         const { first, prompt } = await twoRequests([sample, declined]);
         expect(scripted.texts.at(-2)).toContain("it could be a call, or a part of the text in your ```reply block");
-        // The call after the block is passed on, with the sentence ahead of it. Nothing follows that call: the text
+        // The call after the block is passed on, with the answer ahead of it. Nothing follows that call: the text
         // after the scanner's first tool block, which is the example, is not what the note measures.
         expect(command(first)).toBe("ls");
-        expect(first.content).toBe(tail);
+        expect(first.content).toBe(exampleText + "\n\n" + tail);
         expect(prompt.startsWith(ASKED + "The tool call in your reply before that note was run. Here is the real output of that call:)")).toBe(true);
         expect(prompt).not.toContain("anything you wrote after it");
         expect(prompt).not.toContain("your previous reply");
@@ -1014,18 +1044,18 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         expect(command(first)).toBe("ls");
         expect(prompt.startsWith(ASKED + "Only the first of the 2 tool calls in your reply before that note was run; the other one was not. Here is")).toBe(true);
         // One sentence and the sample in the block, the call, and then 157 characters.
-        const short = "```reply\nA fenced block looks like this:\n\n```\n```bash\necho example\n```\n```\n```\n\n```bash\nls\n```\n\n" + tail;
+        const short = "```reply\n" + exampleText + "\n```\n\n```bash\nls\n```\n\n" + tail;
         ({ first, prompt } = await twoRequests([short, declined]));
         expect(command(first)).toBe("ls");
-        expect(first.content).toBe("A fenced block looks like this:");
+        expect(first.content).toBe(exampleText);
         expect(prompt.startsWith(ASKED + "Only the tool call in your reply before that note was acted on; anything you wrote after it was written")).toBe(true);
       });
 
       it("keeps the text ahead of the reply's own call when the answer sends that call again", async () => {
-        // The answer sends the call that stood after the block: its lead-in is the sentence ahead of it.
+        // The answer sends the call that stood after the block: its lead-in is the full answer ahead of it.
         let { first, prompt } = await twoRequests([sample, "The sample was an example. This is the call that I meant:\n\n```bash\nls\n```"]);
         expect(command(first)).toBe("ls");
-        expect(first.content).toBe(tail);
+        expect(first.content).toBe(exampleText + "\n\n" + tail);
         expect(prompt).not.toContain("(Note:");
         // The answer sends the block that the question was about: its lead-in is the text ahead of that block.
         ({ first, prompt } = await twoRequests([sample, "```bash\necho example\n```"]));
@@ -1077,7 +1107,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         const asked = await twoRequests([sample + "\n\n" + tail, "The sample was an example. This is the call that I meant:\n\n```bash\nls\n```"]);
         expect(scripted.texts.at(-2)).toContain("it could be a call, or a part of the text in your ```reply block");
         expect(command(asked.first)).toBe("ls");
-        expect(asked.first.content).toBe(tail);
+        expect(asked.first.content).toBe(exampleText + "\n\n" + tail);
         // When the model answers the question without a call, the reply that is a document without the reply tool
         // goes out as text: a request without the option runs nothing of it, so the call after the block is not
         // passed on either.
@@ -1215,7 +1245,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
         // In the conversation that holds it, an answer without a call leaves the first reply's call.
         msg = await ask([sample, "That block was an example."], stream);
         expect(commands(msg)).toEqual(["ls"]);
-        expect(msg.content).toBe("Now the real one.");
+        expect(msg.content).toBe("Here is how it looks:\n```\n```bash\necho example\n```\n```\nNow the real one.");
       });
     });
 
@@ -1279,7 +1309,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
           vi.stubEnv("M365_NO_FENCE_RETRY", off);
           const msg = await ask([live], stream);
           expect(commands(msg)).toEqual(["git log --oneline -5"]);
-          expect(msg.content).toBe("Now let me run it in your project:");
+          expect(msg.content).toBe(said + "\n\nHere's what the output looks like:\n\n" + sample + "\n\nNow let me run it in your project:");
         }
         vi.stubEnv("M365_NO_FENCE_RETRY", "");
         // The same answer without a call: the sample keeps its two fences.
@@ -1402,7 +1432,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
           + "\n\n```reply\nNow the tests.\n```\n\n```bash\nnpm test\n```\n<tool_response>\nok\n</tool_response>";
         let msg = await ask([session], stream);
         expect(commands(msg)).toEqual(["cat README.md"]);
-        expect(msg.content).toBe("I'll read the README. Its sections:");
+        expect(msg.content).toBe("I'll read the README. Its sections:\n```text\nintro, setup\n```");
         // The same with the call on the line after the block.
         msg = await ask(["```reply\nI'll read the README.\n```\n```bash\ncat README.md\n```\n" + result + "\n\n```bash\nnpm test\n```"], stream);
         expect(commands(msg)).toEqual(["cat README.md"]);
@@ -1571,7 +1601,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       expect(scripted.texts).toHaveLength(2);
       expect(scripted.texts[1]).toContain("couldn't be read as a tool call");
       expect(JSON.parse(msg.tool_calls[0].function.arguments).command).toBe("cat > a.txt <<'EOF'\nhello\nEOF");
-      expect(msg.content).toBe("I'll write the file. It will hold what this prints:");
+      expect(msg.content).toBe("I'll write the file. It will hold what this prints:\n```bash\nls\n```");
     });
 
     // A tool block inside a block that never closed reads two ways: an example in the answer, or a
@@ -1660,7 +1690,7 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       const first = "Here is the file:\n```text\nold\n```\nI'll edit it.\n```str_replace\npath: a.ts\nold\nnew\n```";
       const again = "```str_replace\npath: a.ts\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```";
       const msg = await ask([first, again], stream, [edit]);
-      expect(msg.content).toBe("I'll edit it.");
+      expect(msg.content).toBe("Here is the file:\n```text\nold\n```\nI'll edit it.");
       expect(msg.tool_calls[0].function.name).toBe("str_replace");
     });
 
@@ -1996,13 +2026,12 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
 
     it(`reads the first reply's reply blocks once for the text beside a call that a re-ask returned, stream=${stream}`, async () => {
       vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
-      // The first reply's block holds an example of a block in tildes, and the text beside the call is what follows that
-      // example. Unwrapped a second time, the example would lose its fence lines, and all of the block's text would go out.
+      // Unwrapping a second time would strip the tilde fences from the example.
       const first = "```reply\nI'll write it. A tilde block looks like this:\n~~~reply\n<text>\n~~~\nNow the file.\n```\n```bash\ncat > a.txt <<'EOF'\nhello";
       const msg = await ask([first, "```bash\ncat > a.txt <<'EOF'\nhello\nEOF\n```"], stream);
       expect(scripted.texts).toHaveLength(2);
       expect(msg.tool_calls).toHaveLength(1);
-      expect(msg.content).toBe("Now the file.");
+      expect(msg.content).toBe("I'll write it. A tilde block looks like this:\n~~~reply\n<text>\n~~~\nNow the file.");
     });
 
     it(`sends the text ahead of the call that was read when a reply block ahead of it holds an example (hyp §69 F193), stream=${stream}`, async () => {
@@ -2014,11 +2043,11 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
       let msg = await ask(["```reply\nThe edit would look like this:\n```bash\nsed -i 's/one/two/' a.txt\n```\n```\n\nThe config is in package.json.\n```bash\ncat package.json\n```"], stream);
       expect(msg.tool_calls).toHaveLength(1);
       expect(command(msg)).toBe("cat package.json");
-      expect(msg.content).toBe("The config is in package.json.");
+      expect(msg.content).toBe("The edit would look like this:\n```bash\nsed -i 's/one/two/' a.txt\n```\n\nThe config is in package.json.");
       // The block's own sentence after its example leads into the call.
       msg = await ask(["```reply\nAn example:\n```bash\nnpm test\n```\nNow the real listing.\n```\n\n```bash\nls\n```"], stream);
       expect(command(msg)).toBe("ls");
-      expect(msg.content).toBe("Now the real listing.");
+      expect(msg.content).toBe("An example:\n```bash\nnpm test\n```\nNow the real listing.");
       // A block whose closing fence is glued to its last line: the fence is no part of the text.
       msg = await ask(["```reply\nI'll list the files.```\n\n```bash\nls\n```"], stream);
       expect(command(msg)).toBe("ls");

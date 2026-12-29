@@ -122,6 +122,7 @@ export {
   strippedTypeMember,
   findRecognizedShellTool,
   toolsBlock,
+  fencedExampleSpans,
   type TranscriptStyle,
 } from "./fenced.js";
 
