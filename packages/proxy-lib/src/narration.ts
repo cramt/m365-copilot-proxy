@@ -31,6 +31,52 @@ function tellsUserToRunIt(text: string): boolean {
   return RUN_IT_YOURSELF.some((re) => re.test(text));
 }
 
+/** Strip citations in prose, keeping inline code verbatim and out of the
+ *  instruction check. Backtick runs must match even in a multi-line span. */
+function cleanParagraph(text: string): { content: string; prose: string } {
+  const content: string[] = [];
+  const prose: string[] = [];
+  let from = 0;
+  for (const span of text.matchAll(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g)) {
+    const before = text.slice(from, span.index).replace(CITATION, "");
+    content.push(before, span[0]);
+    prose.push(before);
+    from = span.index + span[0].length;
+  }
+  const rest = text.slice(from).replace(CITATION, "");
+  return { content: content.join("") + rest, prose: [...prose, rest].join(" ").trim() };
+}
+
+/** Only the final paragraph outside a fenced example can be an instruction
+ *  to run the call. Keep earlier paragraphs and the examples themselves. */
+function answerBeforeCall(text: string): string {
+  const output: string[] = [];
+  const paragraph: string[] = [];
+  let fence: string | undefined;
+  for (const line of text.trimEnd().split("\n")) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = undefined;
+      output.push(line);
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/.exec(line);
+    if (open && (open[1][0] === "~" || !open[2].includes("`"))) fence = open[1];
+    if (!fence && line.trim()) {
+      paragraph.push(line);
+      continue;
+    }
+    if (paragraph.length) {
+      output.push(cleanParagraph(paragraph.join("\n")).content);
+      paragraph.length = 0;
+    }
+    output.push(line);
+  }
+  const { content, prose } = cleanParagraph(paragraph.join("\n"));
+  if (!tellsUserToRunIt(prose)) output.push(content);
+  return output.join("\n").trim();
+}
+
 function cappedComment(text: string): string {
   if (text.length <= COMMENT_MAX_CHARS) return text;
   const cut = text.slice(0, COMMENT_MAX_CHARS);
@@ -64,8 +110,8 @@ export function toolTurnNarration(reply: string, tools?: Tools, saidIn: string =
   const block = toolBlock(reply, tools);
   if (!block) return null;
   const lead = (): number => (saidIn === reply ? block.start : ((toolBlock(saidIn, tools) ?? firstFence(saidIn))?.start ?? saidIn.length));
-  const said = (ahead ?? saidIn.slice(0, lead())).replace(CITATION, "").trim();
-  if (said && !tellsUserToRunIt(said)) return said;
+  const said = answerBeforeCall(ahead ?? saidIn.slice(0, lead()));
+  if (said) return said;
   const comments = openingComments(reply.slice(block.start, block.end));
   return comments && !tellsUserToRunIt(comments) ? cappedComment(comments) : null;
 }

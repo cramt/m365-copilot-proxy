@@ -28,7 +28,7 @@ const log = createLogger("augloop");
 /** The scope of AugLoop's token. The proxy's MSAL client gets it silently, as it gets Chathub's. */
 export const AUGLOOP_SCOPE = "https://augloop.office.com/v2/.default";
 
-/** The main endpoint: the one that Word's web client connects to (2026-12-21). M365_AUGLOOP_URL replaces it (a local server, in tests). */
+/** The main endpoint: the one that Word's web client connects to (2026-12-21). Excel's web client connected to it in one page load and to `wss://augloop.office.com/` in another, two minutes later (2026-12-27), and the proxy's session for Excel opens on either. M365_AUGLOOP_URL replaces it (a local server, in tests). */
 const MAIN_ENDPOINT = "wss://augloop.svc.cloud.microsoft/";
 
 const SESSION = "AugLoop_Session_Protocol_";
@@ -139,7 +139,7 @@ export interface AugLoopOpenOptions {
 
 async function defaultToken(): Promise<string> {
   const token = await getTokenForScope([AUGLOOP_SCOPE]);
-  if (!token) throw new Error("No token for AugLoop, the service behind the Office apps' Copilot agents. Sign in again, or take the app's backend (word) out of M365_BACKENDS.");
+  if (!token) throw new Error("No token for AugLoop, the service behind the Office apps' Copilot agents. Sign in again, or take the apps' backends (word, excel) out of M365_BACKENDS.");
   return token;
 }
 

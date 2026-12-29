@@ -49,7 +49,7 @@ const STOP_ON_THROTTLE = !args.includes("--no-stop-on-throttle");
 const THROTTLED = /HTTP 429|m365_throttled/;
 // The Opus priority-access wall is a 429 too, but a different one: it lifts at
 // midnight UTC (weekly: Monday), not after about an hour, and only for that model.
-// So is the 429 for a used-up allowance of Word's agent, whose text is its own.
+// So is the 429 for a used-up allowance of Word's or Excel's agent, which has its own text.
 const PRIORITY_EXHAUSTED = /priority_access_exhausted|priority access to|the allowance of .+ is used up/i;
 
 // --- Docker sandbox: model-generated commands run in a --network none container

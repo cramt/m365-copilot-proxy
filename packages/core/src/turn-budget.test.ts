@@ -98,7 +98,7 @@ describe("the turns of an Office app's agent (§78 F238)", () => {
     const { file } = logDir([
       turnLine(T0),
       line(T0 + 1000, "Word turn 0: selectedModel=Auto, cid=new, text=\"hi\" (2 chars)"),
-      line(T0 + 2000, "Word turn 0 ended: Success, 4 chars; 37 of its model's turns left today, 43 this week"),
+      line(T0 + 2000, "Word turn 0 ended: Success, 4 chars; of its model's turns 37 left today, 43 left this week"),
       line(T0 + 3000, "Word turn 1: selectedModel=Auto, cid=c1, text=\"hi\" (2 chars)"),
       line(T0 + 4000, "Word turn 1 ended: Throttled (error_user_throttled), 0 chars"),
       line(T0 + 5000, "Word turn 2: selectedModel=Auto, cid=c1, text=\"hi\" (2 chars)"),

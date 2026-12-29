@@ -441,7 +441,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   entry out alone, didn't stop the search (docs/hypotheses.md §64 F182).
 - **Cowork and Code are another service, and every turn there costs credits.** A model ID with `(cowork)` or
   `(code)` (`<model>(<backend>)[_<window>][_credit]`, `core/src/backends.ts`) runs on Copilot's agent
-  runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all four by
+  runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all five by
   default; an ID without one stays on Chat unless `M365_DEFAULT_BACKEND` moves it). Its turns use the user's
   Copilot credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
   follow the runtime's live catalog (`runtimeCatalog`), which dropped every GPT model on Nov 19 2026 and
@@ -465,9 +465,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
 - **Word's Copilot agent is a fourth backend, on a third service.** A model ID with `(word)` runs on the
   OfficeAgent workflow of AugLoop, the service behind the Office apps' Copilot panes, when `M365_BACKENDS`
   lists `word` (it does by default): `core/src/augloop.ts` is the session, `office-agent.ts` the workflow
-  as any app would use it, `word-agent.ts` Word's own values (API doc §15, hypotheses §78). Excel and
-  PowerPoint come later, so name shared code for AugLoop or the OfficeAgent workflow, and name for Word
-  only what is Word's. On a premium account Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, and Opus 5 and Opus 4.8
+  as any app would use it, `word-agent.ts` Word's own values (API doc §15, hypotheses §78). Excel's agent is
+  the next item, PowerPoint's agent comes later: name shared code for AugLoop or OfficeAgent, and for an app
+  only that app's own code. On a premium account Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, and Opus 5 and Opus 4.8
   together there count each turn on Word's own allowances (the `…Word` keys of `scripts/metering.mjs`; 40,
   80, 40 and 40 a day), which its owner may need in Word itself, so don't sweep the metered entries there;
   `auto(word)`, `gpt-6.1-sol(word)`, `gpt-5.6(word)` and `gpt-5.5(word)` count on no allowance. A
@@ -476,25 +476,34 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   ends, so a turn the proxy stops waiting for must be cancelled (`giveUp` in `office-agent.ts`), or it
   takes its unit later. The server ignores a cancel that comes before the turn's first annotation, so the
   proxy holds it until then (`cancelDue`). The agent's turns don't say what is left, but for some once 90%
-  is used. `metering.ts` keeps the counts, as the keys of Chathub's map: from the model contract, which
-  the throttle doesn't count and which has the lower of a model's two counts (the other follows, since
-  both fall together, §78 F239), from the map of every paid-scenario turn that the proxy sends over
-  Chathub, and less the turns answered since. It has a map read with a `Grok_Auto` turn only on a UTC day
-  on which the process has had no map with both of the model's keys (where the contract has no count of
-  the model, also when the counts are 30 minutes old and changed since, or at 0: `readDue`), and only once
-  the day's first ask of the contract about the model has ended, answered or not (`readsWaiting`), since
-  the throttle counts that turn like any other (§78 F237): when you need a count, ask the contract, and
-  don't send a turn for the map with every turn. A count is of the time its turn or ask was sent, not of
-  its arrival: a map asked for as a turn ended came without that turn. **Nothing waits for a map, or for
-  the model contract:** a request acts on what is known then. A model that is used up gets no turn to ask
-  with, so `refreshOfficeAgentAllowance` has the contract asked about it, on a connection of its own:
-  without that, and without turns on other models, a wrong count of 0 would refuse the model until 00:00
-  UTC. Keys differ between accounts (the `…Word` keys of GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.3
-  Supernova, at 0, only on some), so a key that is missing, or two that are both 0, say nothing about a
-  model: only one of the two at 0 is an allowance used up. When the contract, as it last answered (on that
+  is used. `metering.ts` keeps the counts, under the names of the keys of Chathub's map: from the model
+  contract, which the throttle doesn't count and which has the lower of a model's two counts (§78 F239, §83
+  F256), less the turns answered since, and from the map of every turn that the proxy sends over Chathub for
+  a request. A paid-scenario turn's map has both counts of each of Word's allowances, and the map of a
+  premium account's included-scenario turn has both counts of GPT-6.2 Sol's allowance alone (the count that
+  the contract doesn't give is then moved by as much as the other one changed, since each turn lowers both).
+  **The proxy sends no turn to read a count that the contract has:** that one count is what a response
+  carries, and `exhaustionOfAllowance` refuses the model for the count's period once it is at 0. A
+  `Grok_Auto` turn for the map, which the throttle counts like any other (§78 F237), goes only for a model
+  with a `budget` in `word-agent.ts` (`gpt-6.2-astra` and `gpt-6.3-astra`, billed by credits, have one too)
+  that the contract, asked on that UTC day, serves without a count of turns while it counts other entries
+  (`refreshOfficeAgentAllowance`, `readDue`): no account tried had one. When you need a count, ask
+  the contract and send no turn for the map: `readOfficeAgentContract` does it, and
+  `scripts/metering.mjs` prints both apps' answers, with `--contracts-only` and no turn at all. A
+  count is of the time its turn or ask was sent, not of its arrival: a map asked for as a turn ended
+  came without that turn. **Nothing waits for the model contract, or for a map:** a request acts on
+  what is known then. A model that is used up gets no turn to ask with, so
+  `refreshOfficeAgentAllowance` has the contract asked about it, on a connection of its own: without
+  that, and without turns on other models, a wrong count of 0 would refuse the model until 00:00 UTC.
+  Keys differ between accounts (the `…Word` keys of GPT-6.2 Astra, GPT-6.3 Astra and GPT-6.3 Supernova, at
+  0, only on some), so a key that is missing, or two that are both 0, say nothing about a model. An
+  allowance is used up when one of its two counts is at 0 and the other is above 0, or when the contract's
+  count is at 0 and no map of the UTC day has the other one. When the contract, as it last answered (on that
   day or an earlier one), named no allowance for any entry of the picker but the credit-billed ones, the
   proxy counts no turn, reports no allowance, sends no turn for the map and refuses nothing by the map's
-  counts (`contractHasNoAllowances`). A new `…Word` key gets a budget with `app: "word"` in
+  counts (`contractHasNoAllowances`). On an account that can pay with credits no count
+  refuses a model: the turn is sent unless the contract has the model as `disabled_by_usage`,
+  and the server's answer decides. A new `…Word` key gets a budget with `app: "word"` in
   `METERED_BUDGETS` and a `budget` in `word-agent.ts`. `claude-opus-5(word)`, `claude-opus-4.8(word)`,
   `gpt-5.6(word)` and `gpt-5.5(word)` are IDs the pane's picker doesn't offer. Name an entry as the other
   model IDs are named (`gpt-5.5`), so that people can read it, and not in the agent's format (`GPT55`).
@@ -553,6 +562,97 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   `--chat-mode` says otherwise. Its `--contract [<ID>]` shows the contract's count of each entry in the
   picker and of the ID named (one that shares an entry's allowance has that entry's count), and
   `--history` lists the chats, both without a turn.
+- **Excel's Copilot agent is a fifth backend, on the workflow that Word's agent uses.** A model ID with
+  `(excel)` runs there when `M365_BACKENDS` lists `excel` (it does by default): `core/src/excel-agent.ts`
+  has Excel's own values and `excel-flights.ts` its session's flights (API doc §15, hypotheses §82). The
+  rest is the shared `office-agent.ts`, so what the item above says that the proxy does applies here too
+  (the session, the conversations, the chats' deletion, the framing, the handler), with `excel_no_reply` as
+  the code of the 502 for a reply without text. What it says that the agent does was measured on Word's
+  agent: how long Excel's agent keeps a conversation without a turn wasn't measured (§82 H82g), and a
+  conversation of dense logs had a summary in place of its first turns once it had passed a length between
+  1.50M and 1.60M characters, on `Auto` and on the Sonnet 5.5 entry (a non-premium account, §82 F254). The
+  proxy counts the agent's turns towards the account's turn budget and answers a throttled turn with the 429
+  that it has for a turn of Word's agent, but a throttle on the turns of Excel's agent has not been seen
+  (§82). Excel's agent differs in these points.
+  **No workbook is needed.** On every turn the agent asks the client for `excel.executeScript` with one script
+  that describes the open workbook, and `excelScriptResult` answers it with an empty workbook. Any other
+  script is one that the model wrote, to change cells or to read them: the proxy runs none, and answers with a
+  failed run whose text says that no workbook is open, that running the script again gives the same result,
+  and to answer in the chat. Don't shorten that text without a test: with a shorter one the agent sent a
+  second script, and the reply lacked the values (§82 F251). The proxy never sends a workbook's URL or a
+  sensitivity label. **The session sends 418 of the pane's 427 flights**, not only those with `OfficeAgent` in
+  the name, because the model contract reads others: without the `…MeteringUnit…` flights three entries had no
+  count and the Opus 5.5 entry had the count of another allowance, and `EnableDayBreakConsumption` decides
+  which denial the credit-billed entries get (§82 F249). Don't shorten the list: the proxy's turns are to
+  count as the pane's turns do. **The chat signal carries `appMetadata.excel`** (`signal.body` of the app)
+  with `financeAgentClientTools: {tools: []}`. Without it the agent asked the client for
+  `finance_agent_client.discover_capabilities` in every turn without the Chat mode. The contract's entries
+  have no `entryId` (`contractEntryIds: false`). **Excel's agent has its own counters for the allowances, and
+  no key of Chathub's map has them** (`inMap: false` in `METERED_BUDGETS`): no turn is ever sent to read them,
+  and only the model contract shows them, with the count of the day, which `scripts/metering.mjs` prints
+  for each allowance (with `--contracts-only` it sends no turn at all). The proxy refuses a turn once that
+  count, less its own turns since, is at 0 (`exhaustionOfAllowance`), as for Word's models, unless the account
+  can pay with Copilot credits. On a premium account Sonnet 5.5 (80 a day), Opus 5.5 (40), GPT-6.2 Sol (40),
+  `gpt-6.1-sol(excel)` (40) and `claude-opus-5(excel)` (40, with the IDs `Opus45` to `Opus48`) count each
+  answered turn, which the account's owner may need in Excel itself, so don't sweep the metered entries there;
+  `auto(excel)`, `gpt-5.6(excel)` and `gpt-5.5(excel)` count on none. `gpt-6.1-sol(excel)` is metered, and
+  `gpt-6.1-sol(word)` isn't. A non-premium account's contract names no allowance, the agent's turns take
+  none of its daily `chat` turns, and the agent answers when those are used up (§82 F250). **Every entry
+  is sent without the pane's Chat mode** (`chatMode: false` in `excel-agent.ts`), because in it, on a
+  non-premium account, `gpt-5.5` answered four bench tasks of five with a sentence such as "I can't edit your
+  project files in Chat mode" (§82 F255); the seven other entries that aren't billed by credits solved four or
+  five of the five in either mode. Measure in the mode the proxy sends. In the Chat mode the longest turn that
+  an entry answered was 100,000 characters longer, but for `Auto` on a non-premium account, which answered
+  1.7M characters in either mode (§82 F254), and **the agent ran scripts itself there** (a step "Ran commands"
+  in the chain of actions, and no request to the client), also when the prompt said to use no tools: 27 turns
+  in that mode had the step, and none of 436 without it (§82 F253). So to probe how a model reasons at a
+  level, send the turns without the Chat mode. Without the mode a tool-less request of the probe for an email
+  (the text alone, web search off) got "Please open Copilot in Outlook" from `gpt-6.2-sol`, `gpt-5.6` and
+  `gpt-5.5` (4 of 4), and one for a table a script first (6 of 6). **`Auto` is answered as the Sonnet 5.5
+  entry is here**, on both kinds of account and in either mode, and a made-up ID by another model, so the
+  control for "does this ID get a model of its own" is the made-up ID and never `Auto` (§82 F252). `Opus48`
+  failed in Excel in 9 turns of 9, in either mode, so the table has no Opus 4.8. `gpt-6.2-sol`, `gpt-6.1-sol`
+  and `gpt-5.5` failed a turn at the level `none` in either mode on a non-premium account (§82 F253;
+  `minEffort: "low"`). A GPT entry can answer the bench's `find-needle` in words, in either mode ("retrieve
+  the secret code"), and that answer is not a refusal of the Chat mode's kind: with the task's line named
+  `BUILD_TAG` in place of `SECRET_CODE` the four GPT entries called a tool in 12 requests of 12, and with
+  `SECRET_CODE` in 7 of 12.
+- **One proxy serves the `chat` backend, Word's agent and Excel's agent at once; keep it so.** Each
+  conversation of the pool has a session and an upstream connection of its own (a Chathub or StreamHub socket
+  for each turn, an AugLoop session for each Office conversation), the pool's key has the backend, and nothing
+  makes a request wait for another conversation's turn: with three to six conversations at once, over Chathub,
+  over StreamHub and over both in one proxy, the turns of a round began within a second and before any of them
+  ended, and each reply had the history of its own conversation (§83 F257). What they share is the account's
+  state: the turn budget (`awaitTurnBudget` decides one request at a time, and that is all that it
+  serializes), the degradation backoff, the allowances' counts, and the sign-in. So module-level state must be
+  keyed by the app's backend, and what several conversations can start at the same moment must be shared, not
+  repeated: `getTokenForScope` shares one acquisition for a set of scopes, since each Office conversation asks
+  for AugLoop's token as its session opens and a browser login has one profile; `getOrCreateAgent` shares one
+  provisioning, since two conversations that begin without a cached agent would each create one; and the
+  contract's cache keeps the answer of the later ask when an earlier ask's answer arrives after it. `getToken`
+  and a scope's acquisition can still start a browser login each at the same moment (Chathub's and AugLoop's
+  tokens are of different scopes): that has not been seen, and is not handled (§83 H83b). The check on a live
+  account is E-CONCURRENT in `docs/experiments.md`. It begins several conversations at the same moment, where
+  operating principle 1 has experiments run one conversation at a time: read its entry before a run.
+- **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
+  ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
+  `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents
+  (a conversation of M365 Copilot Chat has a `tone`, an app's chat a `copilotReferenceId`), up to 1,000 a
+  page with `syncState` for the next (`core/src/copilot-history.ts`, API doc §8, §83 F258). Without a manual
+  deletion, a temporary chat is not deleted any sooner than one that is not temporary. The proxy deletes
+  none of the chats of its conversations on the `chat` backend: the server no longer has a conversation
+  whose chat is deleted, and the proxy then sends the whole history again in a new conversation, which takes
+  one more turn, or one for each part of a long history. It handles the loss as that of an opening too long
+  for M365 to keep: when the conversation had opened with a turn of 200,000 characters or more, it sends
+  that model's histories in smaller parts for 24 hours (`noteUnkeptOpening`). So the time to delete is after
+  a conversation's last turn, and the proxy doesn't know which turn is the last (§83 H83a). It does delete
+  the chat of a turn that it sends only for a metering map (`readMetering`), as `scripts/metering.mjs`
+  deletes the chat of its own turn. `scripts/delete-conversations.mjs` deletes every conversation of M365
+  Copilot Chat and every chat of Word's and of Excel's agent (`--dry-run` first; never on an account whose
+  owner hasn't asked for it: it deletes the user's own chats too). `DeleteConversation` deletes the
+  conversations of one request one after another, about 0.4 s each, and several requests at the same time:
+  send 10 a request and several requests at once, and give a request that names more than about 40
+  conversations more time than the 15 s that the proxy gives a request of its own deletions.
 - **A tool turn is stopped once the model's own `<tool_response>` after a call runs past 2,000 chars**
   (#65, `runBuffered` in `handler.ts`): waiting for M365 to finish let invented continuations run for
   minutes, past pi's timeout. Not at the tag itself: M365 keeps the whole message, Sonnet 4.6 seems to

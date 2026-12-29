@@ -220,9 +220,9 @@ describe("refreshAllowances", () => {
     let now = T0;
     const read = vi.fn(async () => { noteMetering(map, now); return map; });
     /** Ask at `at`, and return how many reading turns have gone by then. */
-    const at = async (t: number, budget: Parameters<typeof refreshAllowances>[0] = OPUS, counted = false) => {
+    const at = async (t: number, budget: Parameters<typeof refreshAllowances>[0] = OPUS) => {
       now = t;
-      refreshAllowances(budget, read, counted, t, spare);
+      refreshAllowances(budget, read, t, spare);
       await settle();
       return read.mock.calls.length;
     };
@@ -232,16 +232,16 @@ describe("refreshAllowances", () => {
   it("returns before anything is sent, and sends one read at a time", async () => {
     let fail = (_: Error) => {};
     const read = vi.fn(() => new Promise<null>((_, reject) => { fail = reject; }));
-    refreshAllowances(OPUS, read, false, T0, spare);
+    refreshAllowances(OPUS, read, T0, spare);
     expect(read).not.toHaveBeenCalled();
     await settle();
     expect(read).toHaveBeenCalledTimes(1);
-    refreshAllowances(OPUS, read, false, T0 + 40 * MIN, spare); // the first has not ended
+    refreshAllowances(OPUS, read, T0 + 40 * MIN, spare); // the first has not ended
     await settle();
     expect(read).toHaveBeenCalledTimes(1);
     fail(new Error("the connection closed"));
     await settle();
-    refreshAllowances(OPUS, read, false, T0 + 41 * MIN, spare);
+    refreshAllowances(OPUS, read, T0 + 41 * MIN, spare);
     await settle();
     expect(read).toHaveBeenCalledTimes(2);
   });
@@ -253,6 +253,22 @@ describe("refreshAllowances", () => {
     expect(await at(T0 + 31 * MIN, "word-sonnet-5.5")).toBe(1); // the map had every budget's keys
     expect(await at(T0 + 10 * 60 * MIN)).toBe(1);
     expect(await at(Date.parse("2026-12-24T00:00:01Z"))).toBe(2);
+  });
+
+  it("doesn't read for an allowance whose keys no map has, on any day, and keeps the contract's count of it", async () => {
+    const { at } = reading();
+    for (const budget of ["excel-opus-5.5", "excel-opus", "excel-sonnet-5.5", "excel-gpt-6.2-sol", "excel-gpt-6.1-sol"] as const) {
+      expect(await at(T0, budget), budget).toBe(0);
+    }
+    expect(await at(Date.parse("2026-12-24T00:00:01Z"), "excel-opus-5.5")).toBe(0);
+    // One of Word's budgets is still read for.
+    expect(await at(Date.parse("2026-12-24T00:00:02Z"), OPUS)).toBe(1);
+    // The contract's count of one period is what is known of it, less the turns answered since.
+    const t = Date.parse("2026-12-24T01:00:00Z");
+    noteAllowanceCount("excel-opus-5.5", "daily", 37, t);
+    noteMeteredTurn("excel-opus-5.5", t + MIN);
+    expect(allowancesLeft("excel", t + 2 * MIN)).toEqual({ ClaudeOpus55QueryDailyExcel: 36 });
+    expect(allowancesLeft("word", t + 2 * MIN)).not.toHaveProperty("ClaudeOpus55QueryDailyExcel");
   });
 
   it("doesn't read when a request's Chathub turn has brought the day's map", async () => {
@@ -276,7 +292,7 @@ describe("refreshAllowances", () => {
 
   it("reads again 30 minutes after a read that failed", async () => {
     const failing = vi.fn(async (): Promise<null> => { throw new Error("offline"); });
-    refreshAllowances(OPUS, failing, false, T0, spare);
+    refreshAllowances(OPUS, failing, T0, spare);
     await settle();
     expect(allowancesLeft("word", T0)).toBeNull();
     const { at } = reading();
@@ -301,20 +317,11 @@ describe("refreshAllowances", () => {
     expect(await at(Date.parse("2026-12-24T00:20:00Z"))).toBe(2);
   });
 
-  it("reads once a day for the other count when the contract has given one of the two", async () => {
-    const { at } = reading();
-    noteAllowanceCount(OPUS, "daily", 38, T0);
-    expect(await at(T0 + 1000, OPUS, true)).toBe(1);
-    noteMeteredTurn(OPUS, T0 + MIN);
-    expect(await at(T0 + 40 * MIN, OPUS, true)).toBe(1);
-  });
-
-  it("has counts that the proxy's own turns changed confirmed after 30 minutes, where the contract doesn't count the model", async () => {
+  it("has counts that the proxy's own turns changed confirmed after 30 minutes", async () => {
     const { at } = reading();
     noteMetering(MAP, T0);
     expect(await at(T0 + 5 * 60 * MIN)).toBe(0); // no turn since the map: nothing to confirm
     noteMeteredTurn(OPUS, T0 + 5 * 60 * MIN);
-    expect(await at(T0 + 5 * 60 * MIN + 1000, OPUS, true)).toBe(0); // the contract counts it
     expect(await at(T0 + 5 * 60 * MIN + 1000, "word-sonnet-5.5")).toBe(0); // another budget's turn
     expect(await at(T0 + 5 * 60 * MIN + 1000)).toBe(1);
   });
@@ -333,12 +340,11 @@ describe("refreshAllowances", () => {
     expect(await at(T0 + 88 * MIN)).toBe(1);
   });
 
-  it("has counts confirmed by which the model is used up, where the contract doesn't count it", async () => {
+  it("has counts confirmed by which the model is used up", async () => {
     const { at } = reading();
     noteMetering({ ...MAP, ClaudeOpus55QueryDailyWord: 0, ClaudeSonnet55DailyWord: 0, ClaudeSonnet55WeeklyWord: 0 }, T0);
     noteMeteredTurn("word-sonnet-5.5", T0 + MIN);
     expect(await at(T0 + 29 * MIN)).toBe(0);
-    expect(await at(T0 + 30 * MIN, OPUS, true)).toBe(0);
     expect(await at(T0 + 30 * MIN, "word-sonnet-5.5")).toBe(0); // both counts at 0 refuse nothing, and stay there
     expect(await at(T0 + 30 * MIN)).toBe(1);
   });
@@ -346,13 +352,13 @@ describe("refreshAllowances", () => {
   it("sends nothing while the account's turn budget is low or the account is throttled, and asks the budget again a minute later", async () => {
     const read = vi.fn(async () => MAP);
     const low = vi.fn(() => false);
-    refreshAllowances(OPUS, read, false, T0, low);
+    refreshAllowances(OPUS, read, T0, low);
     await settle();
-    refreshAllowances(OPUS, read, false, T0 + 59_000, low);
+    refreshAllowances(OPUS, read, T0 + 59_000, low);
     await settle();
     expect(low).toHaveBeenCalledTimes(1);
     expect(read).not.toHaveBeenCalled();
-    refreshAllowances(OPUS, read, false, T0 + 60_000, spare);
+    refreshAllowances(OPUS, read, T0 + 60_000, spare);
     await settle();
     expect(read).toHaveBeenCalledTimes(1);
   });

@@ -223,11 +223,29 @@ describe("exhaustionOfAllowance (a budget's two counts)", () => {
     expect(exhaustionOfAllowance("word-opus-5.5", { daily: 0, weekly: 12 }, WED)!.message).toContain("ClaudeOpus55QueryDailyWord is 0");
   });
 
-  it("says nothing when turns are left, when a count is missing, or when both are 0", () => {
+  it("says nothing when turns are left, or when both are 0", () => {
     // Both at 0 is an account without an allowance of the model, or one that uses up both at once: the server says which.
-    for (const left of [{ daily: 3, weekly: 12 }, { daily: 3 }, { weekly: 12 }, { daily: 0 }, { weekly: 0 }, { daily: 0, weekly: 0 }, null]) {
+    for (const left of [{ daily: 3, weekly: 12 }, { daily: 3 }, { weekly: 12 }, { daily: 0, weekly: 0 }, {}, null]) {
       expect(exhaustionOfAllowance("word-opus-5.5", left, WED), JSON.stringify(left)).toBeNull();
+      expect(exhaustionOfAllowance("excel-opus-5.5", left, WED), JSON.stringify(left)).toBeNull();
     }
+  });
+
+  it("is used up by the one count that is known of an Office app's budget: the count of the model contract", () => {
+    // The contract has the count of the period with fewer turns left, and without a map nothing has the other
+    // (docs/hypotheses.md §78 F239, §82 F250).
+    for (const budget of ["word-opus-5.5", "excel-opus-5.5"] as const) {
+      expect(exhaustionOfAllowance(budget, { daily: 0 }, WED), budget).toMatchObject({ window: "day", resetsAt: new Date("2026-09-17T00:00:00.000Z") });
+      expect(exhaustionOfAllowance(budget, { weekly: 0 }, WED), budget).toMatchObject({ window: "week", resetsAt: new Date("2026-09-21T00:00:00.000Z") });
+      expect(exhaustionOfAllowance(budget, { daily: 0, weekly: 12 }, WED), budget).toMatchObject({ window: "day" });
+    }
+    expect(exhaustionOfAllowance("excel-opus", { daily: 0 }, WED)!.message).toBe("no turn is left for the day (the model contract's count of Excel Opus 5, less the proxy's turns since, is 0)");
+    expect(exhaustionOfAllowance("word-opus", { weekly: 0 }, WED)!.message).toBe("no turn is left for the week (the model contract's count of Word Opus 5, 4.8, less the proxy's turns since, is 0)");
+  });
+
+  it("says nothing by one count alone of a budget of the `chat` backend", () => {
+    for (const left of [{ daily: 0 }, { weekly: 0 }]) expect(exhaustionOfAllowance("opus", left, WED), JSON.stringify(left)).toBeNull();
+    expect(exhaustionOfAllowance("opus", { daily: 0, weekly: 12 }, WED)).toMatchObject({ window: "day" });
   });
 });
 

@@ -2,6 +2,7 @@ import { meteredBudgetOf, PRIORITY_ACCESS_FALLBACK_ENV } from "./copilot.js";
 import { createLogger } from "./log.js";
 import type { MeteredBudget } from "./priority-access.js";
 import { officeAgentModelFor, type OfficeAgentApp } from "./office-agent.js";
+import { EXCEL_AGENT } from "./excel-agent.js";
 import { WORD_AGENT } from "./word-agent.js";
 
 const log = createLogger("backends");
@@ -18,21 +19,22 @@ const log = createLogger("backends");
 // OfficeAgent workflow (office-agent.ts, word-agent.ts): a premium account's
 // turns on its Opus 5.5, Opus 5, Opus 4.8, Sonnet 5.5 and GPT-6.2 Sol count on
 // allowances of Word's own, apart from the `chat` backend's (docs/hypotheses.md
-// §78).
+// §78). `excel` is Excel for the web's pane, on the same workflow
+// (excel-agent.ts), with Excel's own picker and allowances (§82).
 //
 // A model ID names its backend in parentheses, then the tokens one turn has been
 // seen to carry and whether turns cost credits: `gpt-6.2-sol(chat)_272k`,
 // `gpt-6.2-sol(cowork)_885k_credit`. An Office app's ID doesn't name the tokens,
 // because an ID is permanent and that number can change: `claude-opus-5.5(word)`,
-// `claude-fable-5.2(word)_credit`. Only the parentheses route; the rest is
+// `claude-fable-5.2(excel)_credit`. Only the parentheses route; the rest is
 // information, so a client may send `gpt-6.2-sol(cowork)` or an ID with stale
 // suffixes. An ID without parentheses is a Chat model, as before, unless
 // M365_DEFAULT_BACKEND moves it.
 
 /** The backends that are an Office app's Copilot agent (office-agent.ts). */
-export type OfficeBackend = "word";
+export type OfficeBackend = "word" | "excel";
 export type Backend = "chat" | "cowork" | "code" | OfficeBackend;
-export const BACKENDS: readonly Backend[] = ["chat", "cowork", "code", "word"];
+export const BACKENDS: readonly Backend[] = ["chat", "cowork", "code", "word", "excel"];
 
 /** The backends that run on the Copilot agent runtime (aether.ts). */
 export type RuntimeBackend = "cowork" | "code";
@@ -41,7 +43,7 @@ export function isRuntimeBackend(backend: Backend): backend is RuntimeBackend {
 }
 
 /** Each Office app's backend, and what its pane sends that is the app's own. */
-const OFFICE_AGENTS: ReadonlyMap<string, OfficeAgentApp> = new Map([[WORD_AGENT.backend, WORD_AGENT]]);
+const OFFICE_AGENTS: ReadonlyMap<string, OfficeAgentApp> = new Map([WORD_AGENT, EXCEL_AGENT].map((app) => [app.backend, app]));
 
 /** The Office app behind a backend, when the backend is an app's Copilot agent. */
 export function officeAgentFor(backend: string): OfficeAgentApp | undefined {
@@ -59,9 +61,9 @@ function isBackend(name: string): name is Backend {
 
 /**
  * The backends whose models `/v1/models` lists (M365_BACKENDS, a comma list;
- * default all of them). A request may name `cowork`, `code` or `word` only when
- * it's listed: `M365_BACKENDS=chat` keeps a proxy off the credit-charged runtime
- * and off Word's allowances. Chat requests are always served, and an ID without
+ * default all of them). A request may name `cowork`, `code`, `word` or `excel`
+ * only when it's listed: `M365_BACKENDS=chat` keeps a proxy off the credit-charged
+ * runtime and off Word's and Excel's allowances. Chat requests are always served, and an ID without
  * a backend stays on Chat unless M365_DEFAULT_BACKEND moves it (defaultBackend).
  */
 export function enabledBackends(): Backend[] {
@@ -99,7 +101,7 @@ export function defaultBackend(): Backend {
 
 /** One model on one backend, as `/v1/models` lists it. */
 export interface ModelEntry {
-  /** The proxy's model ID, without suffixes: a Chat model ID, the Chat name of an agent-runtime model, or an Office app's (word-agent.ts). */
+  /** The proxy's model ID, without suffixes: a Chat model ID, the Chat name of an agent-runtime model, or an Office app's model ID (word-agent.ts, excel-agent.ts). */
   base: string;
   backend: Backend;
   /** Tokens (o200k) one turn has been seen to carry; absent when not measured. */
@@ -108,7 +110,7 @@ export interface ModelEntry {
   credits: boolean;
   /** The agent runtime's ID for the model (`cowork` and `code`). */
   runtimeModel?: string;
-  /** The ID an Office app's agent takes for the model, its turn's `selectedModel` (`word`). */
+  /** The ID an Office app's agent takes for the model, its turn's `selectedModel` (`word`, `excel`). */
   officeModel?: string;
 }
 
@@ -184,10 +186,11 @@ export function runtimeModelFor(model: string): string {
   return runtimeEntry(model)?.runtimeModel ?? model.trim();
 }
 
-// An Office app's models are its own table's (word-agent.ts WORD_MODELS), named as
-// the `chat` backend's are: the name doesn't say which model answers. The ones
-// billed by Copilot credits carry `_credit`, and the app's model contract says
-// whether the account may use them (docs/hypotheses.md §78).
+// An Office app's models are those of its own table (word-agent.ts WORD_MODELS,
+// excel-agent.ts EXCEL_MODELS), named as the models of the `chat` backend are:
+// the name doesn't say which model answers. The ones billed by Copilot credits
+// carry `_credit`, and the app's model contract says whether the account may
+// use them (docs/hypotheses.md §78).
 
 /** `272k`, `640k`, `1m`. */
 export function formatWindow(tokens: number): string {

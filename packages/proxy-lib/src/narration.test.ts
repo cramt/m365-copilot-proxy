@@ -27,6 +27,37 @@ describe("toolTurnNarration", () => {
 
   const tools = [{ type: "function" as const, function: { name: "bash", description: "run", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }];
 
+  const listing = "\n```bash\nls\n```";
+
+  it("keeps explanations and examples that mention running a command (#201)", () => {
+    for (const answer of [
+      "Here is how to join two columns:\n```text\npaste -d, a.txt b.txt\n```\nChecking your data files now.",
+      "~~~markdown\nQuick start.\nOpen a terminal. You can copy this.\n~~~\nChecking package.json now:",
+      "When you run `git log`, Git prints the commits.\n\nHere's a sample:\n```\na3f9c12 Fix typo\n```\nNow let's run it:",
+      "You can copy the output.\n\nI'll check the files.",
+      "The `paste` command joins columns.",
+    ]) expect(toolTurnNarration(answer + listing, tools)).toBe(answer);
+  });
+
+  it("drops only the instruction after an answer or a closing fence (#201)", () => {
+    const example = "Here is the output:\n```text\nName Size\n```";
+    for (const advice of ["Run this to list the files.", "Open PowerShell in the project folder first."]) {
+      expect(toolTurnNarration(example + "\n" + advice + listing, tools)).toBe(example);
+      expect(toolTurnNarration("The folder is empty.\n\n" + advice + listing, tools)).toBe("The folder is empty.");
+      expect(toolTurnNarration(advice + listing, tools)).toBeNull();
+    }
+  });
+
+  it("removes citations only from prose, preserving Markdown links in code (#201)", () => {
+    const link = "[1](https://example.com)";
+    const example = ["````markdown", "```", "See " + link + " for details.", "```", "````"].join("\r\n");
+    const inline = "Try `" + link + "` or ``a ` " + link + "``.";
+    const answer = "Links: " + link + "\r\n" + example + "\r\n" + inline + " " + link;
+    expect(toolTurnNarration(answer + listing, tools)).toBe("Links:\r\n" + example + "\r\n" + inline);
+    const tilde = "~~~md\n" + link + "\n~~~";
+    expect(toolTurnNarration(tilde + listing, tools)).toBe(tilde);
+  });
+
   it("drops M365's citation links, and falls back to the comments when that was all", () => {
     expect(toolTurnNarration("Your forms differ, so let's find the records. [1](https://contoso-my.sharepoint.com/personal/u/Documents/a.pdf)\n\n```bash\nls\n```", tools))
       .toBe("Your forms differ, so let's find the records.");

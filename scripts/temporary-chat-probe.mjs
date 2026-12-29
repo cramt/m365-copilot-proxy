@@ -64,7 +64,7 @@ if (process.argv.includes("--sidebar")) {
     const hasSaved = new RegExp(SAVED_MARKER, "i").test(text);
     console.log(`  temporary chat ("${TEMP_MARKER}") listed: ${hasTemp}`);
     console.log(`  saved chat     ("${SAVED_MARKER}") listed: ${hasSaved}`);
-    console.log(`  VERDICT: ${!hasTemp && hasSaved ? "CONFIRMED — disableMemory keeps it out of history"
+    console.log(`  VERDICT: ${!hasTemp && hasSaved ? "CONFIRMED — disableMemory keeps it out of the sidebar"
       : hasTemp && hasSaved ? "REFUTED — the temporary chat is listed too"
       : "INCONCLUSIVE — sidebar not captured, or not yet indexed"}`);
   } catch (e) { console.log("ERR", e.message); }

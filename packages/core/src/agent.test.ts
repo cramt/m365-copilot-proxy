@@ -109,6 +109,18 @@ describe("agent provisioning policy", () => {
     expect(calls).toEqual(expected);
   });
 
+  it("runs one provisioning for two callers at once with no agent cached: a conversation that begins and a forced refresh", async () => {
+    const calls = setup("ordinary");
+    const { getOrCreateAgent } = await import("./agent.js");
+    const both = await Promise.all([getOrCreateAgent(), getOrCreateAgent({ forceRefresh: true })]);
+    expect(both).toEqual(["synthetic-title.synthetic-bot.gpt.default", "synthetic-title.synthetic-bot.gpt.default"]);
+    // The requests of one provisioning: this setup fails the first publish, so the provisioning deletes the bot and creates another.
+    expect(calls).toEqual(["list", "create", "publish", "delete", "create", "publish"]);
+    // The next call provisions again: nothing of the one that ended is kept but the cache file.
+    await getOrCreateAgent({ forceRefresh: true });
+    expect(calls.filter((c) => c === "list")).toHaveLength(2);
+  });
+
   it("still deletes and recreates after an ordinary publish failure", async () => {
     const calls = setup("ordinary");
     const { getOrCreateAgent } = await import("./agent.js");

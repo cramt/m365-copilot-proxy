@@ -185,6 +185,16 @@ export {
 } from "./augloop.js";
 
 export {
+  deleteChatConversationWhenStored,
+  deleteChatConversations,
+  deleteCopilotChats,
+  listCopilotChats,
+  readCopilotHistory,
+  type CopilotHistory,
+  type HistoryList,
+} from "./copilot-history.js";
+
+export {
   OfficeAgentSession,
   OFFICE_AGENT_ANNOTATIONS,
   OFFICE_AGENT_APOLOGIES,
@@ -201,10 +211,12 @@ export {
   officeAgentChatSignal,
   officeAgentContractSignal,
   officeAgentEffort,
+  officeAgentHistoryList,
   officeAgentModelFor,
   officeAgentRefuses,
   officeAgentUsedUp,
   parseThought,
+  readOfficeAgentContract,
   refreshOfficeAgentAllowance,
   resetOfficeAgentChatTracking,
   resetOfficeAgentContracts,
@@ -213,9 +225,22 @@ export {
   resultOfStatus,
   trackOfficeAgentChats,
   type OfficeAgentApp,
+  type OfficeAgentContractEntry,
   type OfficeAgentModel,
   type OfficeAgentSessionOptions,
 } from "./office-agent.js";
+
+export {
+  EXCEL_AGENT,
+  EXCEL_CLIENT,
+  EXCEL_EMPTY_WORKBOOK,
+  EXCEL_MODELS,
+  EXCEL_NO_FINANCE_TOOLS,
+  EXCEL_NO_WORKBOOK,
+  excelScriptResult,
+} from "./excel-agent.js";
+
+export { EXCEL_FLIGHTS } from "./excel-flights.js";
 
 export {
   WORD_AGENT,

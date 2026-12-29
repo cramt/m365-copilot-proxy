@@ -1251,8 +1251,9 @@ export async function handleChatCompletion(
   const officeApp = officeAgentFor(route.backend);
   // What the degradation backoff counts (core auth-recovery.ts). An empty reply is the sign of the `chat`
   // backend's thread-rate throttle only. A turn refused by the account's throttle counts from that backend
-  // and from an Office app's agent alike, since the two are under one (§78 F238), and an answer on either
-  // ends the count. The agent's other throttles are a scenario's or a model's.
+  // and from an Office app's agent alike: the `chat` backend and Word's agent are under one (§78 F238), and a
+  // throttle on the turns of Excel's agent has not been seen (§82). An answer on either ends the count. The
+  // agent's other throttles are those of a scenario or of a model.
   const noteOutcome = (throttled: boolean, cid: string) => { if (chat) noteRequestOutcome(throttled, cid); };
   const noteThrottled = (result: { errorCode?: string }, cid: string) => { if (chat || (officeApp && result.errorCode === OFFICE_AGENT_USER_THROTTLED)) noteRequestOutcome(true, cid); };
   const noteAnswered = (cid: string) => { if (chat || officeApp) noteRequestOutcome(false, cid); };
@@ -1499,7 +1500,8 @@ export async function handleChatCompletion(
   // turn (turn-budget.ts, hypotheses §37). A pi session is one long thread, but
   // every turn in it draws on the same bucket as a bench sweep (F58), so a busy
   // enough session runs it dry and then sits out a throttle of about an hour.
-  // The turns of an Office app's agent take from it too (§78 F238).
+  // The turns of Word's agent take from it too (§78 F238), and the proxy counts
+  // the turns of Excel's agent on it.
   // Every upstream turn passes here, the forcing retries and a long turn's parts
   // included; run() calls the same wait before its reconnect. An unstreamed
   // request gets one allowance for all of them: its client gives up on headers
@@ -2833,8 +2835,9 @@ function buildUsage(
   // `x_m365_gpt61sol_*` for GPT-6.1 Sol, `x_m365_gpt62sol_*` for GPT-6.2 Sol,
   // `x_m365_gpt63astra_*` for GPT-6.3 Astra (a non-premium account's map, §70).
   // An Office app's agent (`app`, its backend): what is known to be left of that
-  // app's allowances, `x_m365_word_opus55_*` and so on (§78). They are in Chathub's
-  // maps too, and a response of the `chat` backend names that backend's only.
+  // app's allowances, `x_m365_word_opus55_*`, `x_m365_excel_opus55_*` and so on
+  // (§78, §82). Word's allowances are in Chathub's maps too, and a response of
+  // the `chat` backend names only that backend's allowances.
   for (const [budget, { usageKey, app: ofApp }] of Object.entries(METERED_BUDGETS)) {
     if (ofApp !== app) continue;
     const left = meteredAllowance(metering, budget as MeteredBudget);
@@ -2864,16 +2867,16 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
 function priorityAccessResponse(exhaustion: PriorityAccessExhaustion, model: string): Response {
   const retryAfter = secondsUntilReset(exhaustion);
   if (exhaustion.scope === "account") {
-    // An Office app's agent answers all the same, and its turns don't count on the limit (docs/hypotheses.md §78 F241).
+    // An Office app's agent answers all the same, and its turns don't count on the limit (docs/hypotheses.md §78 F241, §82 F250).
     const agents = enabledOfficeAgents().map((app) => `${app.name}'s Copilot agent (the \`(${app.backend})\` models)`);
+    const others = agents.length > 1 ? `, and so do ${agents.slice(0, -1).join(", ")} and ${agents.at(-1)}` : agents.length === 1 ? `, and so does ${agents[0]}` : "";
     return jsonResponse(
       429,
       {
         error: {
           message:
             `M365 Copilot's daily chat limit for this account is used up: every model of the \`chat\` backend is refused ` +
-            `until ${exhaustion.resetsAt.toISOString()} (midnight UTC). Image generation still works` +
-            `${agents.length > 0 ? `, and so does ${agents.join(" and ")}` : ""}. ` +
+            `until ${exhaustion.resetsAt.toISOString()} (midnight UTC). Image generation still works${others}. ` +
             `Upstream said: ${exhaustion.message}`,
           type: "rate_limit_error",
           code: "daily_turn_quota_exhausted",
@@ -2908,8 +2911,8 @@ function priorityAccessResponse(exhaustion: PriorityAccessExhaustion, model: str
  *  the agent's refusal say when it is reset. Word's daily counts were seen to start
  *  again at 00:00 UTC and its weekly ones on Monday, as the `chat` backend's for
  *  Opus do (docs/hypotheses.md §78 F229), and the proxy sends the model turns again
- *  from then. A model with keys in Chathub's metering map also gets them once the
- *  app's model contract or a map shows that some are left. */
+ *  from then. A model that counts on an allowance also gets them once the app's
+ *  model contract, or a map that has its keys, shows that some are left. */
 function officeAllowanceResponse(app: OfficeAgentApp, exhaustion: PriorityAccessExhaustion, model: string): Response {
   const when = exhaustion.window === "week" ? "this week" : "today";
   return jsonResponse(
@@ -2966,11 +2969,12 @@ function rateLimitResponse(throttle: { current: number; max: number } | null): R
 function throttledResponse(result: { errorCode?: string; message?: string }, backend: Backend = "chat"): Response {
   const scope = result.errorCode ? ` (${result.errorCode})` : "";
   const app = officeAgentFor(backend);
-  // An agent's `error_user_throttled` is the throttle that Chathub answers with `PerUserThrottled` (§78 F238).
-  // Its other throttles are a model's or a scenario's.
+  // The `error_user_throttled` of Word's agent is the throttle that Chathub answers with `PerUserThrottled`
+  // (§78 F238); that of Excel's agent, which has not been seen (§82), is taken for it too. An agent's other
+  // throttles are those of a model or of a scenario.
   const ofAccount = !app || result.errorCode === OFFICE_AGENT_USER_THROTTLED;
   const advice = !app ? " Retrying immediately does not help; it is triggered by starting many new conversations in a short time."
-    : ofAccount ? " Retrying immediately does not help: this is the account's throttle, which counts the turns of the `chat` backend and of the Office apps' agents together. M365_AVOID_THROTTLING=1 has the proxy pace its turns."
+    : ofAccount ? " Retrying immediately does not help: this is the account's throttle, which counts the turns of the `chat` backend and of Word's agent together. M365_AVOID_THROTTLING=1 has the proxy pace its turns."
     : "";
   return jsonResponse(429, {
     error: {

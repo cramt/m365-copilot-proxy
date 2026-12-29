@@ -23,6 +23,7 @@
 //
 // Returns: {
 //   transport,                           // "chathub" | "streamhub"
+//   conversationId,                      // the ID that the turn was sent with
 //   fullText, deltaText, snapshotText,   // text (we keep the longer of delta vs snapshot)
 //   disengaged,                          // saw messageType:"Disengaged"
 //   messageTypes, contentOrigin,         // control-frame metadata
@@ -376,7 +377,7 @@ export function oneTurn(o) {
       if (streamHub) deltaText = [...streamTexts.values()].filter((t) => t.length > 0).join("\n\n");
       const fullText = snapshotText.length >= deltaText.length ? snapshotText : deltaText;
       resolve({
-        transport,
+        transport, conversationId: turn.conversationId,
         fullText, deltaText, snapshotText,
         disengaged, messageTypes: [...messageTypes].sort(), contentOrigin,
         scores, throttle, result, serviceVersion, turnCount,

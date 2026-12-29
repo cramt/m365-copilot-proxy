@@ -12,8 +12,9 @@ const scripted: {
   texts: string[];
   /** Per-call overrides, consumed front-first (e.g. a Disengaged turn, then an answer). `deltas` sends the
    *  turn's text in those pieces, where a turn otherwise arrives as one; `fails` ends its stream with an error;
-   *  `unsent` is a turn that the session refuses without sending it, and so doesn't count. */
-  queue: Array<{ fullText: string; conversationLost?: boolean; unsent?: boolean; deltas?: string[]; fails?: Error; onRun?: (signal?: AbortSignal) => void; messageType?: string | null; contentOrigin?: string; apology?: boolean; result?: { value: string; errorCode?: string; message?: string }; metering?: Record<string, number>; throttle?: { current: number; max: number } | null; turnState?: string; reasoning?: string[] }>;
+   *  `unsent` is a turn that the session refuses without sending it, and so doesn't count; `hold` keeps the
+   *  turn going, with nothing of its reply sent yet, until it resolves. */
+  queue: Array<{ fullText: string; hold?: Promise<void>; conversationLost?: boolean; unsent?: boolean; deltas?: string[]; fails?: Error; onRun?: (signal?: AbortSignal) => void; messageType?: string | null; contentOrigin?: string; apology?: boolean; result?: { value: string; errorCode?: string; message?: string }; metering?: Record<string, number>; throttle?: { current: number; max: number } | null; turnState?: string; reasoning?: string[] }>;
   /** The model argument of every run() call, in order. */
   models: string[];
   /** The `useAgent` argument of every run() call, in order. */
@@ -105,6 +106,7 @@ vi.mock("@m365-copilot/core", async (importActual) => {
         turnState: next?.turnState ?? "Completed",
         reasoning: thoughts.join(""),
         async *[Symbol.asyncIterator]() {
+          if (next?.hold) await next.hold;
           for (const d of deltas) {
             await Promise.resolve(); // yield to the event loop between deltas
             // Like the real session: an aborted signal sends Stop and the turn ends.
@@ -178,7 +180,7 @@ vi.mock("@m365-copilot/core", async (importActual) => {
 /** The model of every request that had the counts of an Office app's allowance refreshed, in order. */
 const allowanceReads: string[] = [];
 
-/** Every run() on a fake session of Word's agent, in order. */
+/** Every run() on a fake session of an Office app's agent, in order. */
 const officeAgentRuns: Array<{ app: string; conversation: string; model: string; useAgent?: boolean; images: string[]; turn: unknown; text: string; yielded: number }> = [];
 
 /** Every run() on a fake agent-runtime session, in order. */
@@ -526,6 +528,14 @@ describe("the synthetic reply tool: its block is the model's text, and the calls
   }
 
   for (const stream of [false, true]) {
+    it(`keeps the example but drops the instruction to run the call (#201), stream=${stream}`, async () => {
+      const answer = "Here is an example:\n```markdown\nYou can copy [1](https://example.com).\n```";
+      const msg = await ask([answer + "\nRun this to list the files.\n```bash\nls\n```"], stream);
+      expect(msg.content).toBe(answer);
+      expect(msg.tool_calls).toHaveLength(1);
+      expect(JSON.parse(msg.tool_calls[0].function.arguments)).toEqual({ command: "ls" });
+    });
+
     it(`keeps the answer before a tool call, including its example and text past 800 characters (#201), stream=${stream}`, async () => {
       const answer = [
         "A fenced code block looks like this:",
@@ -4988,6 +4998,91 @@ describe("the on/off variables, read the same way everywhere (#197)", () => {
   });
 });
 
+describe("Excel's agent as a backend (§82)", () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
+  const CALL = { fullText: "```bash\nls\n```" };
+  let pool = new SessionPool();
+  const ask = (model: string, extra: Record<string, unknown> = {}) =>
+    handleChatCompletion(ChatCompletionRequest.parse({ model, tools, messages: [{ role: "system", content: "sys" }, { role: "user", content: `list files ${Math.random()}` }], ...extra }), pool);
+
+  beforeEach(() => {
+    scripted.result = null;
+    scripted.queue = [];
+    scripted.texts = [];
+    officeAgentRuns.length = 0;
+    pool = new SessionPool();
+  });
+  afterEach(() => {
+    delete process.env.M365_BACKENDS;
+    resetPriorityAccessState();
+    scripted.queue = [];
+  });
+
+  it("refuses an (excel) ID when M365_BACKENDS doesn't list excel, without sending a turn", async () => {
+    process.env.M365_BACKENDS = "chat,word";
+    const res = await ask("claude-opus-5.5(excel)");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "model_backend_not_enabled", param: "model" });
+    expect(officeAgentRuns).toEqual([]);
+  });
+
+  it("runs an (excel) ID on Excel's agent, under relay_answer: its model, what is known of Excel's allowances in usage, the ID echoed", async () => {
+    scripted.queue = [{ ...CALL, metering: { ClaudeOpus55QueryDailyExcel: 37, ClaudeOpus55QueryDailyWord: 12, GPT62SolQueryDailyExcel: 40 } }];
+    const res = await ask("claude-opus-5.5(excel)", { reasoning_effort: "high" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.model).toBe("claude-opus-5.5(excel)");
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("bash");
+    // The contract has the count of one of an allowance's two periods, so one of the two fields is there.
+    expect(body.usage).toMatchObject({ x_m365_excel_opus55_daily_remaining: 37, x_m365_excel_gpt62sol_daily_remaining: 40, x_m365_content_origin: "Excel/claude-opus-5.5" });
+    expect(body.usage.x_m365_excel_opus55_weekly_remaining).toBeUndefined();
+    expect(body.usage.x_m365_word_opus55_daily_remaining).toBeUndefined(); // an allowance of Word's agent
+    expect(officeAgentRuns).toEqual([expect.objectContaining({ app: "excel", model: "claude-opus-5.5", useAgent: false, turn: expect.objectContaining({ reasoningEffort: "high" }) })]);
+    expect(officeAgentRuns[0].text).toContain("Your answer to each of my messages is just a single ```bash block");
+  });
+
+  it("keeps Excel's conversations apart from the conversations of Word's agent and of the `chat` backend that have the same opening", async () => {
+    const opening = [{ role: "system", content: "sys" }, { role: "user", content: `same opening ${Math.random()}` }];
+    // A client's second request: its history has the call of the first reply, and the call's result.
+    const second = [...opening, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] }, { role: "tool", tool_call_id: "c1", content: "a.txt" }];
+    const send = async (model: string, messages: unknown[]) => expect((await handleChatCompletion(ChatCompletionRequest.parse({ model, tools, messages }), pool)).status, model).toBe(200);
+    const models = ["gpt-6.2-sol(excel)", "gpt-6.2-sol(word)", "gpt-6.2-sol"];
+    scripted.queue = [CALL, CALL, CALL, CALL, CALL, CALL];
+    scripted.convs = [];
+    for (const model of models) await send(model, opening);
+    for (const model of models) await send(model, second);
+    // Three conversations, and each second request goes on in the conversation of its own backend, with what is new.
+    const [excel, word, chat] = scripted.convs;
+    expect(new Set([excel, word, chat]).size).toBe(3);
+    expect(scripted.convs.slice(3)).toEqual([excel, word, chat]);
+    expect(officeAgentRuns.map((r) => [r.app, r.conversation])).toEqual([["excel", excel], ["word", word], ["excel", excel], ["word", word]]);
+    expect(scripted.texts.slice(3).some((text) => text.includes("same opening"))).toBe(false);
+  });
+
+  it("answers with a 502 that names Excel's agent when the reply asked for comes without text too", async () => {
+    scripted.queue = [{ fullText: "" }, { fullText: "" }];
+    const res = await ask("auto(excel)");
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toMatchObject({ type: "upstream_empty_response", code: "excel_no_reply", message: "Excel's Copilot agent ended the turn without any reply text (Success), also after it was asked for one." });
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("answers a used-up allowance with the 429 that names Excel's agent, and sends that model no turn after it", async () => {
+    scripted.queue = [{ fullText: "", result: { value: "OutOfCredits", errorCode: "opus_turn_limit", message: "Excel's allowance for ClaudeSlot6 is used up: 40 of 40 turns for the day (opus_turn_limit); the server would have answered with auto." } }];
+    const res = await ask("claude-opus-5.5(excel)");
+    expect(res.status).toBe(429);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ code: "priority_access_exhausted", param: "day", type: "rate_limit_error" });
+    expect(err.message).toMatch(/allowance of Excel's Copilot agent for claude-opus-5.5 is used up for today/);
+    officeAgentRuns.length = 0;
+    expect((await ask("claude-opus-5.5(excel)")).status).toBe(429);
+    expect(officeAgentRuns).toEqual([]);
+    // Word's Opus 5.5 counts on one of Word's allowances.
+    scripted.queue = [CALL];
+    expect((await ask("claude-opus-5.5(word)")).status).toBe(200);
+  });
+});
+
 describe("Word's agent as a backend (§78)", () => {
   const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
   const CALL = { fullText: "```bash\nls\n```" };
@@ -5040,11 +5135,13 @@ describe("Word's agent as a backend (§78)", () => {
     const { code, message } = (await refused.json()).error;
     expect(code).toBe("daily_turn_quota_exhausted");
     expect(message).toContain("every model of the `chat` backend is refused until");
-    expect(message).toContain("Image generation still works, and so does Word's Copilot agent (the `(word)` models). Upstream said");
+    expect(message).toContain("Image generation still works, and so do Word's Copilot agent (the `(word)` models) and Excel's Copilot agent (the `(excel)` models). Upstream said");
     scripted.queue = [CALL];
     expect((await ask("claude-opus-5.5(word)")).status).toBe(200);
     expect(officeAgentRuns).toHaveLength(1);
-    // A proxy without the backend doesn't name it.
+    // A proxy names only the backends it has.
+    process.env.M365_BACKENDS = "chat,word";
+    expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works, and so does Word's Copilot agent (the `(word)` models). Upstream said");
     process.env.M365_BACKENDS = "chat";
     expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works. Upstream said");
   });
@@ -5090,9 +5187,52 @@ describe("Word's agent as a backend (§78)", () => {
     expect(officeAgentRuns[1].conversation).toBe(officeAgentRuns[0].conversation);
   });
 
+  it("answers requests on the `chat` backend, Word's agent and Excel's agent at once: each in a conversation of its own, in whichever order their turns end", async () => {
+    const MODELS = ["gpt-5.5", "auto(word)", "auto(excel)"] as const;
+    /** One client per backend: its history, and the conversation that each of its turns went into. */
+    const clients = MODELS.map((model) => ({ model, messages: [{ role: "user", content: `${model}: ${opener()}` }] as any[], conversations: [] as string[] }));
+    /** Send every client's next request, each once the one before it has a turn going, then end the turns in `order`. */
+    const round = async (order: readonly number[], reply: (model: string) => string) => {
+      const [before, textsBefore] = [scripted.runs, scripted.texts.length];
+      const end: Array<() => void> = [];
+      const responses: Array<Promise<Response>> = [];
+      for (const [i, client] of clients.entries()) {
+        scripted.queue.push({ fullText: reply(client.model), hold: new Promise<void>((resolve) => { end[i] = resolve; }) });
+        responses.push(handleChatCompletion(ChatCompletionRequest.parse({ model: client.model, messages: [...client.messages] }), pool));
+        await vi.waitFor(() => expect(scripted.runs).toBe(before + i + 1));
+        client.conversations.push(scripted.convs.at(-1)!);
+      }
+      // Three turns are going on, and none has ended: no request waited for another backend's turn.
+      const sent = scripted.texts.slice(textsBefore);
+      for (const i of order) {
+        end[i]!();
+        const res = await responses[i]!;
+        expect(res.status, clients[i]!.model).toBe(200);
+        const message = (await res.json()).choices[0].message;
+        expect(message.content, clients[i]!.model).toBe(reply(clients[i]!.model));
+        clients[i]!.messages.push(message, { role: "user", content: `${clients[i]!.model}: go on` });
+      }
+      return sent;
+    };
+    const first = await round([2, 0, 1], (model) => `First reply on ${model}.`);
+    // Each turn carried its own client's message, and went to its own backend.
+    for (const [i, client] of clients.entries()) expect(first[i], client.model).toContain(client.messages[0].content);
+    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel"]);
+    expect(new Set(clients.map((c) => c.conversations[0])).size).toBe(3);
+    // The next turn of each goes on in its conversation, with what is new alone, while the others' turns go on.
+    const second = await round([1, 2, 0], (model) => `Second reply on ${model}.`);
+    for (const [i, client] of clients.entries()) {
+      expect(client.conversations[1], client.model).toBe(client.conversations[0]);
+      expect(second[i], client.model).toContain(`${client.model}: go on`);
+      for (const other of clients) expect(second[i], client.model).not.toContain(other.messages[0].content);
+    }
+    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel", "word", "excel"]);
+    expect(pool.size).toBe(3);
+  });
+
   describe("a client that names models of several backends", () => {
     const FAILED = { fullText: "", messageType: "Disengaged", result: { value: "Disengaged", errorCode: "error_rai_policy_violation" } };
-    const PAIRS = [["auto(word)", "gpt-5.5"], ["gpt-5.5", "auto(word)"], ["gpt-6.2-sol(cowork)", "auto(word)"]] as const;
+    const PAIRS = [["auto(word)", "gpt-5.5"], ["gpt-5.5", "auto(word)"], ["gpt-6.2-sol(cowork)", "auto(word)"], ["auto(excel)", "gpt-5.5"], ["auto(word)", "auto(excel)"]] as const;
     /** One session of a client: it sends its whole history with each request, and keeps it as it is when the request fails. */
     const session = (content: string) => {
       const messages: any[] = [{ role: "user", content }];
@@ -5506,7 +5646,7 @@ describe("Word's agent as a backend (§78)", () => {
     expect(err).toMatchObject({ code: "m365_throttled", param: "error_user_throttled" });
     expect(err.message).toMatch(/^Word's Copilot agent throttled this account/);
     expect(err.message).not.toMatch(/new conversations/);
-    expect(err.message).toMatch(/the account's throttle, which counts the turns of the `chat` backend and of the Office apps' agents together/);
+    expect(err.message).toMatch(/the account's throttle, which counts the turns of the `chat` backend and of Word's agent together/);
     // A model at its capacity is no throttle of the account's.
     scripted.queue = [{ fullText: "", result: { value: "Throttled", errorCode: "error_metering_enterprise_at_capacity", message: "Something went wrong." } }];
     const full = (await (await ask("auto(word)")).json()).error;

@@ -71,7 +71,8 @@ export class RuntimeLedger<M extends string = "cowork" | "code"> {
   constructor(
     readonly dir: string = DEFAULT_LEDGER_DIR,
     private readonly pid: number = process.pid,
-    private readonly modes: readonly string[] = ["cowork", "code"],
+    /** The modes of the entries that a list holds; null for every mode, one that this process doesn't know included. */
+    private readonly modes: readonly string[] | null = ["cowork", "code"],
     private readonly what: string = "agent runtime conversations",
   ) {
     this.file = join(dir, `${pid}-${randomUUID()}.json`);
@@ -244,9 +245,9 @@ export class RuntimeLedger<M extends string = "cowork" | "code"> {
   }
 }
 
-function isEntry(value: unknown, modes: readonly string[]): boolean {
+function isEntry(value: unknown, modes: readonly string[] | null): boolean {
   const e = value as LedgerEntry<string>;
-  return !!e && typeof e.session === "string" && modes.includes(e.mode) && typeof e.at === "number";
+  return !!e && typeof e.session === "string" && (modes ? modes.includes(e.mode) : typeof e.mode === "string" && e.mode !== "") && typeof e.at === "number";
 }
 
 /** Remove a leftover file to claim it; false if another process already removed it or removal fails. */
