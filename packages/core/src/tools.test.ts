@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { parseToolCalls, formatMessages, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions, isSyntheticReply, replyToolAnswer, readWithoutReplyTool, unwrapReplyBlocks, withoutReplyBlocks, withReplyOpenersAlone, fabricatedToolResponseAt, textAheadOfFirstToolCall, textAfterFirstToolCall, firstToolCallStart, type LeftOutBlock } from "./tools.js";
+import { parseToolCalls, formatMessages, formatToolDefinitions, looksLikeConfabulation, looksLikeHallucinatedCompletion, looksLikeRemoteArtifactCompletion, isProseDocument, effectiveToolDefinitions, isSyntheticReply, replyToolAnswer, readWithoutReplyTool, unwrapReplyBlocks, withoutReplyBlocks, withReplyOpenersAlone, fabricatedToolResponseAt, truncateAtFabricatedToolResponse, textAheadOfFirstToolCall, textAfterFirstToolCall, firstToolCallStart, type LeftOutBlock } from "./tools.js";
 import type { ToolDef } from "./tools.js";
 
 // The synthetic reply tool is off unless a test turns it on, whatever the shell that runs
@@ -1489,9 +1489,16 @@ describe("fenced tool format (the only format)", () => {
     expect(mixedCase.hasToolCalls).toBe(true);
     expect(mixedCase.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
 
-    const legacyCase = parseToolCalls('```tool_call\n{"tool":"Write_File","arguments":{"path":"a.py","content":"x"}}\n```', tools);
+    const legacyCase = parseToolCalls('```tool_call\n{"name":"Write_File","arguments":{"path":"a.py","content":"x"}}\n```', tools);
     expect(legacyCase.hasToolCalls).toBe(true);
     expect(legacyCase.toolCalls.map((c) => c.function.name)).toEqual(["write_file"]);
+
+    const legacyUnknown = '```tool_call\n{"name":"search","arguments":{"q":"x"}}\n```';
+    expect(parseToolCalls(legacyUnknown, tools)).toEqual({
+      hasToolCalls: false,
+      toolCalls: [],
+      textContent: legacyUnknown,
+    });
 
     const quoted = 'The old API took {"tool":"search","arguments":{"q":"x"}} as its request body. I can describe the other fields too.';
     const unknown = parseToolCalls(quoted, tools);
@@ -1509,6 +1516,100 @@ describe("fenced tool format (the only format)", () => {
     expect(mixedResult.hasToolCalls).toBe(true);
     expect(mixedResult.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
     expect(mixedResult.textContent).toBe('Example: {"tool":"search","arguments":{"q":"x"}}');
+
+    const fencedUnknownThenBare =
+      'The request body looks like this:\n```json\n{"tool":"search","arguments":{"q":"x"}}\n```\n{"tool":"Bash","arguments":{"command":"ls"}}';
+    const fencedUnknownThenBareResult = parseToolCalls(fencedUnknownThenBare, tools);
+    expect(fencedUnknownThenBareResult.hasToolCalls).toBe(true);
+    expect(fencedUnknownThenBareResult.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+    expect(fencedUnknownThenBareResult.textContent).toBe(
+      'The request body looks like this:\n```json\n{"tool":"search","arguments":{"q":"x"}}\n```',
+    );
+
+    const adjacentToolCallFences =
+      '```tool_call\n{"tool":"search","arguments":{"q":"x"}}\n```\n```tool_call\n{"tool":"Bash","arguments":{"command":"ls"}}\n```';
+    const adjacentResult = parseToolCalls(adjacentToolCallFences, tools);
+    expect(adjacentResult.hasToolCalls).toBe(true);
+    expect(adjacentResult.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+    expect(adjacentResult.textContent).toBe(
+      '```tool_call\n{"tool":"search","arguments":{"q":"x"}}\n```',
+    );
+
+    const bareThenUntaggedFence =
+      '{"tool":"Bash","arguments":{"command":"ls"}}\n```\nexample output\n```';
+    const bareThenUntaggedResult = parseToolCalls(bareThenUntaggedFence, tools);
+    expect(bareThenUntaggedResult.hasToolCalls).toBe(true);
+    expect(bareThenUntaggedResult.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+    expect(bareThenUntaggedResult.textContent).toBe("```\nexample output\n```");
+
+    const shellAliasUpper = parseToolCalls('{"tool":"SH","arguments":{"command":"pwd"}}', tools);
+    expect(shellAliasUpper.hasToolCalls).toBe(true);
+    expect(shellAliasUpper.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+
+    const containerExecMixed = parseToolCalls('{"tool":"Container.Exec","arguments":{"command":"whoami"}}', tools);
+    expect(containerExecMixed.hasToolCalls).toBe(true);
+    expect(containerExecMixed.toolCalls.map((c) => c.function.name)).toEqual(["bash"]);
+
+    const ambiguousTools: ToolDef[] = [
+      { type: "function", function: { name: "Read", description: "read 1", parameters: { properties: { path: { type: "string" } } } } },
+      { type: "function", function: { name: "READ", description: "read 2", parameters: { properties: { path: { type: "string" } } } } },
+    ];
+    const ambiguousCall = '{"tool":"read","arguments":{"path":"a.ts"}}';
+    expect(parseToolCalls(ambiguousCall, ambiguousTools)).toEqual({
+      hasToolCalls: false,
+      toolCalls: [],
+      textContent: ambiguousCall,
+    });
+    const exactAmbiguous = parseToolCalls('{"tool":"Read","arguments":{"path":"a.ts"}}', ambiguousTools);
+    expect(exactAmbiguous.hasToolCalls).toBe(true);
+    expect(exactAmbiguous.toolCalls.map((c) => c.function.name)).toEqual(["Read"]);
+  });
+
+  it("ignores unknown JSON tool names in fabricatedToolResponseAt and truncateAtFabricatedToolResponse (#188)", () => {
+    const unknownBeforeTag =
+      'The old API took {"tool":"search","arguments":{"q":"x"}} and returned <tool_response>{"items":[]}</tool_response>. I can describe the other fields too.';
+    expect(fabricatedToolResponseAt(unknownBeforeTag, tools)).toBe(-1);
+    expect(truncateAtFabricatedToolResponse(unknownBeforeTag, tools)).toBe(unknownBeforeTag);
+
+    const legacyUnknownBeforeTag =
+      'Example:\n```tool_call\n{"name":"search","arguments":{"q":"x"}}\n```\n<tool_response>{"items":[]}</tool_response>';
+    expect(fabricatedToolResponseAt(legacyUnknownBeforeTag, tools)).toBe(-1);
+
+    const unknownThenRealCall =
+      'Example: {"tool":"search","arguments":{"q":"x"}} <tool_response>{"items":[]}</tool_response>\n```bash\nls\n```';
+    expect(fabricatedToolResponseAt(unknownThenRealCall, tools)).toBe(-1);
+    expect(truncateAtFabricatedToolResponse(unknownThenRealCall, tools)).toBe(unknownThenRealCall);
+
+    const validMixedCaseBeforeTag = '{"tool":"Bash","arguments":{"command":"ls"}}\n<tool_response>ok</tool_response>';
+    expect(fabricatedToolResponseAt(validMixedCaseBeforeTag, tools)).toBe(
+      validMixedCaseBeforeTag.indexOf("<tool_response>"),
+    );
+    expect(truncateAtFabricatedToolResponse(validMixedCaseBeforeTag, tools)).toBe(
+      '{"tool":"Bash","arguments":{"command":"ls"}}',
+    );
+
+    const legacyValidBeforeTag = '```tool_call\n{"name":"Write_File","arguments":{"path":"a.py","content":"x"}}\n```\n<tool_response>ok</tool_response>';
+    expect(fabricatedToolResponseAt(legacyValidBeforeTag, tools)).toBe(
+      legacyValidBeforeTag.indexOf("<tool_response>"),
+    );
+
+    const ambiguousTools: ToolDef[] = [
+      { type: "function", function: { name: "Read", description: "read 1", parameters: { properties: { path: { type: "string" } } } } },
+      { type: "function", function: { name: "READ", description: "read 2", parameters: { properties: { path: { type: "string" } } } } },
+    ];
+    expect(
+      fabricatedToolResponseAt('{"tool":"read","arguments":{"path":"a.ts"}}\n<tool_response>ok</tool_response>', ambiguousTools),
+    ).toBe(-1);
+
+    vi.stubEnv("M365_INJECT_REPLY_TOOL", "1");
+    try {
+      const replyWithUnknownThenCall =
+        '```reply\nThe API took {"tool":"search","arguments":{"q":"x"}} and returned <tool_response>{"items":[]}</tool_response>.\n```\n```bash\nls\n```';
+      expect(fabricatedToolResponseAt(replyWithUnknownThenCall, tools, tools)).toBe(-1);
+      expect(fabricatedToolResponseAt(replyWithUnknownThenCall, tools)).toBe(-1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("emits a fenced <tools> block and renders history as fenced calls", async () => {
