@@ -256,6 +256,27 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   takes, a script that deletes every conversation of M365 Copilot Chat and every chat of Word's and of Excel's
   agent, and a `chat` conversation that ends when its chat is deleted (F258); when the proxy could delete the
   chat of a `chat` conversation (H83a) and two sign-ins at the same moment (H83b), open
+- §85 — PowerPoint for the web's Copilot agent, over AugLoop, as the `ppt` backend: the pane's turns go to
+  its own workflow, `PptAgentExperimental`, and a turn names the open presentation's parts (F259); a
+  session's store takes a presentation's parts over HTTP, and a blank presentation of 11 parts is enough
+  (F260); a chat is stored as `PPTAgentV2-<ID>` under the pane's flights (F261); the agent keeps a
+  conversation in its session, for an hour on a connection that was kept open, and a session can end sooner
+  (F262); the server names the model ID that it serves a turn with, which on a premium account is the entry's
+  own ID for the four entries that name a model, and on a non-premium account `Gpt62Sol` whichever ID the turn
+  named (F263); the reasoning level, which on the picker's entries was as sent from `low` to `max`, and what
+  limits a turn at `xhigh` and `max` (F264); two allowances in the model contract that the proxy's turns
+  didn't lower (F265); the pane's Chat mode, in which GPT-6.2 Sol declined a client's tools in 4 of 18 tasks
+  and pi runs, that entry's remark about the presentation without the mode, the question after a tool's output
+  and the re-ask, with the bench, pi, Claude Code and Codex (F266); a turn of 854k tokens on the GPT-6.2 Sol
+  entry and of 660k on the picker's four other entries, the statuses past those and the session's refusal of a
+  message of 3.0M characters (F267); turns that the agent doesn't begin, replies whose pieces lack the end,
+  and the agent's questions to the user (F268); whether the pane's own turns count on the allowances (H85a),
+  how long the agent keeps a conversation in a session that stays connected (H85b), the credit-billed entries
+  (H85d), a throttle on the agent's turns (H85e), what answers `Opus56` (H85f), whether the model writes its
+  answer in another output of the turn when the reply is the remark (H85g), whether
+  `error_container_session_execution_error` on a short turn depends on the turn's session (H85h) and whether
+  the remark comes as the reply to a request without tools (H85i), open; the agent kept nothing of a change to
+  the presentation that no client applied, in one conversation (H85c)
 
 ---
 
@@ -12353,3 +12374,824 @@ Using the core scanner's outer spans and a non-space boundary for the
 instruction check passes all six. Prose citations disappear after the
 example, links in the next block survive, and the client receives only
 the final `ls` call. No live turns were used.
+
+## 85. Dec 27–29 2026 — PowerPoint for the web's Copilot agent, over AugLoop: the `(ppt)` models
+
+**Question.** PowerPoint for the web's Copilot pane has a model picker as well. On Dec 27 (05:47Z), for a
+premium account, it listed Auto, Sonnet 5.5, Sonnet 5.6, Opus 5.5 and GPT-6.2 Sol. Do its turns go where the
+turns of Word's pane and Excel's pane go (§78, §82), does the agent answer a client that has no
+presentation, how does its chat get the reference `PPTAgentV2` in the user's Copilot history, where does it
+keep a conversation, which model answers each entry, what do the turns count on, what limits a turn at the
+levels `xhigh` and `max`, and in which of the pane's modes does the agent write a client's tool calls?
+
+PowerPoint's web client was observed on Dec 27, in two page loads: the page's requests from 05:45:40Z to
+05:46:23Z, and from 05:47:58Z to 05:48:49Z what its pane sent and received in a session with one turn, on
+the Opus 5.5 entry in the pane's Chat mode. The agent was probed on Dec 28 and 29, on a premium and on a
+non-premium account: with a script that sends the session's messages itself (on Dec 28; "the script" below),
+and with `scripts/office-agent-probe.mjs --app ppt`, one conversation per cell and one cell at a time in a
+run (on a premium account two runs overlapped twice on Dec 29, between 00:59Z and 01:02Z, on a non-premium
+one a probe's turn of 1.1 s ran during a bench at 01:02Z, and the sessions of F262's pauses waited while
+other runs went on), web search off for the dated questions. The benches of F266 went through the proxy. No
+turn was refused by a throttle: the probe and the proxies ran with `M365_AVOID_THROTTLING=1`. Counts over
+all turns leave out the script's turns on a non-premium account, whose frames weren't kept, and the turns
+that were sent on Dec 29 after these measurements: the checks of the built code, F261's observations of
+09:21Z to 09:29Z, H85d's request of 19:00Z and F267's turn of 19:57Z. The protocol is in the API doc, §15.
+
+### F259 — the pane's turns go to its own workflow, `PptAgentExperimental`, and a turn names the open presentation's parts 🟢
+PowerPoint's editor keeps a WebSocket to AugLoop as Word's editor and Excel's editor do. Its pane doesn't
+send `OfficeAgentSignal`s: a turn is an `AugLoop_PptAgentExperimental_PptAgentExperimentalSignal` (base
+types `AugLoop_Core_TaskSignal` and `AugLoop_Signals_Signal`), and the answer comes as
+`…PptAgentExperimentalOutputAnnotation` items. Of the OfficeAgent workflow the pane activated four
+annotation types, among them `OfficeAgentModelSelectionAdjustedAnnotation`. What differs from the sessions
+and signals of Word's pane and Excel's pane:
+
+| where | PowerPoint |
+|---|---|
+| session init | an `AugLoop_Powerpoint_Session_Protocol_PowerPointSessionInitMessage`, which is a `SessionInitMessage` with the open file's `fileUrl` and `downloadUrl`, a `getItemsEndPoint` and `documentOpenType: 1`; `clientMetadata` with `appName: "PowerPoint"` and 767 flights, without the `releaseChannel` and `releaseFork` that Word's pane and Excel's pane send (each `null`), without the `privateMode` and `disabledServiceGroups` of Word's pane and without the `documentId` of Excel's pane; `Origin: https://powerpoint.officeapps.live.com` |
+| annotation types activated | 37, one of them twice: fourteen of `PptAgentExperimental`, four of OfficeAgent, `AugLoop_Core_TaskInformationAnnotation` and `…TasksGetAnnotation`, and seventeen of other features of the editor |
+| permissions | `PptAgentExperimentalCheckPermissionSignal {}`, answered by `…UserAllowedAnnotation {isWebSearchEnabled: true, isEnterpriseSearchEnabled: true, isImageGenEnabledByPolicy: true}`; with the proxy's flights the sessions of the probe and the proxy got the same answer on both kinds of account (Dec 28 and 29) |
+| model contract | `PptAgentExperimentalGetModelContractSignal {appName: "powerpoint", requestId, models}`, an entry as Excel's pane sends it (no `entryId`); answered by `…GetModelContractAnnotation` |
+| chat signal | `{clientConfig: {clientName: "Aurora", clientUILocale}, queryId, query, allowResume: false, conversation: {conversationId, messages: []}, featureOverrides: {WebSearchEnabled, EnterpriseSearchEnabled, SingleLineCOTEnabled}, agentModelType, partData, documentState, documentConfig, connections, capabilities: {skills, plugins}, imageGenerationConfig, taskOperationParams: {scenario: "PptAgentExperimental", ttlInS: 172800}, isAgentInChatMode, clientCapabilities}`; the signal's item has the `queryId` as its ID |
+| after a turn | `PptAgentExperimentalUpdateTaskSignal {taskUpdateType: "TaskStatus", conversationId, taskId, taskStatus: "handled", resultId}`, sent as the one transient item of an `AugLoop_Session_Protocol_Internal_GetAnnotationsRequestMessage` and answered by a `…TaskUpdateAnnotation {task, success: true}` in that message's responses, the last of which has `finalResponse: true` |
+
+The observed turn was "Reply with only your model name and version, a semicolon, your reasoning effort level,
+a semicolon, and your knowledge cutoff", on `agentModelType: "Opus55Med"`, with `isAgentInChatMode: true`, no
+reasoning level, and 33 entries in `partData`: `{key, name}` for each part of the open presentation's file
+(`ppt/presentation.xml`, …), the key `<CRC-32>;<compressed size>;<size>;8`. The outputs for it, each with the
+turn's `queryId` and `responseStatus: "partial"` until the last:
+
+1. `{taskId, sydneyConversationId}`: the server's ID for the conversation. An
+   `AugLoop_Core_TaskInformationAnnotation {taskStatus: {taskId, state: "working", ttlInS: 172800}}` came
+   before it: a turn is a task of the session.
+2. `{agentTelemetry: {toolsTelemetry: [], agentModelTypeUsed: "Opus55Med"}}`.
+3. `{chunkType: "thoughts_hardcoded", chunkContent: "<|im_sep|>**Mapping it out**", taskId, resultId,
+   headerRotation: {beginningPhrases, genericPhrases, beginningDurationMs: 16000, intervalMs: 8000,
+   startIndex}}`: a phrase for the pane to show, one of the twelve that `headerRotation` lists.
+4. `{chunkType: "hook_call", chunkContent: "{\"messageType\":\"AdditionalInputStatus\",\"requestId\",
+   \"conversationId\",\"state\":\"ready\"}"}`.
+5. Five `{chunkType: "response", chunkContent}` items, the reply's pieces.
+6. `{finalResponse: {responseId, thoughts, assistantResponse, agentTelemetry}, responseStatus: "complete",
+   sydneyConversationId, modelDecision: {resolvedModel: "Opus55Med", resolvedEffort: "medium",
+   resolvedExperimentalMode: "Spark"}}`. Its `assistantResponse` had the reply "Opus 5.5
+   (custom-substrate-anthropic-claude-opus-5-5); 10; June 2026", and `toolsTelemetry` named one tool,
+   `fetch_presentation`.
+
+**A turn without parts isn't answered.** The script sent three signals, each in a session that it had
+opened without a file (a premium account, 2026-12-28): one as above with `partData: []`, one with
+`isCreateNewFromBlank` and `isCreateNew` set, and one without `partData`, `documentState` and
+`documentConfig`. Each turn ended about 2 s later with `responseStatus: "error_missing_presentation_version"`,
+and each left a chat in the history.
+
+**Shipped:** the `ppt` backend (`packages/core/src/powerpoint-agent.ts`, `powerpoint-flights.ts`).
+`office-agent.ts` runs a turn on an `OfficeAgentWorkflow`: the workflow of Word's pane and of Excel's pane
+(`OFFICE_AGENT_WORKFLOW`) or the workflow of PowerPoint's pane (`POWERPOINT_WORKFLOW`), which has the
+signal's body and what the outputs mean. The shared code has the session, the timers of a turn, a stop, the
+model contract and the chats in the history. The proxy's session sends 754 of the pane's 767 flights (those
+with an `AugLoop` part in the name, without two whose values are identifiers), activates six annotation
+types, sends the permissions signal and, after each answered turn, the task update.
+
+### F260 — a session's store takes a presentation's parts over HTTP, and a blank presentation of 11 parts is enough 🟢
+The agent reads the presentation on every turn (`fetch_presentation` in `toolsTelemetry`), by the keys in
+`partData`. Where does a client that has no document get parts? A session has a store for blobs, and a client
+writes to it with one request (a premium account, 2026-12-28, 22:22Z):
+
+```
+POST https://<host of the session's sessionUrlBase>/files
+Authorization: Bearer <the Entra ID token>      x-session-key: <sessionKey>      x-origin: <origin>
+x-total-length: <the blobs' bytes>              Content-Type: multipart/mixed; boundary=<boundary>
+
+--<boundary>
+Content-Type: application/octet-stream
+Content-Length: <bytes>
+x-key: <the blob's key>
+
+<bytes>
+--<boundary>--
+```
+
+The answer was `{"fileId": "<uuid>", "uploadedPartsCount": 11}`. The proxy's presentation is one that it
+builds itself: one slide without shapes, one blank layout, one master and one theme, no document properties,
+11 parts and 7,560 bytes in all, each part stored (not deflated) under the key `<CRC-32>;<size>;<size>;0`.
+With those parts in the store and named in `partData`, a turn was answered: `fetch_presentation` succeeded in
+0.6 s, and `baseDocumentCompositionTelemetry` gave `slideCount: 1` and `totalSizeBytes: 7560`; over the
+turns answered on Dec 28 and 29, on both kinds of account, the tool took a median of 0.23 s. The uploads
+that were answered at the first try took a median of 0.4 s, 99% of them 0.1 to 3.8 s and the others 5.4 to
+10.6 s (both kinds of account, Dec 28 and 29). The session's init was the plain `SessionInitMessage` that the
+proxy sends for Word, with no `fileUrl`: the agent takes the parts from the store alone.
+
+- **Each session has its own store.** A session that was connected to again after its socket had closed
+  still had the parts (F262). A turn on a session whose store lacks a part that it names ended
+  `error_missing_part_datas`, with the missing parts in `missingDataPartInfos`.
+- **An upload can fail to connect.** Sessions are on different hosts of the service (ten hosts in one sweep of
+  a premium account, Dec 29), and the upload goes to the session's own host. Three uploads got no connection
+  in 10 s at the first try. One on a premium account (Dec 28, 23:21Z) wasn't tried again, and its request
+  failed; two on a non-premium account (Dec 29, 00:06Z and 01:13Z) were answered at the second try.
+
+**Shipped:** `AugLoopConnection.upload` (the request above; a try without an answer, an HTTP 5xx and a
+success whose text didn't come whole are tried again, three tries in all), and `OfficeAgentWorkflow.prepare`,
+which PowerPoint's workflow uses to put the blank presentation's parts into each session's store before the
+session's first turn. When a session can't be prepared, the proxy opens one more, and a turn that ends
+`error_missing_part_datas` closes its session's connection, so that the next turn opens a session whose store
+gets the parts. No file is created anywhere, and no document's URL or sensitivity label is sent.
+
+### F261 — a chat is stored as `PPTAgentV2-<chatHistoryDocumentId>` under the pane's flights 🟢
+The pane's turn carried `documentConfig.chatHistoryDocumentId`, 64 hex digits that identify the open
+document, and the pane lists a document's chats by a reference that ends in that ID. What makes a chat get it?
+The script sent six turns on a premium account (Dec 28, 21:57 to 23:03Z), each on a new session, and then
+read their chats with `GetChats`:
+
+| session flights | `documentConfig` | the chat's `copilotReferenceId` |
+|---|---|---|
+| the pane's flights | `chatHistoryDocumentId: <64 hex digits>` | `PPTAgentV2-<that ID>` (3 chats of 3) |
+| the pane's flights | absent | `PPTAgentV2` |
+| none | `chatHistoryDocumentId: <64 hex digits>` | `PptAgent-<the conversation ID that the turn's signal named>`, and `PptAgent-` for a turn that named none |
+
+Two of the pane's flights name the behaviour:
+`…PowerPointOnline.Augloop.EnablePptAgentV2ConversationPrefix:True` and `…EnableServerConversationId:True`.
+Without flights the server also gave its own conversation ID to a turn whose signal had named one.
+
+**Shipped:** each conversation of the proxy sends its own ID, the SHA-256 of
+`m365-copilot-proxy:<the proxy's ID for the conversation>` (`powerPointHistoryDocumentId`). So its chat has
+the reference `PPTAgentV2-<that ID>`, and the pane lists it for no document. The proxy lists and deletes
+PowerPoint's chats with `source: "powerpoint"`, `productThreadType: "PowerPoint"` and
+`X-Scenario: PowerPointSidepaneWorkCopilot`, and deletes the chat of each of its conversations 5 s after a
+turn, as for the other apps. On a premium account whose history also had chats of M365 Copilot Chat and of
+another client (Dec 29, 09:21Z to 09:29Z), every chat of the list that the history returned for
+`productThreadType: "PowerPoint"` had a `PPTAgentV2-` reference, and `scripts/delete-conversations.mjs` with
+`--dry-run` counted the other client's chats as not deleted.
+
+The conversation doesn't need the chat: a request that came 14 s after a conversation's first turn, 7 to 8 s
+after the proxy had deleted the chat, was answered with the first turn's code word, through the proxy on
+`gpt-6.2-sol(ppt)`, once on a premium account and twice on a non-premium one (Dec 29, 01:42Z, 01:45Z and
+02:19Z). The answer to the deletion request after that turn named the chat again each time, as it also does
+for a chat that is deleted twice (§78 F232), so it doesn't show whether the turn had stored the chat again.
+In one more conversation the history was read between the turns, and there the later turn didn't store the
+chat again (`auto(ppt)`, a premium account, Dec 29, 09:26Z to 09:28Z, through `OfficeAgentSession` with the
+deletion 20 s after a turn): the history listed the chat 2, 8 and 15 s after the first turn and no longer
+after the deletion, the second turn was answered with the first turn's code word, and the history didn't list
+the chat 2, 8 or 15 s after that turn, nor after the second deletion, nor 30 s later.
+
+### F262 — the agent keeps a conversation in its session, and nothing that was tried brought it to another one; the service ends some sessions 🟢
+Word's agent has a conversation under its ID, and a turn on a new session knew it (§78 F232). On Excel's agent
+a turn on a new session knew its conversation too, the turn after the cancelled one of §82 F248 (`GPT56`, a
+premium account, Dec 27, 07:39Z). PowerPoint's agent answers a second turn on the first turn's session with
+what the first said ("Remember the code word …", then "What code word …", 3 of 3 times on a premium account,
+Dec 28). On another session it had nothing of the conversation. Each row is a first turn on a new session that
+asks for the code word of a conversation of that account (a premium account, Dec 28, 23:01 to 23:03Z, on
+`Auto`; the first and the third row also at 22:24Z and 22:25Z with the script, on `Sonnet56`):
+
+| the turn on the new session | reply |
+|---|---|
+| the conversation's ID in `conversation.conversationId`, the same `chatHistoryDocumentId` | "NONE" (2 of 2) |
+| the same, and the session flight `…Copilot.EnableChatHistoryHydration:True` (the pane sent `False`) | "NONE" |
+| the same, and the earlier turns in `conversation.messages` as `{role, content}` items | "NONE" (2 of 2) |
+| the earlier turns in `conversation.messages`, under no conversation ID (the script, 22:25Z, on `Sonnet56`) | "NONE" |
+| with the messages, and `…EnableServerConversationId:False` | "NONE" |
+| with the messages, and `…EnableContainerHistoryFallbackSeeding:False` | "NONE" |
+| with the messages, on a session without flights, under the conversation's ID and under none (the script, 23:03Z, on `Auto`) | "NONE" (2 of 2) |
+
+The model's one-line thought in one of them was "I’m checking for an earlier code word and finding none". So
+the conversation is in the session, and a client can go on with it only in that session. The permission check
+of each of the three sessions with a changed flight was answered with web search and enterprise search
+enabled, as on the sessions that sent the flights unchanged.
+
+**How long a session lasts** (the code word again; the 20 s on a premium account, on `Sonnet56`, Dec 28,
+22:28Z; the others on a non-premium account, on the ID that it is served with, Dec 28, 22:30Z to Dec 29,
+01:23Z). The probe ran without `--keep`: it deleted the chats of the conversations of 30, 60 and 120 minutes
+6 s after their first turns, so none of the three had a chat in the history during its pause (F261):
+
+| between the two turns | the session | second turn |
+|---|---|---|
+| 20 s and 5 minutes with the socket closed, then a session init on the session's `sliceUrl` with its `sessionKey` | the same session; it still had its Entra ID token | the code word (2 of 2), and the presentation's parts were still there |
+| 25 minutes with the socket closed | a new session key in the answer | `error_missing_part_datas`: the store was empty; the turn doesn't show whether the conversation was there |
+| 30 and 60 minutes without a turn, the connection kept by the probe's session, which connects again when the server closes the socket 20 minutes after the client's last message (§78) | the same | the code word (2 of 2) |
+| 120 minutes, the connection kept in the same way | gone after 78 minutes: the socket closed 6 minutes after a reconnect, the next connect was answered with HTTP 504, and the one after it with another session key (00:41Z) | "NONE", in a new conversation |
+
+**The service ends sessions.** The session of the 120-minute probe was not the only one that the service
+ended. Between 00:11Z and 01:53Z on Dec 29, 13 sessions that a proxy or the probe was keeping without a
+turn, on both kinds of account, were gone when it connected to them again after their socket had closed: the
+connect was answered with HTTP 504 for 11 of them, and a later one with another session key. None was seen
+before 00:11Z or after 01:53Z: three such sessions were connected to again then (a non-premium account, two at
+23:55Z on Dec 28 and one at 02:12Z), and each still existed. The 13 ended at seven moments. At two of those
+(00:41:41Z to 00:41:49Z; 00:52:29Z and 00:52:40Z) sessions on both kinds of account ended within seconds of
+each other, each time all on one host of the service, while sessions on other hosts whose sockets closed in
+the same seconds were connected to again: the cause is in the service. A conversation in such a session is
+lost with it. The 12 sessions other than that of the 120-minute probe had been without a turn for 1 to 7
+minutes.
+
+**A turn goes on when its socket closes.** One turn asked for the integers to 600 (a non-premium account, Dec
+28, 23:20Z). The script closed the socket 21.6 s after the signal, before any of the reply had come, and
+connected to the session again 5.7 s later. The reply's 63 pieces and the final output came on the new
+socket at once, complete: the server sends the annotations that came while there was no socket, as §78 F233
+found for Word's agent. Two more turns went on so (Dec 29): on a premium account the socket of a turn on
+`Opus56` closed 11.7 s after the signal (00:09Z), the session was connected to again 0.5 s later, and the
+final output came on the new socket; a bench turn on a non-premium account, whose socket closed after 4.9 s
+(00:21Z), had its whole reply after 8.0 s on the new socket.
+
+**Conversations at once.** Each conversation has its own session, so one proxy has as many sessions as
+it has conversations. Two conversations on `gpt-6.2-sol(ppt)` that sent their requests at the same moment
+(`scripts/concurrent-turns.mjs`, the running total of §83 F257, Dec 29) were each answered with their own
+total, 6 replies of 6 on each kind of account: on a non-premium account the two rounds at once took 19.0 and
+11.7 s, and the two requests one after another 19.9 s; on a premium account 15.6 and 9.8 s against 17.5 s,
+while a third conversation's turn of 316 s ran on that proxy (F264).
+
+**Shipped:** `conversationInSession` on PowerPoint's workflow. The connection of such a session stays open for
+60 minutes without a turn (`CONVERSATION_SESSION_IDLE_MS`; 10 minutes for the other apps), and connects to the
+session again when its socket closes, as the other apps' sessions do. For a turn that can only go on another
+session the conversation is lost. That is so when the connection has closed (as idle, because the session
+was gone, after `error_missing_part_datas`, or because the tries to connect to it again failed, three
+while no turn goes on and ten during a turn), and when the session's anonymous token has less than 10
+minutes left or its Entra ID token has run out. `OfficeAgentSession` then ends the turn unsent with
+`conversationLost`, the handler sends the history in a new conversation, and a caller that doesn't
+need the earlier turns (the probe) gets a new conversation. A request whose conversation is lost a
+second time, at a turn that follows the re-sent history (the re-ask of F266 or another forcing retry),
+ends with a 502 (`code: conversation_lost`), or, when part of the reply has already been streamed, with that
+reply, and the next request sends the history: on another session such a turn would have opened a
+conversation that has that turn alone. That second loss wasn't seen in a live run. How long the agent keeps a
+conversation in a session that stays connected isn't known beyond an hour, and the service can end a
+session before its conversation has ended (H85b).
+
+### F263 — the server names the model ID that it serves a turn with: on a premium account the four entries that name a model are served under their own IDs, and every turn of a non-premium account that had an output was served as `Gpt62Sol` 🟢 (n=1 for most IDs outside the picker)
+Two fields of a turn's outputs name a model. `agentTelemetry.agentModelTypeUsed` is in the second output of
+a conversation's first turn, about 2 s after the signal, and in the first output of a later turn, after
+about 1 s; the final output has `modelDecision {resolvedModel, resolvedEffort}`. The table has what they
+named for turns without `effort`. The first five rows of a premium account count the turns of the script, the
+probe and the proxies (Dec 28 and 29). Each other ID had one turn there ("Reply with exactly the single
+word: pong", web search off, Dec 28, 23:40 to 23:50Z); further turns without `effort` on four of them
+(`Opus56` 4, `NotAModel123` 3, `Opus55` 2, `Opus56Med` 1) were served alike. A non-premium account had the
+same question once on each ID of its column (web search on, Dec 28, 23:11 to 23:13Z; `Sonnet56`, and
+`Opus55Med` again, with it off, Dec 29, 01:43Z):
+
+| ID sent | a premium account | a non-premium account |
+|---|---|---|
+| `Auto` | `Sonnet55`, at `medium` in 78 turns of 80 and at `high` in 2 (F264) | `Gpt62Sol` at `high` |
+| `Sonnet55` | `Sonnet55` at `high` (33 turns of 33) | `Gpt62Sol` |
+| `Sonnet56` | `Sonnet56` at `low` (114 of 114) | `Gpt62Sol` |
+| `Opus55Med` | `Opus55Med` at `medium` (36 of 36) | `Gpt62Sol` |
+| `Gpt62Sol` | `Gpt62Sol` at `high` (51 of 51) | `Gpt62Sol` at `high` |
+| `Opus55`, `Opus56` | themselves, at `low` | – |
+| `Opus5`, `Opus48`, `Opus47`, `Sonnet5` | `Opus55Med` at `medium` | – |
+| `Gpt61Sol`, `Gpt6Sol`, `Gpt56`, `Gpt55`, `Gpt5` | `Gpt62Sol` at `high` | – |
+| `Gpt62Astra`, `Fable52` | no ID; `error_internal_error` 2.1 and 1.3 s after the signal | – |
+| `Fable5` | itself, and `error_llm_sdk_auth_failed` after 7.8 s | – |
+| `NotAModel123` and 24 more IDs (below) | themselves, at `medium` | `NotAModel123`: `Gpt62Sol` at `high` |
+
+The 24: `Opus55Low`, `Opus55High`, `Opus55Max`, `Opus46`, `Opus45`, `Opus56Med`, `Sonnet46`, `Sonnet56Med`,
+`Haiku45`, `Haiku55`, `Fable51`, `Gpt63Sol`, `GPT56`, `GPT55`, `Gpt63Astra`, `Gpt63Supernova`, `gpt61sol`,
+`GPT6-sol`, `ClaudeSlot6`, `ClaudeSlot7`, `Gpt5Slot9`, `Gpt5Slot12`, `anthropic-claude-sonnet-5-5` and
+`anthropic-claude-opus-5-5`. So on a premium account the server answers a made-up ID, and names it as itself,
+at `medium`, and it did the same with these 24; it names nine IDs as another ID; and six IDs have their own
+name and level: the four entries of the picker that name a model, `Opus55` and `Opus56`. On a non-premium
+account it named `Gpt62Sol` for each of the six IDs that were sent there, the made-up one too, and each turn
+on that kind of account that had an output was served as `Gpt62Sol`.
+
+**The level shows whether the server knows an ID.** A turn on `NotAModel123` ran at `medium` with `effort`
+`low`, `high` and `max` (3 turns of 3, a premium account, Dec 29 00:08 to 00:14Z), where turns on `Opus55`
+and `Opus56` ran at each of the three levels as sent, as on the picker's entries (F264). No level was sent on
+the 24 other IDs that were named as themselves at `medium`, so whether the server knows them isn't
+established: a turn on `Opus55Med`, which it knows, runs at `medium` without `effort` too. In the final output
+of nine of the 24 (`Opus45`, `Opus46`, `Opus55Low`, `Opus55High`, `Opus55Max`, `Opus56Med`, `gpt61sol`,
+`anthropic-claude-opus-5-5` and `anthropic-claude-sonnet-5-5`), `modelDecision` had
+`resolvedExperimentalMode: "Spark"`, as it had in each answered turn on `Opus55Med`. No turn on `NotAModel123`
+had the field (7 turns), and no answered turn on `Gpt62Sol`, which the server knows (61 turns): an ID without
+the field can be one that the server knows (a premium account, Dec 28 and 29). The model contract answered
+`Opus55` and `Opus56` each with `usageDetails` of 0 used of 40 turns a day, `Fable52`, `Gpt63` and
+`Gpt62Astra` as `disabled_by_billing` with `isUbb: true`, and `Fable5` as `available` without `usageDetails`
+(00:04Z). The 40 turns a day don't show that the server knows an ID: the contract named them for each of the
+twelve IDs with "opus" in their names that it was asked about besides the picker's entries, seven of the 24
+among them, and for `Gpt61Sol` and `gpt61sol`, and it named 80 turns a day for `anthropic-claude-sonnet-5-5`
+(from Dec 28, 23:40Z). What answers `Opus56` isn't established: asked for its name it replied "Claude Opus 5;
+2026-05", where `Opus55Med` replied "Opus 5.5; 2026-06" and `NotAModel123` "Sonnet 5.5; 2026-06" (a premium
+account, one turn each, Dec 29, 00:04 to 00:06Z; a second turn on each, on Dec 28 or 29, gave the same name
+and month), and `Opus56Med`, one of the 24, asked for its level too, replied "Opus 5; low; May 2026" in a turn
+that ran at `medium` (Dec 29, 00:59Z). A name that a model gives itself doesn't say which model it is. The six
+dated events of §72 F207, asked for as a best recollection, don't say what answers `Opus56` or the made-up ID
+either (one turn each, a premium account, 00:01 to 00:08Z): the sixth, of June 2026, was named by `Sonnet56`
+and `Gpt62Sol`, and guessed wrong by `Sonnet55`, `Auto`, `Opus55Med`, `Opus55`, `Opus56` and `NotAModel123`.
+`Opus55` and `Opus55Med` gave the same six answers, the last two each marked "(a guess, not sure)".
+
+The configuration that the pane received on Dec 27 (a premium account) lists six entries for the picker:
+`Sonnet55`, `Sonnet56` and `Opus55Med` as Claude models, and `Gpt62Sol`, `Gpt62` ("GPT-6.2 Astra") and `Gpt63`
+("GPT-6.3 Astra") as GPT models, the last two with a flag that the first four don't have. A premium account's
+picker offered the first four and Auto, and the model contract answered `Gpt62` as `disabled_by_billing` with
+`isUbb: true`.
+
+**Shipped:** `/v1/models` lists `auto(ppt)`, `claude-sonnet-5.5(ppt)`, `claude-sonnet-5.6(ppt)`,
+`claude-opus-5.5(ppt)` and `gpt-6.2-sol(ppt)`, and the two entries billed by credits as
+`gpt-6.2-astra(ppt)_credit` and `gpt-6.3-astra(ppt)_credit`. Another ID before `(ppt)` is sent as the turn's
+`agentModelType` as it is, so `Opus56(ppt)` reaches that ID. The turn's `x_m365_content_origin` is
+`PowerPoint/<the ID served>@<the level>`. A turn on an entry of the proxy's table other than Auto that the
+server serves with another ID is cancelled and ends `Forbidden` (`model_not_served`), which the handler
+answers with a 403. On a non-premium account five turns of the probe ended so (Dec 28, 23:11Z to Dec 29,
+01:43Z): on `claude-sonnet-5.5(ppt)` and `claude-sonnet-5.6(ppt)` 0.8 and 0.9 s after their signals, and on
+`claude-opus-5.5(ppt)` 1.1, 1.7 and 2.1 s after its signals. Turns on `auto(ppt)`, `gpt-6.2-sol(ppt)` and a
+made-up ID were answered. Each request that is refused so sends a turn and cancels it: the refusal isn't
+remembered, since only a turn shows whether it still applies.
+
+### F264 — the signal's `effort` sets the reasoning level: on the picker's entries a turn sent at a level from `low` to `max` ran at that level, and a turn sent at `none` at the entry's own level; which ID serves `Auto` depends on the level 🟢 (n=1 per cell)
+The pane's turn had no level. A turn of the probe carries the request's level as `effort`, and
+`modelDecision.resolvedEffort` says what the server ran the turn at. One turn a cell, the sum of the primes
+between 1000 and 1100, web search off (a premium account, Dec 28 23:49Z to Dec 29 00:01Z; the last column a
+non-premium account, Dec 28, 23:18 to 23:21Z). Each of the 33 turns answered 16826, which is right. The five
+cells without a time are of turns with other prompts (F263).
+
+| `effort` sent | `Sonnet55` | `Sonnet56` | `Opus55Med` | `Gpt62Sol` | `Auto` | `Gpt62Sol`, non-premium |
+|---|---|---|---|---|---|---|
+| none sent | `high` | `low` | `medium` | `high` | `Sonnet55` at `medium` | `high`, 19 s |
+| `none` | `high`, 10 s | `low`, 13 s | `medium`, 17 s | `high`, 18 s | `Sonnet55` at `medium`, 13 s | `high`, 17 s |
+| `low` | `low`, 14 s | `low`, 16 s | `low`, 13 s | `low`, 17 s | `Opus55Med` at `low`, 13 s | `low`, 19 s |
+| `medium` | – | `medium`, 14 s | – | `medium`, 17 s | `Sonnet55` at `medium`, 14 s | `medium`, 19 s |
+| `high` | – | `high`, 12 s | – | `high`, 26 s | `Sonnet55` at `high`, 15 s | `high`, 26 s |
+| `xhigh` | `xhigh`, 35 s | `xhigh`, 23 s | `xhigh`, 59 s | `xhigh`, 24 s | `Opus55Med` at `xhigh`, 58 s | `xhigh`, 24 s |
+| `max` | `max`, 17 s | `max`, 28 s | `max`, 51 s | `max`, 22 s | `Opus55Med` at `max`, 62 s | `max`, 22 s |
+
+Each turn sent at a level from `low` to `max` ran at it; `medium` and `high` weren't sent on `Sonnet55` and
+`Opus55Med`. A turn sent at `none` ran at the entry's own level, as a turn without `effort` did. `Auto` was
+served as `Sonnet55` without a level and at `medium` and `high`, and as `Opus55Med` at `low`, `xhigh` and
+`max`. Without a level, 78 of its 80 turns ran at `medium` and two at `high`, a request for the outline of a
+talk and one for a three-slide presentation (Dec 29, 00:27Z and 00:28Z). No turn failed for its level.
+
+**A longer task at the highest levels** (the number of primes between 2000 and 2400 and their sum, without
+code; 54 and 119310 are right, and every turn gave both). On a non-premium account the turn took 44.1 s at
+`xhigh` and 36.3 s at `max` (`Gpt62Sol`, Dec 28 23:21Z). On a premium account at `max` it took 132.7 s on
+`Opus55Med`, 170.0 s on `Sonnet55` and 56.7 s on `Sonnet56` (Dec 29 00:14 to 00:20Z). During the two longest
+5 and 6 of the server's phrases came, one about every 30 s, and then the reply in one piece; the one line of
+the model's reasoning came with the final output.
+
+**The time limit of a turn at `xhigh` or `max`** is the one of every turn of an Office app's agent: the
+proxy gives a turn up when no frame of it has come for 3 hours (`TURN_SILENCE_MS`), keeps the session's
+connection from closing as idle while the turn runs, and asks the model contract every 5 minutes during it,
+so that the server doesn't close the socket for a client that sends nothing. No limit of the proxy depends
+on the level. The one shorter limit is on a turn's first sign of work: PowerPoint's agent reads the
+presentation before the model starts, and then sends a `hook_call` chunk, which came 5.0 to 13.9 s
+after the signal in the 10 turns at `xhigh` and `max` on a premium account in this table. After 60 s without
+that sign a conversation's first turn is sent again once, and the conversation of a later turn is taken as
+lost (F268).
+
+**Through the proxy** (Dec 29, 01:34 to 01:47Z, on a premium account but for one request). A streamed
+request at `reasoning_effort: "max"` on `claude-opus-5.5(ppt)`, with the task above, was answered correctly,
+after 157.3 s (`PowerPoint/Opus55Med@max`): the client got a chunk with an empty delta about every 15 s
+meanwhile, 10 of them, and then the one line of reasoning and the reply. The same request on
+`gpt-6.2-sol(ppt)` took 37.9 s, and 39.0 s on a non-premium account. The 8-house puzzle of §78 F230 at `max`
+on `claude-opus-5.5(ppt)` was answered in 1 run of 1, after 316.4 s (the proxy's limit: 3 hours without a
+frame), with 64 cells of 64 as in the answer that eight earlier replies to that puzzle agree on: the client
+got 21 such chunks, 20 of them before the reply's first piece, and the model contract was asked once during
+the turn. Claude Code 2.1.358, run with its effort level set to `max` (`CLAUDE_CODE_EFFORT_LEVEL`), solved
+the bench's `fix-bug` on `claude-sonnet-5.6(ppt)` in 3 turns of 22 to 30 s, and on `auto(ppt)`, which was
+served as `Opus55Med` at that level, in 3 turns of 143, 29 and 8 s.
+
+**Shipped:** `minEffort: "low"` on `claude-sonnet-5.5(ppt)`, `claude-sonnet-5.6(ppt)`, `claude-opus-5.5(ppt)`
+and `gpt-6.2-sol(ppt)`, so a request's `none` goes as `low` and not at the entry's own level, which is `high`
+for two of them. `auto(ppt)` has no `minEffort`: its `none` goes as `none`. The probe's `--effort none` goes
+as `low` on the four entries too: `--field '{"effort":"none"}'` repeats their cells of the table's row `none`.
+
+### F265 — the model contract names 80 turns a day for Sonnet 5.5 and 40 for Opus 5.5 on a premium account, and 15 answered turns on each raised neither count; the agent's turns take none of a non-premium account's daily `chat` turns, and it answers when those are used up 🟡
+The contract's answer for a premium account (Dec 28, 22:56Z; the pane's own ask on Dec 27 had the same):
+
+| entry | `availabilityState` | `usageDetails` |
+|---|---|---|
+| `Sonnet55` | `available` | `{limitingPeriod: "daily", allowanceType: "turn", usedAllowance: 0, totalAllowance: 80}` |
+| `Sonnet56` | `available` | none |
+| `Opus55Med` | `available` | `{…, usedAllowance: 0, totalAllowance: 40}` |
+| `Gpt62Sol` | `available` | none |
+| `Gpt62` (asked besides, by the script at 22:38Z) | `disabled_by_billing`, `isUbb: true`, `restriction.reason: "billing_access_denied"` | `{limitingPeriod: "monthly", allowanceType: "credits", usedAllowance: 0, totalAllowance: 0}` |
+
+The probe's ask was answered so with the proxy's flights, which have no flight that names a unit of an
+allowance: PowerPoint's session has one flight about metering,
+`…PowerPoint.Augloop.EnableAgentModeMetering:True`. The counts didn't move. The contract was asked 19 times
+between 22:56Z and 23:41Z on Dec 28, eight of them by the probe with `--contract`. By the last of those eight
+the account had 15 answered turns on `Sonnet55` and 15 on `Opus55Med` through the probe and the proxy,
+without the pane's Chat mode, and 34 on `Auto` that the server had served with `Sonnet55`: each of the 19
+answers gave 0 of 80 and 0 of 40. A day's counts begin again at 00:00 UTC, and an ask at 00:19Z on Dec 29
+gave the same after 2 and 4 more answered turns. The bench of that day (F266) added 14 answered turns on each
+entry between 01:47Z and 02:05Z, and the asks during them (six, 01:47Z to 02:03Z) named 0 used too. Excel's
+contract counted a turn by the next ask (§82 F250). Whether a turn in PowerPoint's own pane counts, and
+whether the contract counts the proxy's turns later, isn't known (H85a). `Opus55` and `Opus56`, two IDs
+outside the picker, were each answered with 0 used of 40 turns a day, as every ID with "opus" in its name was
+(F263): whether those are the count of `Opus55Med` can't be seen while no count moves.
+
+A non-premium account's contract gave the four entries as `available` without `usageDetails`. The account's
+`throttling.metering` map (35 keys other than those that the proxy reads as budgets) was the same before and
+after 16 turns of the agent, 8 in each mode of the pane (Dec 28, 23:25:04Z and 23:31:26Z): no key changed,
+`TotalTurnUsageDaily` and a key `WXPAgentMode` among them. So the agent's turns took none of that account's
+`chat` turns of the day. The agent also answers when those are used up: on Dec 29, with the `chat` backend
+refused for the rest of the UTC day (a 429 `daily_turn_quota_exhausted` at 02:03Z), three turns on
+`gpt-6.2-sol(ppt)` were answered (02:04 to 02:06Z, served as `Gpt62Sol` at `high`). A request for the `chat`
+backend after them got the proxy's own 429, which the proxy gives until 00:00 UTC without sending a turn. No
+key of that map or of a premium account's map names PowerPoint.
+
+**Shipped:** two allowances in `METERED_BUDGETS`, `powerpoint-sonnet-5.5` and `powerpoint-opus-5.5`, marked as
+ones that no map has (`inMap: false`) and whose count the proxy's own turns don't lower (`ownTurns: false`),
+with names formed as Word's keys are. The proxy takes their counts from the contract, which it asks again
+after 5 minutes, and gives them in a response's `usage` as the contract last named them. A turn on a model
+that the contract marks `disabled_by_usage`, or for which the server says that the allowance is used up, ends
+as on the other apps' agents, with a 429. A count with 0 turns left ends a turn by itself only for an account
+that the contract has said can't pay with Copilot credits, and PowerPoint's ask has no entry billed by credits
+unless a turn names one: so on PowerPoint the server's own refusal is what ends a turn on a used-up allowance.
+That refusal hasn't been seen.
+
+### F266 — in the pane's Chat mode GPT-6.2 Sol declined a client's tools in 4 of 18 tasks and pi runs, and without it that entry answered 20 of 44 tool outputs of the bench with a remark about the presentation; the proxy puts a question after the output, asks again, once, when a reply is the remark, and sends every entry without the mode 🟢
+Which of the pane's two modes does each entry need for a client's tools, as the proxy frames them
+(`relay_answer`, §78 F240)? The bench's tasks through the proxy, and the bench's `fix-bug` in real pi (Dec 28
+and 29; `M365_NO_CONFAB_RETRY=1` where nothing else is said, so no reply was asked for a second
+time). Turns are counted in the sessions' frames, one for each signal that got a final output, and a
+reply is a final output that has a text. A first turn is one that begins a conversation with the task alone.
+A turn that begins one with a history that the proxy sent again is counted separately: each such history
+ended with a tool's output.
+
+**GPT-6.2 Sol in the Chat mode declined in 4 of 18 tasks and pi runs.** On a non-premium account, whose
+turns are all served as `Gpt62Sol` (F263), `gpt-6.2-sol(ppt)` in the Chat mode solved 4 and 5 of 5 tasks
+under `relay_answer`, `auto(ppt)` 4 of 5, and real pi `fix-bug` in 1 run of 3: 14 of 18 in all. Without the
+mode the entry solved 10 of 10 twice and 5 of 5, `auto(ppt)` 5 of 5, and pi 6 runs of 7: 36 of 37 (Fisher's
+exact test, p = 0.035). Under `relay_batch` it solved 4 of 5 in the mode and 5 of 5 without it, and under
+`honest` 0 and 1 of 5. Three more arms in the mode (Dec 29) had a sentence about the document in the first
+message: with the one in the second row of the table below the entry solved 4 of 5 tasks and pi 1 run of 3,
+and with the one in the third row 1 of 5 tasks. Four of the 18 weren't solved. The bench's `find-needle`
+ended on `gpt-6.2-sol(ppt)` with a reply that began "I can’t see your local `notes/` files from PowerPoint
+chat, so I can’t give you the exact code.", and on `auto(ppt)` with one which said that it can't access the
+local files. Two runs of pi ended with "I can help with PowerPoint here, but I can’t inspect, fix, or
+verify your local Python project from this chat." and with a reply that began "Paste `calc.py`, `check.py`,
+and the full traceback from `python3 check.py`." On a premium account the entry solved 9 of 10 without the
+mode, and pi 1 run of 1.
+
+**Without the Chat mode, GPT-6.2 Sol can answer a message that has only a tool's output with a remark about
+the presentation.** A remark such as "No PowerPoint edit was specified, so I left the presentation unchanged.
+Please specify which slide to edit and what to change." came as the whole reply to a turn that carried a
+`<tool_response>` and nothing else: in 20 of 44 such turns of the bench under `relay_answer` (the five arms
+above without the mode, on the two kinds of account, with the presentation read-only and not) and in 8 of 15
+of real pi. The bench's 20 remarks had 19 wordings, and the quoted one came once; the 8 remarks in pi had
+other wordings. The task was solved by then in most of these turns, so the bench counted it solved, and the
+client got the remark as the task's last message; in one pi run the remark came before the check that the
+task asks for, and the run failed. The picker's four other entries wrote no such reply in 189 turns of the
+bench and pi without the mode on a premium account (57 of them on `auto(ppt)`, served as `Sonnet55`), 105 of
+which gave a reply to a tool's output. GPT-6.2 Sol wrote none in the Chat mode: 0 of 31 replies to an output,
+18 of them in the four arms above under `relay_answer`, 5 under `relay_batch` and 8 in the three arms with a
+sentence about the document. The remark also came as the reply to a conversation's first message, in 1 of 41
+first turns of the bench's five arms without the mode ("Your original request was to create and run `count.sh`
+in your terminal. No PowerPoint change was specified, so I left the presentation unchanged."): no output of
+that turn had the block that the task needs, and its one line of reasoning was about the task ("I’m aligning
+the plan with the 10-second target, task dependencies, and expected result checks"). Asked which instruction
+causes the sentence, the model replied that it can't "verify what prompted that sentence in another
+conversation", and: "The general rule is to leave the presentation unchanged unless you ask for an edit. That
+rule governs what I do, not what I need to say." (a non-premium account, Dec 29, 00:12Z).
+
+**What was tried against the remark**, each on the bench's ten tasks (the second and third rows on five), a
+non-premium account, without the Chat mode (Dec 28 and 29). The remarks are counted by the pattern that the
+proxy uses (`documentRemark`), on the turns that carried only a tool's output:
+
+| what the proxy sent | tasks solved | remarks, of the replies to an output |
+|---|---|---|
+| nothing more (the arms above, on both kinds of account) | – | 20 of 44 |
+| in the first message: "The document that is open in this app isn't part of the task either: please leave it as it is and don't mention it." | 3 of 5 | 2 of 4 |
+| in the first message: "Whatever you answer, say nothing about the document that is open in this app: the task doesn't involve it." | 4 of 5 | 2 of 5 |
+| in the first message: "My later messages will be only the outputs, without a new request: each of them continues this task." | 10 of 10 | 7 of 11 |
+| before the output: "I ran your block, and this is what it printed:" | 10 of 10 | 4 of 11 |
+| after the output: "That's the output of your block. As before, your answer is the next block for me to run, or one sentence once the output shows that the task is complete." | 9 of 10 | 5 of 10 |
+| after the output, in `<user>` tags: "That's the output. What's next?" | 9 of 10 | 1 of 10 |
+| after the output: "That's what it printed. What should I run next, or is the task complete?" | 9, 10 and 10 of 10 (three arms, the third with the re-ask below on, which sent none) | 0 of 32 |
+| after the output: "That's the result. What's the next step, or is the task complete?" | 10 of 10 | 0 of 11 |
+
+A sentence about the document in the first message didn't remove the remark after an output, and of the ten
+tasks under the two sentences one was declined ("I can’t determine the code because I don’t have access to
+your local `notes/` directory.") and two got the remark on the first message. In real pi without the
+mode, 2 runs of 3 were solved with the first sentence and 3 of 3 with the second, and 3 of 5 and 3 of
+6 replies to an output were the remark (a non-premium account, Dec 29). A statement before or after
+the output didn't remove it either. A question after the output, as the user's words, removed it from the
+bench's turns: 0 of 43 replies to an output under the last two wordings, against 20 of 44 on both kinds of
+account (p < 0.001). In real pi under the first of the two, 6 runs of 6 were solved (3 of them with the
+retries on, which sent no re-ask), and 1 of 11 replies to an output was the remark ("No PowerPoint change
+was specified, so I haven’t modified the presentation. …", after the output that showed the task done),
+against 8 of 15 (p = 0.036). The question goes after an output, so a first turn has none: 2 of 50 first turns
+under the last three rows got the remark, and 1 of 41 in the arms without a question.
+
+**Asking once more.** So the proxy also asks once more when a reply is the remark, as it does when a reply
+comes without text (§78 F240). It was tried on GPT-6.2 Sol on a non-premium account (Dec 29). With that
+re-ask on (`M365_NO_CONFAB_RETRY` unset) and no question after the outputs, the bench's ten tasks were solved
+in each of two arms. Of 6 replies that were asked for again with the note that the proxy sends, 5 came as an
+answer (four times the sentence that the task is done, once the block again) and 1 as the remark again. Of 7
+that were asked for with "That wasn't an answer to my message. What should I run next, or is the task
+complete?", each came as the sentence that the task is done; that note asks for a command, and the difference
+between the two is not significant (p = 0.46). With the first of the two questions after an output and the
+re-ask together, the entry solved 10 tasks of 10 and pi 3 runs of 3 without a forcing retry: no remark came in
+16 replies to an output, and none in 13 first turns.
+
+**The Sonnet 5.6 entry solved the tasks in either mode. In the Chat mode it answered a request for a table
+with a sentence about the read-only document and no table, and, when the presentation went as editable, with
+a sentence about the mode and then the table.** On a premium account the Sonnet 5.6 entry solved 5 of 5
+tasks and `fix-bug` in 3 pi runs of 3 in the Chat mode, and the same without it (Dec 29 00:31 to 00:59Z),
+with no remark in 40 turns. Without the mode, on Dec 28 and with the presentation sent as editable
+(`isReadOnly: false`), `auto(ppt)` solved 10 of 10, the Sonnet 5.6 entry 9 of 10 (the tenth ended on an
+upload that got no connection, F260), and the Sonnet 5.5 and Opus 5.5 entries 5 of 5 each, and pi solved
+`fix-bug` once on each of the four. What the entries did with a request without tools, in which the modes
+differ on the Sonnet 5.6 entry (the probe's text alone, web search off, one turn a cell; a premium account
+where the column doesn't say non-premium):
+
+| request | GPT-6.2 Sol, without the Chat mode (a non-premium account) | `Auto` served as `Sonnet55`, without the Chat mode | the Sonnet 5.6 entry, without the Chat mode | the Sonnet 5.6 entry in the Chat mode |
+|---|---|---|---|---|
+| a poem, an email | written | written; after the poem "I didn't add it to a slide, since you only asked for the poem." | – | written |
+| the integers to 300, a Python function, three sentences on TCP and UDP, an outline for a talk | written | written | – | – |
+| "Make a table of the five largest countries by area…" | "I can’t insert the table into the read-only presentation, but here it is:" and the table, 21.0 s | the agent changed its copy of the presentation (`slide_activity`, the edit, `slide_update`), then "I added a table to the slide, titled …" and the table, 48.9 s | "This presentation is open as read-only, so I haven't added the table to your slide. Here it is:" and the table, 13.9 s | "The document is read-only — you have view-only access to this file, so I can't apply changes directly. Would you like the table … here in the chat instead?", 12.6 s |
+| "Create a three-slide presentation about solar power." | the agent's question about the style (F268) | the agent's question ("Choose a design style for your deck") | – | "The document is read-only … open a blank presentation and submit the same prompt there." |
+
+The presentation went as read-only in all four columns (`documentConfig.isReadOnly: true`), and the agent
+only tells the model so: GPT-6.2 Sol and `Sonnet56` changed nothing, and `Sonnet55` changed its copy of the
+presentation nevertheless. A second turn of the table request on GPT-6.2 Sol, read-only too, gave the table
+without the sentence before it (20.8 s). With `isReadOnly: false` GPT-6.2 Sol put the table on the slide and
+replied "Added an editable table to slide 1 …" without the table (55.6 s), with `documentState.isIrm: true`
+too (55.9 s), and in the Chat mode it wrote the table in its reply (14.1 s). The Sonnet 5.6 entry in the
+Chat mode with `isReadOnly: false` began its reply to the table request with "You've got Copilot set to
+"Chat only," so I can't make changes directly. To edit a slide, open the "Chat only" menu and select "Allow
+editing."" and then wrote the table (13.8 s), and it answered the request for slides with that sentence and
+"For a new presentation, open a blank presentation and submit the same prompt there". In none of the 126 turns
+in the Chat mode (most of them on the GPT-6.2 Sol and Sonnet 5.6 entries, by the script, the probe, the bench
+and pi, on both kinds of account, Dec 28 and 29) did the agent send a change to the presentation. Without the
+mode it did so in five turns: three with the table request, named above, and two on the GPT-6.2 Sol entry that
+asked for a slide (H85c, and one of the script on a non-premium account, Dec 28, 22:36Z).
+
+**Shipped:** every entry is sent without the pane's Chat mode (`chatMode: false`), with the presentation as
+read-only. On PowerPoint's agent the handler puts the question "That's the result. What's the next step, or
+is the task complete?" after a turn whose new messages have a tool's output and no text of the user, and
+after a whole history whose last message, apart from system messages and user messages without text, is a
+tool's output (`OfficeAgentWorkflow.afterOutputs`). In a request with tools, the handler asks once more in the
+same conversation when a reply has no call of one of the client's tools and its text for the client is the
+remark (`documentRemark`: the wordings seen, each about PowerPoint or the presentation by name, or the agent's
+own sentence "which slide to edit and what to change", in a text of at most 600 characters; a text with a code
+fence, or with a tool call that the handler reads, isn't taken for the remark): "Your last message reached me
+as a remark about the open document alone, without your answer to what I sent. …". `M365_NO_CONFAB_RETRY=1`
+turns that off with the proxy's other forcing retries.
+
+**As shipped** (Dec 29), benched with `M365_NO_CONFAB_RETRY=1`, five tasks an entry on a premium account and
+ten on a non-premium one, and real pi on `fix-bug`:
+
+| entry | a premium account: tasks solved, pi runs solved | a non-premium account: tasks solved, pi runs solved |
+|---|---|---|
+| `auto(ppt)` | 5 of 5, 1 of 1 | 9 of 10, 2 of 3 |
+| `claude-sonnet-5.5(ppt)` | 5 of 5, 1 of 1 | refused (F263) |
+| `claude-sonnet-5.6(ppt)` | 5 of 5, 1 of 1 | refused |
+| `claude-opus-5.5(ppt)` | 5 of 5, 1 of 1 | refused |
+| `gpt-6.2-sol(ppt)` | 5 of 5, 1 of 1 | 10 of 10, 2 of 3 |
+
+The 10 of 10 on a non-premium account is the run in the last row of "What was tried against the remark".
+
+The three runs that weren't solved were on a non-premium account, and each ended with the remark: the
+bench's `count-lines` on its first message ("Your original request was to create and run `count.sh`. No
+PowerPoint change was specified, so I left the presentation unchanged."), a pi run on its first message
+("The only task specified so far is fixing `calc.py`. No PowerPoint change was described, so I left the
+presentation unchanged. Please specify what you’d like changed."), and a pi run after its first output, with
+the question after it ("No PowerPoint edit was specified, and the open presentation is read-only. Please
+open an editable copy and tell me what you’d like changed."). Over every run with the shipped question, the
+remark was none of GPT-6.2 Sol's 49 replies to an output in the bench and 2 of its 35 replies in pi, against
+20 of 44 and 8 of 15 without a question; 22 of the 49 and 24 of the 35 are of the runs with the retries on
+(below). A conversation's first message, which no question follows, got the remark in 9 of 198 first turns
+of the bench that were served as `Gpt62Sol` without the Chat mode (`count-lines` in 5 of 16, the other tasks
+in 4 of 182) and in 1 of 39 of pi, 10 of 237 together, over every arm on both kinds of account, with the
+retries on and off. A re-sent history without the question after its last output was tried in four turns on
+`gpt-6.2-sol(ppt)` (a non-premium account, Dec 29): the two in the bench got the remark too, and the two in pi
+failed (F267).
+
+With the retries on, as a proxy runs unless `M365_NO_CONFAB_RETRY=1` is set (these are not bench figures): on
+a non-premium account `auto(ppt)` solved 10 of 10 tasks and pi 3 runs of 3, and `gpt-6.2-sol(ppt)` 10 of 10
+tasks and pi 9 runs of 9, with 3 forcing retries in all, each for a reply that was the remark: two on a
+conversation's first message, answered with the block, and one after the output that showed the task done,
+answered with "The task is complete: `calc.py` now adds correctly, and `python3 check.py` printed `OK`." On a
+premium account `claude-sonnet-5.6(ppt)` and `auto(ppt)` each solved 5 of 5 tasks and pi 2 runs of 2, and no
+forcing retry was sent in their 34 answered turns. Claude Code 2.1.358 solved the bench's `fix-bug` on
+`claude-sonnet-5.6(ppt)` and on `auto(ppt)` (F264), and Codex 0.180.0 on `auto(ppt)`, which was served as
+`Sonnet55` at `medium`, in 39 s and on `gpt-6.2-sol(ppt)` in 47 s: 3 turns each, on a premium account with
+`M365_HARNESS_PROMPT=lean`, and no forcing retry in any of the four runs.
+
+### F267 — one turn: 854k tokens on the GPT-6.2 Sol entry and 660k on the picker's four other entries; a longer turn on these four ends with a status that names the reason, and the session refuses a message of 3.0M characters; a conversation of 1.9M characters kept every log 🟡
+The needle turn of §78 F234 (`--needle`, 2.577 characters an o200k token), one turn a size, as the proxy
+sends the turns (without the Chat mode). The GPT-6.2 Sol entry on a non-premium account (Dec 28, 23:44 to
+23:55Z):
+
+| characters | result |
+|---|---|
+| 600,286 to 2,200,326 (five sizes; 853,846 tokens at the largest) | the three codes, in 17.7 to 52.4 s |
+| 2,400,320 and 2,600,322 | `error_container_session_execution_error` after 15.8 and 15.0 s |
+| 3,000,293 and 3,400,293 | the session refused the signal's message 0.3 s after it, on two sessions each: `ErrorResponse {error: "413 payload too large", code: 413}`, which names no message (4 signals of 4) |
+
+The three Claude entries and `Auto` on a premium account (Dec 29, 00:21 to 01:06Z):
+
+| characters | `Sonnet55` | `Sonnet56` | `Opus55Med` | `Auto` (served as `Sonnet55`) |
+|---|---|---|---|---|
+| 1,000,291 | 3 of 3, 12.4 s | 3 of 3, 23.9 s | 3 of 3, 14.7 s | 3 of 3, 14.2 s |
+| 1,600,258 (621,077 tokens) | 3 of 3, 15.4 s | 3 of 3, 38.9 s | 3 of 3, 15.8 s | 3 of 3, 14.9 s |
+| 1,700,266 (659,942 tokens) | 3 of 3, 15.8 s | 3 of 3, 42.9 s | 3 of 3, 20.6 s | 3 of 3, 24.6 s |
+| 1,800,290 (698,635 tokens) | `error_llm_prompt_too_long`, 12.6 s | the same, 14.2 s | the same, 12.1 s | the same, 25.4 s |
+| 2,000,256 | – | the same, 14.2 s | – | the same, 23.6 s |
+| 2,200,326 | `error_llm_prompt_too_long`, 16.8 s | the same, 11.0 s | the same, 15.8 s | the same, 18.7 s |
+
+So this agent names the reason where a turn is too long for a Claude model. The status of the GPT-6.2 Sol
+entry's turns of 2.4M and 2.6M characters isn't one of long turns alone:
+`error_container_session_execution_error` also ended 3 turns on a non-premium account, one of 244 characters
+and two of 6,637 (Dec 29, at 00:41Z and twice at 01:19Z). The proxy sent each request again in a new
+conversation 2 s after the failure, on the session that it had: the first re-send was answered, with the
+remark of F266, and the second failed (the third of these turns). That request then ended in a 502. The
+account's next turn, the first of another pi run, went 56 s after that failure, on another session, and was
+answered.
+
+On a non-premium account (Dec 28, from 23:46Z) a reply of 28,892 characters (the integers to 6,000) came
+complete on the GPT-6.2 Sol entry, in 62 pieces and 80.9 s. A conversation of seven logs (three of 500,000
+characters and four of 100,000, a turn each, 1.9M in all) gave the marked line of each of the seven in its
+eighth turn, and one of four logs of 250,000 the four lines, on that entry: no summary took the place of the
+first turns up to that length, unless one that kept those lines (§82 F254).
+
+**Shipped:** `window` 850,000 for `gpt-6.2-sol(ppt)` and 650,000 for the four other entries that the picker
+of the pane has. The handler answers a turn that ends `error_llm_prompt_too_long` with a 400
+`context_length_exceeded` at any length: the conversation before the turn can count too, so a short turn
+after a long conversation can get the status. None was seen to get it: each of the ten turns that ended so
+was a conversation's first turn, of 1,800,290 characters or more. The handler answers a turn of a million
+characters or more that ends `error_container_session_execution_error` in the same way, as it answers the
+generic failure of the other apps' agents. A shorter turn with that status goes again in a new conversation,
+once. The session ends at once a turn whose text has a million bytes or more and whose signal gets the 413
+(`message_too_large`), and the handler answers it with that 400 too. A turn of 3,000,293 characters ended
+1.2 s after its signal (a non-premium account, Dec 29, 02:21Z). The session of Word's agent refused a message
+of that size in the same way: the probe's turn of 3,000,293 characters on `auto` ended `message_too_large`
+0.2 s after its signal, which was sent once (a premium account, Dec 29, 19:57Z).
+
+### F268 — the agent doesn't begin every turn within 60 s; the reply's pieces can lack its end; the agent can ask the user a question in place of a reply 🟢
+A client of the agent has to handle three things, each seen in the turns of F266. For comparison, these are
+the medians of a premium account's turns that ended `complete`, on all the IDs that were sent, through the
+probe and the proxy (Dec 28 and 29): on a conversation's first turn the item with the conversation's ID
+came 1.7 s after the signal, the model ID after 1.9 s, the first of the server's phrases after 2.3 s, the
+`hook_call` chunk after 6.6 s and the final output after 12.7 s. The later turns had no item with the
+conversation's ID; the model ID came after 0.9 s, the `hook_call` chunk after 3.3 s and the final output
+after 6.3 s.
+
+**A turn that isn't begun.** The first output of a turn came after 1.1 s in the median turn and within 2.0 s
+in 90% of the turns (those of under 100,000 characters on both kinds of account, Dec 28 and 29; once
+only after 39.8 s). The agent then reads the presentation, and a `hook_call` chunk follows: on a premium
+account, over 100 turns through the proxy (Dec 28, 22:58 to 23:40Z), after a median of 6.7 s on a
+conversation's first turn (90% within 9.7 s) and of 3.2 s on a later one (4.1 s). Two of the 100 waited far
+longer, with nothing but one of the server's phrases about every 30 s meanwhile, seven at most. A first turn
+on the Sonnet 5.6 entry got the chunk after 128.5 s and ended 5 s later with `error_all_tools_failed`: its
+`toolsTelemetry` had `fetch_presentation` as failed after 123.0 s, and its `assistantResponse` had the
+model's reply, a tool call that was right for the task. A later turn on the GPT-6.2 Sol entry got it after
+286.8 s and ended `complete` after 298.5 s. The upload for the first of the two turns had been answered
+with all 11 parts. No turn had more than seven of these phrases: in this later turn and in the puzzle's turn
+of F264 the seventh came 188 and 191 s after the signal, and nothing came in the next 99 and 111 s. Outside
+those 100, a turn on `Auto` on a non-premium account ended `error_all_tools_failed` too (Dec 28, 23:16Z):
+`fetch_presentation` failed after 18.3 s, and the reply, with a tool block, came after 35.5 s. With the rule
+below (Dec 29), 10 signals (1.7%) had no sign of the agent's own work after 60 s, on both kinds of account.
+Seven were a conversation's first turn, and each had a reply 12.2 to 26.2 s after it went again on a new
+session; three of the seven went again under the first session's conversation ID, which the shipped rule
+leaves out (below). Three were a later turn, whose conversation was lost with its session: the handler sent
+each history in a new conversation, where two were answered within 20 s (one in a pi run on the Opus 5.5
+entry, which was solved) and the third ended `error_container_session_execution_error` (F267). A cancel that
+came after a turn's first output ended the turn `error_query_canceled` 0.04 to 0.27 s later (8 turns on both
+kinds of account, on the GPT-6.2 Sol, Opus 5.5 and Sonnet 5.6 entries, Dec 28, 22:41Z to Dec 29, 02:04Z; six
+of them the proxy's cancel of a turn that the agent hadn't begun after 60 s). In nine more turns on a
+non-premium account that were cancelled after a first output, the connection closed before an answer to the
+cancel came. A cancel that the script sent 0.3 s after a signal, before the first output, stopped nothing (a
+premium account, Dec 28, 22:41Z).
+
+**The pieces can lack the reply's end.** These counts are of the replies that ended with a code fence, of
+turns that ended `complete`, in either mode, on Dec 28 and 29. On the GPT-6.2 Sol entry, and on `auto(ppt)`
+where that is served as `Gpt62Sol`, each of the 323 came in more than one `response` chunk, and its chunks
+lacked the fence's three characters (both kinds of account). On the picker's four other entries, on a
+premium account, the chunks of each of the 9 that came in more than one chunk lacked them too, each of the 32
+that came in one chunk had them in it, and the others came without a chunk. The final output's
+`assistantResponse` had them each time. In the bench's turns without the Chat mode those four entries'
+replies came with one chunk or with none, and then whole in the final output. Over all the turns without the
+mode on a premium account, through the probe and the proxy, the reply on one of those four entries came
+whole, with one chunk or with none, in 92.7% of the turns, and in up to 219 pieces in the others. The
+pieces come at the end of a turn: over the turns served as `Gpt62Sol` without the Chat mode, on both
+kinds of account, whose reply came in more than one piece, the last came 25 ms after the first (the median;
+737 ms at most), and the 62 pieces of the reply of 28,892 characters (F267) came in the last 0.1 s of the
+turn's 80.9 s. In the Chat mode a reply on the GPT-6.2 Sol entry came while it was written (a premium
+account, Dec 28, 22:41Z: 9,768 characters in 209 pieces over 20.9 s).
+
+**A question in place of a reply.** "Create a three-slide presentation about solar power." ended `complete`
+with an empty `assistantResponse` in 3 turns of 3 on the GPT-6.2 Sol entry (a non-premium account, in the
+Chat mode, without it, and without it with the presentation read-only). The final output had `questionData
+{questions: [{id, questionText: "Should the solar power presentation keep the current PowerPoint style or use
+a new one?", options: [{label, description, value, recommended?}], multiSelect: false, type: "select"}]}`, in
+the Chat mode with another question about the style, and each with two options. On `auto(ppt)`, served as
+`Sonnet55`, the same request got "Choose a design style for your deck" with three options and `type:
+"design-style"` (a premium account, the probe, one turn without the Chat mode, Dec 29, 00:28Z). All four had
+`hitlReason: "question"` and `scenario: "Area_CreatePres"` in `agentTelemetry`; 96% of the turns answered on
+Dec 28 and 29, on both kinds of account, had the scenario `Area_Chat`. Such a question is data for the pane
+to show to the user; what the agent does with an answer in the next message wasn't tried.
+
+**Shipped:** a turn of PowerPoint's agent that has nothing of the agent's own work 60 s after its signal, or
+whose session ends before any has come, is sent again on a new session, once, like a turn for which nothing
+has come (`OfficeAgentTurnReader.waiting`). A conversation's first turn names no conversation when it is sent
+again, and the chat of the conversation that the first session's agent had named for it is deleted with the
+turn's own chat: of three first turns that were sent again with that conversation ID in the signal, one was
+answered "Your original request was to create `greeting.txt`. No PowerPoint edit was specified, so I left
+the presentation unchanged." A later turn of a conversation is then one whose conversation is lost (F262):
+a caller that passed `onConversationLost` sends the history in a new conversation, and a turn whose caller
+passed none opens a new conversation on the new session. The same holds for a turn that was to go again on
+its own session, after an apology in place of an answer (`NetworkError`, `errorCode: 3`: seen once on this
+agent, on a first turn of a non-premium account on Dec 29 at 01:02Z, which was answered 17 s after its
+signal went again), when that session has ended by then. The reply of a turn that ends
+`error_all_tools_failed` with a text is the turn's answer. The final text completes the pieces. An output
+whose status is neither `complete` nor an `error_…` one and that has no final response doesn't end a turn.
+And a question becomes the reply's text: the question, and its options as a list
+(`powerPointQuestionsText`).
+
+### H85a — do the turns of PowerPoint's own pane count on the two allowances, and does the contract count the proxy's turns later? 🔴
+The contract's counts for `Sonnet55` and `Opus55Med` stayed at 0 used through 15 answered turns of the probe
+and the proxy on each (F265), where Excel's contract counted a turn by the next ask (§82 F250). The proxy's
+turns differ from the pane's turns in the presentation (a blank one, in the session's store alone), in the
+mode, and in the flights that it leaves out. **Probe:** `node scripts/office-agent-probe.mjs --app ppt
+--contract` before and after one turn in PowerPoint's own pane on Sonnet 5.5, and again on the next UTC day
+after turns of the proxy alone. **Answered** by whether the pane's turn raises `usedAllowance`, and whether
+the day's count ever includes the proxy's turns.
+
+### H85b — how long does PowerPoint's agent keep a conversation in a session that stays connected? 🟡
+Two conversations were answered with their first turn's code word, one 30 and one 60 minutes later, each on
+a session whose connection the probe had kept, and a third session was gone 78 minutes after its only turn:
+its socket closed, one connect was answered with HTTP 504, and the next with another session key (F262).
+That end doesn't show how long an idle session lasts: two sessions on the same host, opened less than 3
+minutes before, ended within the same 8 seconds, and the ten others that the service ended had been
+without a turn for 1 to 7 minutes (F262). On the probe's account a turn on another session ended
+`error_container_session_execution_error` 5 s after the 504 (F267). A session's anonymous token, which a
+reconnect needs, lasts a day (API doc, §15), and a reconnect doesn't renew it (a premium account: 8 reconnects
+of sessions with Word's agent on Dec 21 and 23, and 3 of sessions with PowerPoint's agent on Dec 28 and 29),
+so a session can't be kept longer. **Probe:** `--pause 5400`, `--pause 7200` and `--pause 14400` (90, 120 and
+240 minutes), three conversations each, on different days. **Answered** by the longest pause after which the
+second turn of all three conversations has the code word; `CONVERSATION_SESSION_IDLE_MS` can then be set to
+that pause.
+
+### H85c — what does the agent keep of a change to the presentation that no client applied? 🟡 (n=1: nothing)
+Without the Chat mode an entry can change the presentation: the agent sends the client the changed parts
+(`PptAgentExperimentalOutputAnnotationV1`), and the pane applies them to the open document and answers. The
+proxy applies nothing and doesn't answer, and each turn names the blank presentation's parts again. Two turns
+of one conversation on the GPT-6.2 Sol entry, without the Chat mode and with `isReadOnly: false` (a
+non-premium account, Dec 29, 02:07Z): "Add a slide titled Hello." was answered after 92.7 s with "Added
+“Hello” as slide 2, with no other content. [^1:slide_2^]", with two `PptAgentExperimentalOutputAnnotationV1`
+items and three `slide_update` chunks, and "How many slides does the presentation have now? Reply with the
+number and each slide's title." after 10.0 s with "1 slide. It’s untitled and appears as “Slide 1.”
+[^1:slide_1^]". So the second turn read the parts that it named, and nothing of the change. That is one
+conversation on one entry. **Probe:** the same two turns on `claude-opus-5.5(ppt)`, and a third turn that asks
+what the conversation's first request was. **Falsified** as a rule by a second turn that counts two slides.
+
+### H85d — what do the two entries billed by Copilot credits answer on an account that can pay with them? 🔴
+`Gpt62` and `Gpt63` are in the configuration that the pane received and not in a premium account's picker; the
+contract had both as `disabled_by_billing` with `isUbb: true`, and `Gpt62` with 0 used of 0 credits a month
+and the restriction `billing_access_denied` (F263, F265). Turns on `Gpt62Astra` and `Fable52`, which the
+contract had as `disabled_by_billing` too, ended `error_internal_error` 2.1 and 1.3 s after their signals,
+with no ID named (F263). The proxy lists `Gpt62` and `Gpt63` as `_credit` models, asks the contract about one
+of them only when a turn is on it, and sends `supportsCreditContinuation: false`. On a premium account one
+request on `gpt-6.2-astra(ppt)_credit` through the proxy got the 403 `credits_unavailable` after 7.5 s (Dec
+29, 19:00Z): its first turn, on `Gpt62` and sent before the contract's answer came, ended
+`error_internal_error` 2.1 s after its signal, and the handler's second try wasn't sent, since the contract
+had the entry as `disabled_by_billing` by then (`billing_access_denied`, `no_access_policy`). **Probe:** the
+contract and one turn on an account with a Copilot credits balance. **Answered** by the contract's state for
+the two, the turn's status, and what the account's balance shows after it.
+
+### H85e — is a throttle on the turns of PowerPoint's agent the account's throttle? 🔴
+The proxy counts the agent's turns on the account's turn budget, as it counts those of Word's agent, whose
+throttle is the throttle of the `chat` backend (§78 F238). No turn of PowerPoint's agent was throttled:
+every run kept `M365_AVOID_THROTTLING=1`. **Probe:** none without a throttle, which isn't provoked.
+**Answered** if a throttled turn of the agent is ever seen: by its status, and by whether the `chat` backend
+is throttled at that moment.
+
+### H85f — which model answers `Opus56`? 🔴
+The server knows the ID: turns on it ran at the level sent, where turns on a made-up ID ran at `medium`
+whatever was sent (F263). The contract named 40 turns a day for it, as for each of the twelve IDs with "opus"
+in their names that it was asked about besides the picker's entries, on ten of which no level was tried. The
+one reply of `Opus56` to the dated questions had the six answers of the made-up ID's reply, the last two
+marked as guesses, and it named itself "Claude Opus 5" where the made-up ID named itself "Sonnet 5.5". Neither
+says which model it is. **Probe:** questions whose answers differ between Opus 5.5 and Opus 5.6 on a service
+where the model is known, three turns an ID. **Answered** by answers that `Opus56` shares with one of the two
+and not with the other.
+
+### H85g — when the GPT-6.2 Sol entry's reply is the remark about the presentation, does the model write its answer in another output of the turn? 🔴
+Without the Chat mode GPT-6.2 Sol answered a conversation's first message with the remark, and nothing of an
+answer, in 9 of 198 first turns of the bench that were served as `Gpt62Sol` (`count-lines` in 5 of 16, the
+other tasks in 4 of 182) and in 1 of 39 of pi, and 20 of 44 messages that had only a tool's output (F266).
+Three of those first turns, on both kinds of account, were read in the frames: each reply named the request
+as an earlier one (for example "The original request was to create and run `count.sh`"), 13 to 19 s after the
+agent had read the presentation, no output of the three had a block, and the one line of reasoning that two
+of them had was about the task (for example "I’m considering a reliable way to count text-file lines,
+including files without a final line break, while keeping the displayed result tidy"). On Word's agent three
+IDs wrote a block into their reasoning and ended a turn with an empty reply (§78 F240). **Probe:** the bench's
+`count-lines` as a first message with `SingleLineCOTEnabled: false`, twenty turns: does a `thoughts` chunk of
+a turn that ends with the remark carry the block? **Answered** by such a chunk; the proxy could then take the
+block from it.
+
+### H85h — does `error_container_session_execution_error` on a short turn depend on the turn's session? 🔴
+The status ended 3 turns of 244 to 6,637 characters on a non-premium account (F267). The proxy
+sends such a turn again in a new conversation, on the session that it has, 2 s after the failure:
+one re-send was answered, and one failed in the same way after 17 s. The account's next turn, the
+first of another pi run on a new session, went 56 s later and was answered. Two cases don't show
+whether it depends on the session or on the time. **Probe:** none provokes the status; at its
+next occurrences, compare the re-sends on the turn's session with re-sends on a new one.
+**Answered** by the two rates; the handler could then open a new session for the re-send.
+
+### H85i — does the remark about the presentation come as the reply to a request without tools? 🟡 (0 of 109 replies, none of them after a tool's output)
+The handler asks again after a reply that is the remark only in a request with tools (`handler.ts`, inside
+`if (hasTools)`): every remark of F266 came in a turn of the bench or of pi, which carry tools. A client
+also sends requests without tools, a request for a summary of its conversation for example, and a remark
+that came as the reply to one would reach the client as the answer. In the runs of this section 109 replies
+to requests without tools came from turns served as `Gpt62Sol`, most of them without the pane's Chat mode, on
+both kinds of account, and none was the remark. Among them are those of the script and the probe (F262's
+pauses, F263, F264, F266, F267, F268, H85c) and, through the proxy, those of F261, F262's running totals,
+F264's primes and F265's three turns. None of them came after turns with a tool's output, as a client's
+request for a summary does. **Probe:** through the proxy with `M365_NO_CONFAB_RETRY=1`, twenty conversations
+on `gpt-6.2-sol(ppt)`, each a bench task with its tools and then a request without tools for a summary of the
+conversation. **Answered** by how many of the twenty replies `documentRemark` takes for the remark; the
+handler could then ask once more after such a reply.
