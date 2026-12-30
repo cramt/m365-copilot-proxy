@@ -181,6 +181,7 @@ export {
   redactFrame,
   tokenRefreshDelay,
   typeHeader,
+  type AugLoopBlob,
   type AugLoopClient,
   type AugLoopOpenOptions,
 } from "./augloop.js";

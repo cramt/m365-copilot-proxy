@@ -1067,7 +1067,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/model.ts` | `ModelSession` — auth + agent + conversation continuity, string-in/stream-out; `TurnSession`, what the handler drives |
 | `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`, `word`, `excel`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
-| `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals (§15) |
+| `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals, asks for annotations, uploads into the session's store (§15) |
 | `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: the model contract, a turn's annotations, the chats in Copilot history (§15) |
 | `packages/core/src/word-agent.ts` | What is Word's own: its session's client and flights, its picker's models and the allowance each counts on, its Chat mode, the document it is given (§15) |
 | `packages/core/src/excel-agent.ts`, `excel-flights.ts` | What only Excel's agent has: its session's client and flights, its models and the allowance each counts on, the fields that its chat signal carries, and the answers to the functions that the agent asks the client to run (§15) |
@@ -1440,8 +1440,8 @@ names ([Excel](#excel)).
   session no longer exists. The annotations are activated again, and the server then sends those that came
   while there was no socket (hypotheses §78 F233); the proxy reads each annotation once, by its item's ID and
   sequence number (`body.M_.seq`). The proxy tries this three times for a session that nothing depends on,
-  with waits of 3 s in all, and ten times while a turn goes on or a message waits, with waits of 2.5 minutes
-  in all. A connect that gets no answer takes 30 s more. The server answers each cancel, and each answer to a
+  with waits of 3 s in all, and ten times while a turn or an upload goes on or a message waits (2.5 minutes
+  in all). A connect that gets no answer takes 30 s more. The server answers each cancel, and each answer to a
   workflow's request, with the message's `messageId` (after a median of 0.05 and 0.23 s); one that has no
   answer yet when the socket closes goes again on the new one.
 - **The Entra ID token is replaced** 4 minutes before it expires (`tokenExpirationSeconds`), with another
@@ -1451,6 +1451,25 @@ names ([Excel](#excel)).
 - **A refused message** comes back as `…ErrorResponse {messageId, code, error}`.
 - The main endpoint answered three connects with HTTP 504 after 16 s (2026-12-21 and 22); the next connect
   opened each time.
+- **Each session has its own store for blobs**, where a workflow of the session finds a blob by its key. A
+  client puts blobs there with `POST https://<host of sessionUrlBase>/files` and the headers `Authorization:
+  Bearer <the Entra ID token>`, `x-session-key` and `x-origin` (the `sessionKey` and the `origin` of the
+  answer to the session init), `x-total-length` (the bytes of the blobs, without the rest of the body) and
+  `Content-Type: multipart/mixed; boundary=<boundary>`. The body has one part for each blob, with
+  `Content-Type: application/octet-stream`, `Content-Length` and `x-key`, the blob's key, and the answer is
+  `{fileId, uploadedPartsCount}` (seen with PowerPoint's agent, hypotheses §85 F260; Word's client wasn't seen
+  to use the store). The proxy's method `AugLoopConnection.upload` sends the blobs again when a request fails
+  without an answer or has none after 30 s, when the answer is an HTTP 5xx, and when an answer of success
+  doesn't come whole: three tries in all, with 0.5 s before the second and 1 s before the third. A status that
+  is neither a success nor a 5xx fails the upload at once (but for a 407, which `fetch` reports as no answer).
+- **A client can ask a workflow for annotations with a signal that the session doesn't keep** (signals and
+  annotations: below). The message is an `AugLoop_Session_Protocol_Internal_GetAnnotationsRequestMessage`,
+  with the base types `AugLoop_Session_Protocol_StreamingRequest` and `AugLoop_Session_Protocol_Message`:
+  `{annotationTypes: [<type>], transientItems: [{parentPath: ["Signal", <signal type>], id: <uuid>, body: {…,
+  H_}}], maxDelayMs, sourceInfo: {}, caller: "Client", correlationInfo: {cvString: <the message's cv>}}`. The
+  annotations come in `…Internal_GetAnnotationsResponseMessage`s with the message's `messageId`, the last of
+  which has `finalResponse: true` (PowerPoint's pane sent such a message after its turn on 2026-12-27 and got
+  such answers, hypotheses §85 F259). The proxy's method `AugLoopConnection.ask` sends `maxDelayMs: 60000`.
 
 **A signal** is how a client asks a workflow for something: a `SyncMessage` with one
 `AugLoop_Signals_SignalOperation`, `parentPath: ["Signal", <signal type>]`, and one item `{id: <uuid>,
