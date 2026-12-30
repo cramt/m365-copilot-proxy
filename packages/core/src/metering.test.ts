@@ -31,6 +31,7 @@ describe("allowancesLeft", () => {
     const { ClaudeOpusQueryDaily: _, ...word } = MAP;
     expect(allowancesLeft("word", T0 + MIN)).toEqual(word);
     expect(allowancesLeft("excel", T0 + MIN)).toBeNull();
+    expect(allowancesLeft("ppt", T0 + MIN)).toBeNull();
   });
 
   it("subtracts the turns answered since the map's turn was sent, from the daily and the weekly count of their budget", () => {
@@ -257,10 +258,11 @@ describe("refreshAllowances", () => {
 
   it("doesn't read for an allowance whose keys no map has, on any day, and keeps the contract's count of it", async () => {
     const { at } = reading();
-    for (const budget of ["excel-opus-5.5", "excel-opus", "excel-sonnet-5.5", "excel-gpt-6.2-sol", "excel-gpt-6.1-sol"] as const) {
+    for (const budget of ["excel-opus-5.5", "excel-opus", "excel-sonnet-5.5", "excel-gpt-6.2-sol", "excel-gpt-6.1-sol", "powerpoint-opus-5.5", "powerpoint-sonnet-5.5"] as const) {
       expect(await at(T0, budget), budget).toBe(0);
     }
     expect(await at(Date.parse("2026-12-24T00:00:01Z"), "excel-opus-5.5")).toBe(0);
+    expect(await at(Date.parse("2026-12-24T00:00:01Z"), "powerpoint-opus-5.5")).toBe(0);
     // One of Word's budgets is still read for.
     expect(await at(Date.parse("2026-12-24T00:00:02Z"), OPUS)).toBe(1);
     // The contract's count of one period is what is known of it, less the turns answered since.
@@ -269,6 +271,12 @@ describe("refreshAllowances", () => {
     noteMeteredTurn("excel-opus-5.5", t + MIN);
     expect(allowancesLeft("excel", t + 2 * MIN)).toEqual({ ClaudeOpus55QueryDailyExcel: 36 });
     expect(allowancesLeft("word", t + 2 * MIN)).not.toHaveProperty("ClaudeOpus55QueryDailyExcel");
+    // An allowance of PowerPoint's agent is what its contract last named: the proxy's own turns weren't seen to
+    // lower it (hypotheses §85 F265). Each app has the counts of its allowances alone.
+    noteAllowanceCount("powerpoint-sonnet-5.5", "daily", 80, t);
+    noteMeteredTurn("powerpoint-sonnet-5.5", t + MIN);
+    expect(allowancesLeft("ppt", t + 2 * MIN)).toEqual({ ClaudeSonnet55DailyPowerPoint: 80 });
+    expect(allowancesLeft("excel", t + 2 * MIN)).toEqual({ ClaudeOpus55QueryDailyExcel: 36 });
   });
 
   it("doesn't read when a request's Chathub turn has brought the day's map", async () => {

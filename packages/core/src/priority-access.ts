@@ -131,13 +131,17 @@ export function secondsUntilReset(
 // metered); in November a premium account's carry GPT-6.2 Sol's keys (below).
 
 /** A separately metered model's priority-access budget. The `word-` ones are the
- *  allowances of Word's Copilot agent (word-agent.ts), and the `excel-` ones
- *  those of Excel's Copilot agent (excel-agent.ts). */
+ *  allowances of Word's Copilot agent (word-agent.ts), the `excel-` ones those
+ *  of Excel's Copilot agent (excel-agent.ts), and the `powerpoint-` ones those
+ *  of PowerPoint's Copilot agent (powerpoint-agent.ts). A budget's name and its
+ *  `usageKey` have the app's whole name: a user doesn't type them. The backend's
+ *  name, which a user types in a model ID, is the short `ppt` (`app`). */
 export type MeteredBudget =
   | "opus" | "sonnet-5.5" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra"
   | "word-opus-5.5" | "word-opus" | "word-sonnet-5.5" | "word-gpt-6.1-sol" | "word-gpt-6.2-sol"
   | "word-gpt-6.2-astra" | "word-gpt-6.3-astra" | "word-gpt-6.3-supernova"
-  | "excel-opus-5.5" | "excel-opus" | "excel-sonnet-5.5" | "excel-gpt-6.1-sol" | "excel-gpt-6.2-sol";
+  | "excel-opus-5.5" | "excel-opus" | "excel-sonnet-5.5" | "excel-gpt-6.1-sol" | "excel-gpt-6.2-sol"
+  | "powerpoint-opus-5.5" | "powerpoint-sonnet-5.5";
 
 /** Where a budget sits in `throttling.metering`, and what to call it. */
 export interface MeteredBudgetKeys {
@@ -150,6 +154,8 @@ export interface MeteredBudgetKeys {
   app?: string;
   /** False for a budget whose keys no account's `throttling.metering` has been seen to have: no turn is ever sent to read them (metering.ts). */
   inMap?: false;
+  /** False for a budget whose count the proxy's own answered turns weren't seen to lower: its count is what the model contract last named (metering.ts). */
+  ownTurns?: false;
 }
 
 /**
@@ -197,6 +203,10 @@ export interface MeteredBudgetKeys {
  *   `…WeeklyMeteringUnit.<model ID>`), and the names here are those. None of its flights
  *   names the unit of the fifth: its two names here are formed as the names of Word's keys
  *   are (`ClaudeOpusQuery…Word`), and the proxy made them.
+ * - PowerPoint's agent (§85): a premium account's model contract names a count of the
+ *   day for Sonnet 5.5 (80) and for Opus 5.5 (40), and no account's map has been seen to
+ *   have a key for them (`inMap: false`). None of its session's flights names their units:
+ *   the names here are formed as the names of Word's keys are, and the proxy made them.
  * Other accounts haven't been read (H66a), so `meteredBudgetOf` maps no model
  * to the GPT-6.x Sol budgets, and none to GPT-6.3 Astra's, whose turns lowered
  * nothing where they were served: these three are here for `usage` and
@@ -221,6 +231,8 @@ export const METERED_BUDGETS: Readonly<Record<MeteredBudget, MeteredBudgetKeys>>
   "excel-sonnet-5.5": { label: "Excel Sonnet 5.5", usageKey: "excel_sonnet55", daily: "ClaudeSonnet55DailyExcel", weekly: "ClaudeSonnet55WeeklyExcel", app: "excel", inMap: false },
   "excel-gpt-6.1-sol": { label: "Excel GPT-6.1 Sol", usageKey: "excel_gpt61sol", daily: "GPT61SolQueryDailyExcel", weekly: "GPT61SolQueryWeeklyExcel", app: "excel", inMap: false },
   "excel-gpt-6.2-sol": { label: "Excel GPT-6.2 Sol", usageKey: "excel_gpt62sol", daily: "GPT62SolQueryDailyExcel", weekly: "GPT62SolQueryWeeklyExcel", app: "excel", inMap: false },
+  "powerpoint-opus-5.5": { label: "PowerPoint Opus 5.5", usageKey: "powerpoint_opus55", daily: "ClaudeOpus55QueryDailyPowerPoint", weekly: "ClaudeOpus55QueryWeeklyPowerPoint", app: "ppt", inMap: false, ownTurns: false },
+  "powerpoint-sonnet-5.5": { label: "PowerPoint Sonnet 5.5", usageKey: "powerpoint_sonnet55", daily: "ClaudeSonnet55DailyPowerPoint", weekly: "ClaudeSonnet55WeeklyPowerPoint", app: "ppt", inMap: false, ownTurns: false },
 };
 
 /** `throttling.metering` as `{budget: remainingAllowance}`; null when absent or empty. */
@@ -255,8 +267,9 @@ export function meteredAllowance(
  *
  * Of an Office app's budget one count can be all that is known: the model
  * contract's count, of the period with fewer turns left, less the proxy's turns
- * since (metering.ts): every map seen had both of a budget's keys or neither.
- * That one count at 0 says that its period is used up.
+ * since, or as it is for a budget with `ownTurns: false` (metering.ts): every map
+ * seen had both of a budget's keys or neither. That one count at 0 says that its
+ * period is used up.
  */
 export function exhaustionOfAllowance(
   budget: MeteredBudget,
@@ -264,14 +277,14 @@ export function exhaustionOfAllowance(
   now: Date = new Date(),
 ): PriorityAccessExhaustion | null {
   if (!left) return null;
-  const { daily, weekly, app, label } = METERED_BUDGETS[budget];
+  const { daily, weekly, app, label, ownTurns } = METERED_BUDGETS[budget];
   const turnsLeft = (other: number | undefined) => (other === undefined ? app !== undefined : other > 0);
   const day = left.daily === 0 && turnsLeft(left.weekly);
   const week = left.weekly === 0 && turnsLeft(left.daily);
   if (!day && !week) return null;
   const counts = day ? [daily, weekly, left.weekly] as const : [weekly, daily, left.daily] as const;
   const message = counts[2] === undefined
-    ? `no turn is left for the ${day ? "day" : "week"} (the model contract's count of ${label}, less the proxy's turns since, is 0)`
+    ? `no turn is left for the ${day ? "day" : "week"} (the model contract's count of ${label}${ownTurns === false ? "" : ", less the proxy's turns since,"} is 0)`
     : `no turn is left for the ${day ? "day" : "week"} (${counts[0]} is 0, ${counts[1]} ${counts[2]})`;
   return day ? { window: "day", resetsAt: nextUtcMidnight(now), message } : { window: "week", resetsAt: nextUtcMonday(now), message };
 }

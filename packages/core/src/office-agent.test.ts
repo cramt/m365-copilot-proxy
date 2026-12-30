@@ -1172,6 +1172,69 @@ describe("OfficeAgentSession", () => {
     }
   });
 
+  // The refusal names no message. One rule, the same on every workflow, says when it is taken for the refusal of a turn's
+  // signal. These tests run it on the OfficeAgent workflow, and powerpoint-agent.test.ts on PowerPoint's workflow.
+  describe("the session's refusal of a message as too large", () => {
+    const LONG = "x".repeat(1_000_000);
+    const refuse = (more: Record<string, unknown> = {}) => fake.push({ error: "413 payload too large", code: 413, H_: { T_: "AugLoop_Session_Protocol_ErrorResponse", B_: ["AugLoop_Session_Protocol_Response"] }, ...more });
+    const read = async (stream: AsyncIterable<string>) => {
+      let text = "";
+      for await (const d of stream) text += d;
+      return text;
+    };
+    /** The agent's answer to the first turn, as one whole message. */
+    const answer = (chat: any) => fake.annotate(`${AGENT}OfficeAgentAnnotation`, { requestId: chat.requestId, conversationId: "server-conversation-1", content: { messageType: "Chat", status: "completed", messageId: "final-1", text: "answered" } });
+
+    it("ends a long turn that has had no answer at once, and the turn isn't sent again", async () => {
+      const state = agent([{ silent: true }]);
+      const stream = await session({ firstAnswerMs: 2_000 }).run(LONG, "auto");
+      await fake.until(() => state.chats.length === 1, "the chat signal");
+      refuse();
+      await read(stream);
+      expect(stream.result).toMatchObject({ value: "InternalError", errorCode: "message_too_large" });
+      expect([state.chats.length, fake.of("SessionInitMessage").length]).toEqual([1, 1]);
+    });
+
+    it("ends a long turn that its caller had stopped, and the session's next turn goes at once: the agent has nothing of the turn to stop", async () => {
+      const state = agent([{ silent: true }, { pieces: ["next"] }]);
+      const s = session();
+      const stop = new AbortController();
+      const stream = await s.run(LONG, "auto", stop.signal);
+      await fake.until(() => state.chats.length === 1, "the chat signal");
+      stop.abort();
+      const refused = Date.now();
+      refuse();
+      await read(stream);
+      expect(stream.result).toBeNull();
+      expect((await turn(s, "hi", "auto")).stream.fullText).toBe("next");
+      expect(Date.now() - refused).toBeLessThan(2_500); // without the 3 s that the agent of a stopped turn has to say that the conversation is ready
+      expect(state.cancelled).toEqual([]);
+    });
+
+    it("doesn't end a long turn that the agent has begun to answer", async () => {
+      const state = agent([{ readsDocument: false, completed: null }]);
+      const s = session();
+      const stream = await s.run(LONG, "auto");
+      await fake.until(() => s.serverConversationId !== "", "the turn's first annotation");
+      refuse();
+      answer(state.chats[0]);
+      expect(await read(stream)).toBe("answered");
+      expect(stream.result).toEqual({ value: "Success" });
+    });
+
+    it("doesn't end a long turn when it names another message, and neither does another error that names no message", async () => {
+      const state = agent([{ silent: true }]);
+      const stream = await session().run(LONG, "auto");
+      await fake.until(() => state.chats.length === 1, "the chat signal");
+      refuse({ messageId: "c9999" });
+      refuse({ code: 500, error: "InternalError" });
+      answer(state.chats[0]);
+      expect(await read(stream)).toBe("answered");
+      expect(stream.result).toEqual({ value: "Success" });
+      expect(state.chats).toHaveLength(1);
+    });
+  });
+
   describe("a model's allowance", () => {
     const metered = (app = METERED) => {
       const s = new OfficeAgentSession(app, { getToken: async () => "entra-token", saveHistory: true });
@@ -1751,6 +1814,21 @@ describe("OfficeAgentSession", () => {
     expect(fake.of("SessionInitMessage").map((m) => [m.socketNumber, m.sessionKey])).toEqual([[1, undefined], [2, undefined]]);
   });
 
+  it("goes on with a conversation on another session when the one that it began in is gone: the turn names the conversation, and its caller isn't told of a loss", async () => {
+    const state = agent([{ pieces: ["one"] }, { pieces: ["two"] }]);
+    const s = session();
+    await turn(s, "first", "auto");
+    fake.reconnect = "no session";
+    fake.drop();
+    await fake.until(() => fake.of("SessionInitMessage").length === 2 && fake.openSockets() === 0, "the end of the session's connection");
+    let told = 0;
+    const next = await turn(s, "second", "auto", { onConversationLost: () => { told++; } });
+    expect([next.stream.result, next.stream.fullText, next.stream.conversationLost, told]).toEqual([{ value: "Success" }, "two", false, 0]);
+    expect(state.chats.map((c) => [c.content.query, c.conversationId])).toEqual([["first", ""], ["second", "server-conversation-1"]]);
+    // A session init that names no key opens a session: the one between them was to connect to the first session again.
+    expect(fake.of("SessionInitMessage").map((m) => m.sessionKey)).toEqual([undefined, "key-1", undefined]);
+  });
+
   it("closing the session ends a turn that hasn't begun, and doesn't send it again", async () => {
     const state = agent([{ silent: true }, { pieces: ["Never asked for."] }]);
     const s = session();
@@ -1807,6 +1885,44 @@ describe("OfficeAgentSession", () => {
     const next = await turn(s, "again", "auto");
     expect(next.stream.result).toEqual({ value: "Success" });
     expect(fake.of("SessionInitMessage")).toHaveLength(2);
+  });
+
+  it("sends a later turn that nothing came for again in its conversation, also for a caller that passed onConversationLost", async () => {
+    const state = agent([{ pieces: ["one"] }, { silent: true }, { pieces: ["two"] }]);
+    const s = session({ firstAnswerMs: 100 });
+    await turn(s, "first", "auto");
+    let told = 0;
+    const next = await turn(s, "second", "auto", { onConversationLost: () => { told++; } });
+    expect([next.stream.result, next.stream.fullText, next.stream.conversationLost, told]).toEqual([{ value: "Success" }, "two", false, 0]);
+    expect(state.chats.map((c) => [c.content.query, c.conversationId])).toEqual([["first", ""], ["second", "server-conversation-1"], ["second", "server-conversation-1"]]);
+    expect(fake.of("SessionInitMessage").map((m) => m.sessionKey)).toEqual([undefined, undefined]);
+  });
+
+  it("sends a turn again also when its first signal was never sent: that signal waited for a new socket to a session that was gone", async () => {
+    const state = agent([{ pieces: ["one"] }, { silent: true }, { pieces: ["Answered on the third session."] }]);
+    const s = session({ firstAnswerMs: 150 });
+    await turn(s, "first", "auto");
+    // The session's socket closes, and the next turn comes while the client connects to the session again.
+    fake.reconnect = "no session";
+    fake.reconnectDelayMs = 100;
+    fake.drop();
+    await fake.until(() => fake.of("SessionInitMessage").length === 2, "the reconnect's session init");
+    const { stream } = await turn(s, "second", "auto");
+    expect([stream.result, stream.fullText]).toEqual([{ value: "Success" }, "Answered on the third session."]);
+    // Of the turn's three signals the server got two, on the two sessions that were opened for it.
+    expect(state.chats.map((c) => c.content.query)).toEqual(["first", "second", "second"]);
+    expect(fake.of("SessionInitMessage").map((m) => m.sessionKey === undefined)).toEqual([true, false, true, true]);
+  });
+
+  it("opens three sessions at most for a turn whose signal never leaves the client: the server closes each new session's socket at once, and the session is gone", async () => {
+    const state = agent([]);
+    const last = APP.client.annotations.at(-1);
+    fake.closeBehind = (m) => m.annotationType === last; // the turn's signal then waits for a new socket
+    fake.reconnect = "no session";
+    const stream = await session().run("hi", "auto");
+    await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow(/connection closed during the turn/);
+    expect(state.chats).toEqual([]);
+    expect(fake.of("SessionInitMessage").filter((m) => m.sessionKey === undefined)).toHaveLength(3);
   });
 
   it("a turn sent again waits for the turn budget first, and is recorded as a turn of its own", async () => {

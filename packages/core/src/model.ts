@@ -50,7 +50,12 @@ export interface TurnOptions {
   /** Called once when the service turns out to have lost the conversation the turn was sent into,
    *  as soon as that is known: an Office app's agent that answers in another conversation names it
    *  in the turn's first annotation, before its model has answered, so a caller that aborts the
-   *  turn here keeps it from being answered without the history. */
+   *  turn here keeps it from being answered without the history. Where the agent keeps a
+   *  conversation in its AugLoop session and that session is gone, a turn with this callback ends
+   *  without a result, and one without it opens a new conversation that has its text alone. The
+   *  caller of a turn that was called while an earlier turn of the same OfficeAgentSession was
+   *  going isn't told of a conversation that turned out to be lost at the earlier turn: the later
+   *  turn goes into a new conversation, without the history. */
   onConversationLost?: () => void;
 }
 
