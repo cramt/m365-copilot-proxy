@@ -1,25 +1,26 @@
 // Deletes the conversations of the signed-in account from its Copilot history: those of M365 Copilot
-// Chat, which the `chat` backend opens over Chathub or StreamHub, and those of Word's and of Excel's
-// Copilot agent.
+// Chat, which the `chat` backend opens over Chathub or StreamHub, and those of the Copilot agents of
+// Word, Excel and PowerPoint.
 //
 // M365 stores every conversation of M365 Copilot Chat as one of the user's chats. A temporary chat,
 // which is what the proxy opens on the `chat` backend unless M365_SAVE_HISTORY=1 is set, is stored
 // too: the web client's sidebar doesn't show it, and the history's list has it (hypotheses §83
-// F258). The proxy deletes the chats that it opens with Word's and Excel's agents, and none of the
+// F258). The proxy deletes the chats that it opens with the three apps' agents, and none of the
 // chats of its conversations on the `chat` backend. This script lists what the history has and
 // deletes it:
 //
 // - `chat`: every chat that names a `tone`, in the list of every client's chats or in a list of saved
 //   chats. That is every conversation of M365 Copilot Chat: the conversations of the proxy and of the
 //   probes, temporary and saved, and the ones that the user had in the Copilot app or on the web. A
-//   chat that names no tone and is in neither Word's list nor Excel's list is not taken for one, and
-//   is not deleted.
-// - `word`, `excel`: the chats of the app's Copilot agent, as the app's history pane lists them: the
-//   proxy's chats that are left, and the ones that the user had in the app's pane.
+//   chat that names no tone and is in no app's list is not taken for one, and is not deleted.
+// - `word`, `excel`, `ppt`: the chats of the app's Copilot agent: the proxy's chats that are left, and
+//   the ones that the user had in the app's pane. For Word and Excel those are the chats that the
+//   app's history pane lists. PowerPoint's pane lists only the chats of the open presentation
+//   (hypotheses §85 F261): `ppt` takes the chats of every presentation, and the proxy's chats, which
+//   that pane lists for no presentation.
 //
-// It leaves the chats of every other client (PowerPoint's agent, Outlook), and the tasks of the
-// Cowork and Code tabs, which the agent runtime keeps. Of those tasks the proxy deletes the ones that
-// it opened itself.
+// It leaves the chats of every other client (Outlook), and the tasks of the Cowork and Code tabs,
+// which the agent runtime keeps. Of those tasks the proxy deletes the ones that it opened itself.
 //
 // It prints whose history it is and when it was read, then a table: for each surface the number of
 // conversations, and the oldest and the newest `createTimeUtc` among them. Below a table that counts
@@ -31,11 +32,12 @@
 //      chat               120  2026-12-18T08:15:10.250Z  2026-12-27T09:30:15.000Z
 //      word                 3  2026-12-20T14:02:11.000Z  2026-12-26T16:45:30.000Z
 //      excel                5  2026-12-21T09:20:40.000Z  2026-12-26T17:01:05.000Z
-//      Total              128
+//      ppt                  4  2026-12-22T11:15:20.000Z  2026-12-25T18:40:05.000Z
+//      Total              132
 //      The script doesn't distinguish the conversations that you had yourself (in
-//      the Copilot app, on the web, in Word's pane or in Excel's pane) from the ones
-//      that a proxy or a probe opened: the table counts both.
-//      Not deleted: 7 chats of other clients (OutlookAuditLog 5, PPTAgentV2 2)
+//      the Copilot app, on the web or in an Office app's pane) from the ones that a
+//      proxy or a probe opened: the table counts both.
+//      Not deleted: 5 chats of other clients (OutlookAuditLog 5)
 //
 // With --dry-run it stops there. Otherwise it asks once, and deletes after the answer `yes`; with
 // --yes it doesn't ask. Without --yes and without a terminal to ask on it deletes nothing and exits
@@ -48,8 +50,8 @@
 // Usage (inside `nix develop`, from the repository root):
 //   node scripts/delete-conversations.mjs [--only <surfaces>] [--since <time>] [--dry-run] [--yes]
 //
-//   --only <surfaces>  the surfaces to delete from, with commas between them: chat, word, excel
-//                      (default: all three)
+//   --only <surfaces>  the surfaces to delete from, with commas between them: chat, word, excel, ppt
+//                      (default: all four)
 //   --since <time>     only the conversations that the history dates at this time or later, whoever
 //                      opened them, the user included: a date (2026-12-27, from 00:00 UTC) or a time
 //                      with its zone (2026-12-27T10:00:00Z). On a premium account a conversation
@@ -73,8 +75,8 @@
 // and one for each part of a longer one, which may take 12 turns at most (M365_MAX_TURN_PARTS). The
 // proxy handles the loss as that of an opening too long for M365 to keep: when the conversation had
 // opened with a turn of 200,000 characters or more, it sends that model's histories in smaller parts
-// for 24 hours. The server keeps a conversation with Word's or Excel's agent whose chat is deleted, and
-// its later turns are answered as before (§78 F232, §83 F258).
+// for 24 hours. The server keeps a conversation with an Office app's agent whose chat is deleted, and
+// its later turns are answered as before (§78 F232, §83 F258, §85).
 
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
@@ -84,7 +86,7 @@ import {
   BACKENDS, decodeJwt, deleteChatConversations, deleteOfficeAgentChats, getToken, officeAgentFor, officeAgentHistoryList, readCopilotHistory,
 } from "../packages/core/dist/index.mjs";
 
-const USAGE = "Usage: node scripts/delete-conversations.mjs [--only chat,word,excel] [--since <time>] [--dry-run] [--yes]";
+const USAGE = "Usage: node scripts/delete-conversations.mjs [--only chat,word,excel,ppt] [--since <time>] [--dry-run] [--yes]";
 
 /**
  * How many conversations one request names, and how many requests go at once. One request at a time
@@ -97,10 +99,7 @@ export const AT_ONCE = 8;
 /** How long one request may take: 25 times what a request of BATCH conversations took. */
 const REQUEST_MS = 100_000;
 
-/**
- * The Office apps that the proxy has as backends. PowerPoint's agent has chats in the history too: they
- * count as those of another client.
- */
+/** The Office apps that the proxy has as backends. */
 const APPS = BACKENDS.map(officeAgentFor).filter(Boolean);
 /** The surfaces that --only can name: M365 Copilot Chat, then each app. */
 export const SURFACES = ["chat", ...APPS.map((app) => app.backend)];
@@ -173,8 +172,8 @@ export function otherClients(others) {
 /** What the script prints below a table that counts any conversation. */
 const COUNTED = [
   "The script doesn't distinguish the conversations that you had yourself (in",
-  "the Copilot app, on the web, in Word's pane or in Excel's pane) from the ones",
-  "that a proxy or a probe opened: the table counts both.",
+  "the Copilot app, on the web or in an Office app's pane) from the ones that a",
+  "proxy or a probe opened: the table counts both.",
 ];
 
 /** The lines above the question: whose history it is, the table of what is to delete, whose conversations it counts, and what is not deleted. */

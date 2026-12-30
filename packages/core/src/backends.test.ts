@@ -11,6 +11,7 @@ import {
 } from "./backends.js";
 import { getAvailableModels } from "./copilot.js";
 import { EXCEL_AGENT, EXCEL_MODELS } from "./excel-agent.js";
+import { POWERPOINT_AGENT, POWERPOINT_MODELS } from "./powerpoint-agent.js";
 import { WORD_AGENT, WORD_MODELS } from "./word-agent.js";
 
 afterEach(() => {
@@ -67,8 +68,8 @@ describe("model IDs with a backend", () => {
     expect(resolveModelRoute("claude-sonnet-5.5(code)", "cowork").backend).toBe("code"); // a named backend wins
   });
 
-  it("reads M365_BACKENDS leniently, and lists all five backends by default", () => {
-    expect(enabledBackends()).toEqual(["chat", "cowork", "code", "word", "excel"]);
+  it("reads M365_BACKENDS leniently, and lists all six backends by default", () => {
+    expect(enabledBackends()).toEqual(["chat", "cowork", "code", "word", "excel", "ppt"]);
     process.env.M365_BACKENDS = " Cowork, chat,cowork,bogus ";
     expect(enabledBackends()).toEqual(["cowork", "chat"]);
     process.env.M365_BACKENDS = "bogus";
@@ -109,8 +110,9 @@ describe("model IDs with a backend", () => {
   });
 
   it("lists only real Chat models, and every listed ID routes back to its entry", () => {
-    process.env.M365_BACKENDS = "chat,cowork,code,word,excel";
+    process.env.M365_BACKENDS = "chat,cowork,code,word,excel,ppt";
     const chatIds = new Set(getAvailableModels());
+    expect(new Set(listModelEntries().map((entry) => entry.backend)).size).toBe(6);
     for (const entry of listModelEntries()) {
       if (entry.backend === "chat") expect(chatIds).toContain(entry.base);
       else if (isRuntimeBackend(entry.backend)) expect(entry.credits).toBe(true);
@@ -240,20 +242,93 @@ describe("Excel's agent as a backend", () => {
   });
 });
 
+describe("PowerPoint's agent as a backend", () => {
+  it("routes a (ppt) ID to PowerPoint's model of that name, and any other ID as it is sent", () => {
+    expect(resolveModelRoute("claude-opus-5.5(ppt)")).toEqual({ requested: "claude-opus-5.5(ppt)", backend: "ppt", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("auto(ppt)")).toEqual({ requested: "auto(ppt)", backend: "ppt", model: "auto" });
+    expect(resolveModelRoute("Claude-Sonnet-5.6(PPT)")).toMatchObject({ backend: "ppt", model: "claude-sonnet-5.6" });
+    // The ID that PowerPoint's turns send names the same model, and it isn't the ID that the turns of Word's agent or of Excel's agent send for that name.
+    expect(resolveModelRoute("Opus55Med(ppt)")).toMatchObject({ backend: "ppt", model: "claude-opus-5.5" });
+    expect(resolveModelRoute("Opus55(ppt)")).toMatchObject({ backend: "ppt", model: "Opus55" });
+    expect(resolveModelRoute("ClaudeSlot6(ppt)")).toMatchObject({ backend: "ppt", model: "ClaudeSlot6" });
+    expect(resolveModelRoute("Opus55Med(word)")).toMatchObject({ backend: "word", model: "Opus55Med" });
+    expect(resolveModelRoute("NotAModel123(ppt)")).toMatchObject({ backend: "ppt", model: "NotAModel123" });
+    expect(resolveModelRoute("claude-opus-5.5(ppt)").runtimeModel).toBeUndefined();
+  });
+
+  it("names PowerPoint's models as the models of the `chat` backend are named, and an ID without a backend stays on that backend", () => {
+    const chatIds = new Set(getAvailableModels());
+    expect(POWERPOINT_MODELS.map((m) => m.base).filter((base) => !chatIds.has(base))).toEqual([]);
+    for (const base of ["claude-sonnet-5.6", "gpt-6.2-sol", "gpt-6.3-astra"]) {
+      expect(resolveModelRoute(`${base}(ppt)`)).toMatchObject({ backend: "ppt", model: base });
+      expect(resolveModelRoute(base)).toMatchObject({ backend: "chat", model: base });
+    }
+  });
+
+  it("refuses a (ppt) ID when M365_BACKENDS doesn't list ppt, and says what its turns spend", () => {
+    process.env.M365_BACKENDS = "chat,word,excel";
+    const route = resolveModelRoute("claude-opus-5.5(ppt)");
+    expect(route.error).toMatch(/ppt backend isn't enabled/);
+    expect(route.error).toMatch(/allowances of PowerPoint's Copilot agent/);
+    expect(resolveModelRoute("claude-opus-5.5(excel)").error).toBeUndefined();
+  });
+
+  it("takes an ID without a backend under M365_DEFAULT_BACKEND=ppt when PowerPoint has the model", () => {
+    process.env.M365_DEFAULT_BACKEND = "ppt";
+    expect(resolveModelRoute("claude-sonnet-5.6")).toMatchObject({ backend: "ppt", model: "claude-sonnet-5.6" });
+    expect(resolveModelRoute("auto")).toMatchObject({ backend: "ppt", model: "auto" });
+    expect(resolveModelRoute("claude-opus-4.8")).toMatchObject({ backend: "chat", model: "claude-opus-4.8" });
+    // The ID that PowerPoint's turns send isn't one of the proxy's model names: it stays on the `chat` backend.
+    expect(resolveModelRoute("Opus55Med").backend).toBe("chat");
+  });
+
+  it("sends an ID with (powerpoint), which names no backend, to the `chat` backend as it is, also when M365_DEFAULT_BACKEND is set", () => {
+    // The backend of PowerPoint's agent has the name `ppt`.
+    expect(resolveModelRoute("claude-opus-5.5(ppt)").backend).toBe("ppt");
+    for (const id of ["claude-opus-5.5(powerpoint)", "auto(PowerPoint)", "gpt-6.2-astra(powerpoint)_credit"]) {
+      delete process.env.M365_DEFAULT_BACKEND;
+      expect(resolveModelRoute(id)).toEqual({ requested: id, backend: "chat", model: id });
+      for (const backend of ["cowork", "code", "word", "excel", "ppt", "powerpoint"]) {
+        process.env.M365_DEFAULT_BACKEND = backend;
+        expect(resolveModelRoute(id), backend).toEqual({ requested: id, backend: "chat", model: id });
+      }
+    }
+  });
+
+  it("lists PowerPoint's models with the ID their turns send, and _credit on the ones billed by credits", () => {
+    const entries = listModelEntries(["ppt"]);
+    expect(entries.map((e) => e.base)).toEqual(POWERPOINT_MODELS.map((m) => m.base));
+    expect(entries.find((e) => e.base === "claude-opus-5.5")).toMatchObject({ backend: "ppt", credits: false, officeModel: "Opus55Med" });
+    expect(entries.map(formatModelId)).toEqual([
+      "claude-sonnet-5.5(ppt)",
+      "claude-sonnet-5.6(ppt)",
+      "claude-opus-5.5(ppt)",
+      "gpt-6.2-sol(ppt)",
+      "auto(ppt)",
+      "gpt-6.2-astra(ppt)_credit",
+      "gpt-6.3-astra(ppt)_credit",
+    ]);
+    expect(resolveModelRoute("gpt-6.2-astra(ppt)_credit")).toEqual({ requested: "gpt-6.2-astra(ppt)_credit", backend: "ppt", model: "gpt-6.2-astra" });
+  });
+});
+
 describe("the Office apps' agents among the backends", () => {
   it("officeAgentFor: the app behind a backend, and nothing for `chat` or the agent runtime's backends", () => {
     expect(officeAgentFor("word")).toBe(WORD_AGENT);
     expect(officeAgentFor("excel")).toBe(EXCEL_AGENT);
-    for (const backend of ["chat", "cowork", "code", "powerpoint", "constructor", ""]) expect(officeAgentFor(backend)).toBeUndefined();
+    expect(officeAgentFor("ppt")).toBe(POWERPOINT_AGENT);
+    for (const backend of ["chat", "cowork", "code", "powerpoint", "outlook", "constructor", ""]) expect(officeAgentFor(backend)).toBeUndefined();
   });
 
   it("enabledOfficeAgents: the apps whose backends M365_BACKENDS lists", () => {
-    expect(enabledOfficeAgents()).toEqual([WORD_AGENT, EXCEL_AGENT]);
+    expect(enabledOfficeAgents()).toEqual([WORD_AGENT, EXCEL_AGENT, POWERPOINT_AGENT]);
     process.env.M365_BACKENDS = "chat,cowork";
     expect(enabledOfficeAgents()).toEqual([]);
     process.env.M365_BACKENDS = "word";
     expect(enabledOfficeAgents()).toEqual([WORD_AGENT]);
     process.env.M365_BACKENDS = "excel,word";
     expect(enabledOfficeAgents()).toEqual([EXCEL_AGENT, WORD_AGENT]);
+    process.env.M365_BACKENDS = "ppt,chat,excel";
+    expect(enabledOfficeAgents()).toEqual([POWERPOINT_AGENT, EXCEL_AGENT]);
   });
 });

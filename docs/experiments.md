@@ -401,8 +401,8 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   adds fields to the chat signal, `--then <text>` sends a second turn in the conversation, `--resume <id>`
   sends into a conversation that exists, whose chat then stays in Copilot history, and `--history` lists the
   app's chats there, the user's own among them. `--contract` asks about the picker's entries, and about each
-  model named besides. `node scripts/metering.mjs` prints what the model contracts say of each of Word's and
-  Excel's allowances that the proxy has a model ID for, and reads Word's allowances from Chathub besides (the
+  model named besides. `node scripts/metering.mjs` prints what the model contracts of the Office apps' agents
+  say of each allowance that the proxy has a model ID for, and reads Word's allowances from Chathub too (the
   `…Word` keys), with a turn that the throttle counts; with `--contracts-only` it sends none. `--app excel`
   asks Excel's agent with the same options: its models are sent without the Chat mode unless `--chat-mode on`
   is given, a made-up ID is the control as for Word, and its allowances are in no map, so only the contract
@@ -430,7 +430,7 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   history after each cell unless `--keep` is given.
 - **Last run:** 2026-12-26 on Word's agent (hypotheses §78), 2026-12-28 on Excel's agent (§82).
 
-### E-CONCURRENT — does one proxy answer clients on the `chat` backend, Word's agent and Excel's agent at once? (§83 F257)
+### E-CONCURRENT — does one proxy answer clients on the `chat` backend and on the Office apps' agents at once? (§83 F257, §85 F262)
 - **Hypothesis:** each conversation has a session and a connection of its own, so requests on several
   backends, and several conversations on one, don't wait for each other and don't get each other's replies.
 - **Before a run:** this experiment begins several conversations at the same moment, where operating
@@ -450,23 +450,25 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   command needs a premium account: M365 refuses a non-premium one `claude-auto`. For real clients, start three
   runs of `scripts/harness-check.mjs` together, each with `--tasks=fix-bug --shim=false`,
   `--gateway=http://127.0.0.1:4141` and its own `--harness`, `--model` and `--out`; the proxy of F257's run
-  had `M365_HARNESS_PROMPT=lean`.
+  had `M365_HARNESS_PROMPT=lean`. For PowerPoint's agent, whose conversations each keep a session, name a
+  `(ppt)` model twice: `node scripts/concurrent-turns.mjs --port 4141 --rounds 2 "gpt-6.2-sol(ppt)"
+  "gpt-6.2-sol(ppt)"` (§85 F262).
 - **Read:** each round's time against the time of the last round, in which the clients send one after another,
   and the count of right replies: a reply is the running total of its own conversation, so one from another
   conversation or without the history is wrong. A round at once takes as long as its longest request whatever
   the proxy does, and as long as the last round when each request waits for the turn before it. In the proxy's
-  log, the times of the `Chat turn`, `Word turn` and `Excel turn` lines of one round overlap, each from its
-  start to its `ended` line or to the next line of its conversation, and the `Routing:` line after a
+  log, the times of the lines `Chat turn`, `Word turn`, `Excel turn` and `PowerPoint turn` of a round overlap,
+  each from its start to its `ended` line or to its conversation's next line, and the `Routing:` line after a
   `Chat turn` line names that turn's transport. `harness-check.mjs` takes the turns, threads and Disengaged
   turns that it prints from all that the proxy's log got during its run: the turns and threads of the `chat`
   backend alone, and the Disengaged turns of every backend. So with three runs at once take from it whether a
   task was solved and how long that took, and count each client's turns by their lines in the proxy's log.
 - **Cost:** 4 turns a client with the default 3 rounds, and 3 turns for each real client in F257's run;
-  `auto(word)` and `auto(excel)` count on no allowance.
+  `auto(word)`, `auto(excel)` and `gpt-6.2-sol(ppt)` count on no allowance.
 
 ### E-HISTORY — what does the account's Copilot history hold, and what does deleting a chat do? (§83 F258)
 - **Run:** `node scripts/delete-conversations.mjs --dry-run` reads the history and deletes nothing: the
-  conversations of M365 Copilot Chat (temporary ones too), the chats of Word's and of Excel's agent, and how
+  conversations of M365 Copilot Chat (temporary ones too), the chats of the three Office apps' agents, and how
   many chats of other clients it would leave. No option selects only what a test made: `--since <the time
   before the test>` takes every conversation that the history dates from that time on, whoever opened it.
   Those are the conversations of the test, those of any other proxy on the account, and those that the user

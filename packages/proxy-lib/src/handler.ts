@@ -3,6 +3,9 @@ import {
   AetherSession,
   OfficeAgentSession,
   OFFICE_AGENT_LONG_TURN_CHARS,
+  OFFICE_AGENT_MESSAGE_TOO_LARGE,
+  OFFICE_AGENT_MODEL_NOT_SERVED,
+  officeAgentWorkflowOf,
   OFFICE_AGENT_USER_THROTTLED,
   type ModelSessionOptions,
   type TurnSession,
@@ -589,7 +592,10 @@ function simpleHash(str: string): string {
  *  (`numUserMessagesInConversation` 1). On a follow-up turn that means the
  *  history the proxy sent before is gone (§46 F125). An Office app's agent would
  *  say the same by answering in another conversation than the one the turn was
- *  sent into; it hasn't been seen to (§78 F232). */
+ *  sent into, which hasn't been seen (§78 F232). Where the agent keeps a
+ *  conversation in the AugLoop session it began in (PowerPoint's agent, §85
+ *  F262), the OfficeAgentSession says so for a turn that could only go on another
+ *  AugLoop session. */
 function conversationLost(stream: { throttle: { current: number; max: number } | null; conversationLost?: boolean }): boolean {
   return stream.throttle?.current === 1 || stream.conversationLost === true;
 }
@@ -1178,9 +1184,37 @@ export function formatDeltaMessages(messages: ParsedMessage[], history: ParsedMe
 
 // --- Office apps' agents ---
 
-/** The generic failure of an Office app's agent: `Disengaged` with the status `AgentDisengaged` ("Something went wrong…"). */
+/** The failure of an Office app's agent that names no reason: on the OfficeAgent workflow `Disengaged` with the
+ *  status `AgentDisengaged` ("Something went wrong…"), and on PowerPoint's agent the status
+ *  `error_container_session_execution_error`, which ended the GPT-6.2 Sol entry's turns of 2.4M and 2.6M
+ *  characters. That status isn't one of long turns alone: on a non-premium account it also ended 3 turns of
+ *  244 to 6,637 characters, and the GPT-6.2 Sol entry answered turns of up to 2.2M characters
+ *  (docs/hypotheses.md §85 F267). A turn of a million characters or more that ends with it is answered as too
+ *  long (runBuffered), also when a fault of the session ended it. */
 function isOfficeAgentFailure(result: { value: string; errorCode?: string } | null | undefined): boolean {
-  return result?.value === "InternalError" && result.errorCode === "AgentDisengaged";
+  return result?.value === "InternalError" && (result.errorCode === "AgentDisengaged" || result.errorCode === "error_container_session_execution_error");
+}
+
+/** An Office app's agent ended a turn because its model's window can't hold the prompt, or the app's session refused the turn's message as too large. */
+function isOfficeAgentPromptTooLong(result: { value: string; errorCode?: string } | null | undefined): boolean {
+  return result?.value === "InternalError" && (result.errorCode === "error_llm_prompt_too_long" || result.errorCode === OFFICE_AGENT_MESSAGE_TOO_LARGE);
+}
+
+/** Whether a message is one of the user that has text. A user message that held a harness's reminder alone
+ *  has no text once the proxy has removed the reminder (harness.ts), and such a message asks for nothing. */
+function hasUserText(m: ParsedMessage): boolean {
+  return m.role === "user" && getMessageContent(m).trim().length > 0;
+}
+
+/** Whether a request's history ends with a tool's output: its last message is one, apart from the system
+ *  messages and the user messages without text that follow it. */
+function endsWithToolOutput(messages: ParsedMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "system" || (m.role === "user" && !hasUserText(m))) continue;
+    return m.role === "tool";
+  }
+  return false;
 }
 
 /**
@@ -1249,11 +1283,13 @@ export async function handleChatCompletion(
   // Chat's priority-access budgets, tool agent and Bing plugin don't apply to the agent runtime or an Office app's agent.
   const chat = route.backend === "chat";
   const officeApp = officeAgentFor(route.backend);
+  /** The workflow that the app's pane runs on: it says what the handler does for the turns of the app's agent. */
+  const officeWorkflow = officeApp ? officeAgentWorkflowOf(officeApp) : undefined;
   // What the degradation backoff counts (core auth-recovery.ts). An empty reply is the sign of the `chat`
   // backend's thread-rate throttle only. A turn refused by the account's throttle counts from that backend
   // and from an Office app's agent alike: the `chat` backend and Word's agent are under one (§78 F238), and a
-  // throttle on the turns of Excel's agent has not been seen (§82). An answer on either ends the count. The
-  // agent's other throttles are those of a scenario or of a model.
+  // throttle on the turns of Excel's agent or of PowerPoint's agent has not been seen (§82, §85). An answer on
+  // either ends the count. The agent's other throttles are those of a scenario or of a model.
   const noteOutcome = (throttled: boolean, cid: string) => { if (chat) noteRequestOutcome(throttled, cid); };
   const noteThrottled = (result: { errorCode?: string }, cid: string) => { if (chat || (officeApp && result.errorCode === OFFICE_AGENT_USER_THROTTLED)) noteRequestOutcome(true, cid); };
   const noteAnswered = (cid: string) => { if (chat || officeApp) noteRequestOutcome(false, cid); };
@@ -1387,7 +1423,9 @@ export async function handleChatCompletion(
     const plan = planFullPrompt(body.messages, tools.shown, body.tool_choice, session.conversationId, variant, turnLimit(pool, model, chat));
     pendingParts = plan.parts;
     partsCarryHistory = plan.parts.length > 0;
-    const prompt = then ? `${plan.final}\n\n${then}` : plan.final;
+    // A history that ends with a tool's output gets the question that a turn with only outputs gets (below).
+    const after = then || (officeWorkflow?.afterOutputs && endsWithToolOutput(body.messages) ? officeWorkflow.afterOutputs : null);
+    const prompt = after ? `${plan.final}\n\n${after}` : plan.final;
     if (plan.parts.length === 0) wholePrompts.add(prompt);
     return prompt;
   };
@@ -1408,9 +1446,14 @@ export async function handleChatCompletion(
     const delta = newMessages.length > 0 ? formatDeltaMessages(newMessages, body.messages) : "";
     if (delta.length > 0) {
       text = delta;
+      // An Office app's agent whose model takes a message with nothing but tools' outputs for one without a
+      // request gets a line after them that asks for the next step (OfficeAgentWorkflow.afterOutputs). What the
+      // turn carries decides: a system message isn't sent in such a turn (formatDeltaMessages), and a user
+      // message without text asks for nothing.
+      if (officeWorkflow?.afterOutputs && newMessages.some((m) => m.role === "tool") && !newMessages.some(hasUserText)) text = `${delta}\n\n${officeWorkflow.afterOutputs}`;
       // Only a tool result is the thing the note corrects the model about.
       if (conv.pendingNote && newMessages.some((m) => m.role === "tool")) {
-        text = `${conv.pendingNote}\n\n${delta}`;
+        text = `${conv.pendingNote}\n\n${text}`;
         log.info("Prepended the only-the-first-call-ran note (last reply was partly executed)");
       }
       const plan = planText(text, turnLimit(pool, model, chat));
@@ -1501,7 +1544,7 @@ export async function handleChatCompletion(
   // every turn in it draws on the same bucket as a bench sweep (F58), so a busy
   // enough session runs it dry and then sits out a throttle of about an hour.
   // The turns of Word's agent take from it too (§78 F238), and the proxy counts
-  // the turns of Excel's agent on it.
+  // the turns of Excel's agent and of PowerPoint's agent on it.
   // Every upstream turn passes here, the forcing retries and a long turn's parts
   // included; run() calls the same wait before its reconnect. An unstreamed
   // request gets one allowance for all of them: its client gives up on headers
@@ -1670,7 +1713,12 @@ export async function handleChatCompletion(
       const needsMemory = !refused && !wholePrompts.has(text);
       // Stops such a turn if M365 turns out to have lost the conversation
       // (below). Once the request has re-sent the history, a later turn runs as is.
-      const lostStop = needsMemory && !historyResent ? new AbortController() : null;
+      // On an agent that keeps a conversation in its session it doesn't: on
+      // another session such a turn would open a conversation that has its text
+      // alone (a note about the last reply, say), so it is stopped at a second
+      // loss too, and the request ends there (below).
+      const sessionBound = officeWorkflow?.conversationInSession === true;
+      const lostStop = needsMemory && (!historyResent || sessionBound) ? new AbortController() : null;
       const signals = [opts.signal, earlyStop?.signal, lostStop?.signal].filter((s): s is AbortSignal => s !== undefined);
       const signal = signals.length <= 1 ? signals[0] : AbortSignal.any(signals);
       let forwarded = false; // some of this attempt's text has reached the client
@@ -1912,6 +1960,20 @@ export async function handleChatCompletion(
           attempt--;
           continue;
         }
+      } else if (needsMemory && sessionBound && conversationLost(copilotStream)) {
+        // A second loss in one request, on an agent that keeps a conversation in its session: the history has
+        // gone again once already. The request ends, with the reply that has streamed or else with a 502, and
+        // the next one sends the history in a new conversation.
+        if (forwarded) {
+          conv.replayNext = true;
+          log.info(`${officeApp!.name}'s agent has lost this conversation a second time in one request; the reply has already streamed, so the next request replays the whole history`);
+        } else {
+          log.info(`${officeApp!.name}'s agent has lost this conversation a second time in one request — 502; the next request sends the history again`);
+          session.newConversation();
+          conv.sentMessageCount = 0;
+          conv.lastReply = null;
+          return { error: conversationLostResponse(officeApp!) };
+        }
       }
 
       // A tone whose agent route serves only on a premium account came back as
@@ -2070,7 +2132,11 @@ export async function handleChatCompletion(
       // `GPT56` and `GPT55` answered 2.2M and failed 2.3M (docs/hypotheses.md §78 F234).
       // For a turn long enough for its length to be the reason, a 400 that a
       // client compacts on, in place of two failed turns and a 502 it sends again.
-      if (officeApp && isOfficeAgentFailure(copilotStream.result) && !answered && text.length >= OFFICE_AGENT_LONG_TURN_CHARS) {
+      // PowerPoint's agent names the reason itself (`error_llm_prompt_too_long`, which ended turns of 1.8M characters
+      // on `Sonnet55`, `Sonnet56`, `Opus55Med` and `Auto`, §85 F267): that one is a 400 at any length, since the
+      // conversation before the turn can count too. So is the session's refusal of a signal that is too large for it
+      // (3.0M characters).
+      if (officeApp && !answered && (isOfficeAgentPromptTooLong(copilotStream.result) || (isOfficeAgentFailure(copilotStream.result) && text.length >= OFFICE_AGENT_LONG_TURN_CHARS))) {
         log.info(`${backendName(route.backend)} failed a turn of ${text.length} chars (${copilotStream.result?.errorCode}) — 400 context_length_exceeded, no retry`);
         return { error: officeAgentTooLongResponse(route, text.length, copilotStream.result) };
       }
@@ -2405,11 +2471,20 @@ export async function handleChatCompletion(
       const confab = looksLikeConfabulation(judged);
       const remoteArtifact = looksLikeRemoteArtifactCompletion(parsed.textContent);
       const halluc = !everActed && looksLikeHallucinatedCompletion(judged);
-      if (!confab && !remoteArtifact && !halluc) break;
-      const retryKind = remoteArtifact ? "Remote artifact completion" : confab ? "Confabulation" : "Hallucinated completion";
+      // An Office app's agent ended the turn with its remark that the message asked for no change to the app's
+      // document, in place of the model's answer (OfficeAgentWorkflow.documentRemark). The remark is prose alone. A
+      // reply whose text for the client (for a ```reply block, the text in the block) has a code fence, or a tool
+      // call that parseToolCalls reads, isn't taken for it: the code block or the call is an answer.
+      const forClient = parsed.textContent;
+      const remark = !remoteArtifact && forClient !== null && officeWorkflow?.documentRemark?.(forClient) === true
+        && !/`{3}|~{3}/.test(forClient) && parseToolCalls(forClient, tools.own).toolCalls.length === 0;
+      if (!confab && !remoteArtifact && !halluc && !remark) break;
+      const retryKind = remoteArtifact ? "Remote artifact completion" : remark ? "A remark about the app's document in place of an answer" : confab ? "Confabulation" : "Hallucinated completion";
       log.info(`${retryKind} detected (no tool call) — forcing retry ${attempt + 1}/${maxConfabRetries}`);
-      text = recoveryPrompt(body, remoteArtifact ? "remote" : confab ? "confab" : "halluc", everActed);
-      const retry = await runBuffered(undefined, { forcing: true });
+      text = remark ? DOCUMENT_REMARK_NOTE : recoveryPrompt(body, remoteArtifact ? "remote" : confab ? "confab" : "halluc", everActed);
+      // The note about a remark is about the conversation's last message: when the conversation is lost,
+      // the history goes again without it, as it does after the note about a reply without text.
+      const retry = await runBuffered(undefined, { forcing: !remark });
       if ("error" in retry) return { kind: "error", resp: retry.error };
       conv.sentMessageCount = body.messages.length;
       // The first reply gave up, so what this one says is the model's to the user.
@@ -2835,9 +2910,10 @@ function buildUsage(
   // `x_m365_gpt61sol_*` for GPT-6.1 Sol, `x_m365_gpt62sol_*` for GPT-6.2 Sol,
   // `x_m365_gpt63astra_*` for GPT-6.3 Astra (a non-premium account's map, §70).
   // An Office app's agent (`app`, its backend): what is known to be left of that
-  // app's allowances, `x_m365_word_opus55_*`, `x_m365_excel_opus55_*` and so on
-  // (§78, §82). Word's allowances are in Chathub's maps too, and a response of
-  // the `chat` backend names only that backend's allowances.
+  // app's allowances, `x_m365_word_opus55_*`, `x_m365_excel_opus55_*`,
+  // `x_m365_powerpoint_opus55_*` and so on (§78, §82, §85). Word's allowances are
+  // in Chathub's maps too, and a response of the `chat` backend names only that
+  // backend's allowances.
   for (const [budget, { usageKey, app: ofApp }] of Object.entries(METERED_BUDGETS)) {
     if (ofApp !== app) continue;
     const left = meteredAllowance(metering, budget as MeteredBudget);
@@ -2867,8 +2943,10 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
 function priorityAccessResponse(exhaustion: PriorityAccessExhaustion, model: string): Response {
   const retryAfter = secondsUntilReset(exhaustion);
   if (exhaustion.scope === "account") {
-    // An Office app's agent answers all the same, and its turns don't count on the limit (docs/hypotheses.md §78 F241, §82 F250).
-    const agents = enabledOfficeAgents().map((app) => `${app.name}'s Copilot agent (the \`(${app.backend})\` models)`);
+    // An Office app's agent still answers then, and its turns don't count on the limit (docs/hypotheses.md §78 F241, §82 F250, §85 F265).
+    // It doesn't answer on every model: the limit was seen on a non-premium account, and PowerPoint's agent
+    // served such an account under two of its entries alone (§85 F263).
+    const agents = enabledOfficeAgents().map((app) => `${app.name}'s Copilot agent (the \`(${app.backend})\` models that it serves the account)`);
     const others = agents.length > 1 ? `, and so do ${agents.slice(0, -1).join(", ")} and ${agents.at(-1)}` : agents.length === 1 ? `, and so does ${agents[0]}` : "";
     return jsonResponse(
       429,
@@ -2935,13 +3013,15 @@ function officeAllowanceResponse(app: OfficeAgentApp, exhaustion: PriorityAccess
 
 /** A `Forbidden` result from an Office app's agent: M365 bills the turn by
  *  Copilot credits, and the signed-in account can't pay with them or has used
- *  them up (core office-agent.ts). A 403: the same request can't succeed. */
+ *  them up (core office-agent.ts), or the agent answers the account's turns on
+ *  that model with another one (`model_not_served`, core powerpoint-agent.ts).
+ *  A 403: the same request can't succeed. */
 function forbiddenResponse(result: { errorCode?: string; message?: string }, route: ModelRoute): Response {
   return jsonResponse(403, {
     error: {
       message: result.message ?? `${backendName(route.backend)} doesn't serve ${route.model} to the signed-in account.`,
       type: "permission_error",
-      code: "credits_unavailable",
+      code: result.errorCode === OFFICE_AGENT_MODEL_NOT_SERVED ? OFFICE_AGENT_MODEL_NOT_SERVED : "credits_unavailable",
       ...(result.errorCode ? { param: result.errorCode } : {}),
     },
   });
@@ -2970,8 +3050,8 @@ function throttledResponse(result: { errorCode?: string; message?: string }, bac
   const scope = result.errorCode ? ` (${result.errorCode})` : "";
   const app = officeAgentFor(backend);
   // The `error_user_throttled` of Word's agent is the throttle that Chathub answers with `PerUserThrottled`
-  // (§78 F238); that of Excel's agent, which has not been seen (§82), is taken for it too. An agent's other
-  // throttles are those of a model or of a scenario.
+  // (§78 F238); that of Excel's agent or of PowerPoint's agent, which has not been seen (§82, §85), is taken
+  // for it too. An agent's other throttles are those of a model or of a scenario.
   const ofAccount = !app || result.errorCode === OFFICE_AGENT_USER_THROTTLED;
   const advice = !app ? " Retrying immediately does not help; it is triggered by starting many new conversations in a short time."
     : ofAccount ? " Retrying immediately does not help: this is the account's throttle, which counts the turns of the `chat` backend and of Word's agent together. M365_AVOID_THROTTLING=1 has the proxy pace its turns."
@@ -3053,15 +3133,23 @@ function runtimeEmptyResponse(backend: string, agentToolCalls: number): Response
   });
 }
 
-/** An Office app's agent failed a turn that is long enough for its length to be the reason. A 400
- *  with `context_length_exceeded`, so the client compacts instead of sending the turn again. pi
- *  goes by the message, in which it looks for "prompt is too long". */
+/** An Office app's agent ended a turn for its length: it named that reason itself, its session refused
+ *  the turn's message as too large, or it failed a turn that is long enough for its length to be the
+ *  reason. A 400 with `context_length_exceeded`, so the client compacts instead of sending the turn
+ *  again. pi goes by the message, in which it looks for "prompt is too long". */
 function officeAgentTooLongResponse(route: ModelRoute, promptChars: number, result: { errorCode?: string; message?: string } | null | undefined): Response {
+  // The session's limit is one for a message, whichever model the turn names. The status
+  // `error_llm_prompt_too_long` came for turns of 1.8M characters and more (§85 F267). A short turn could get
+  // that status too, since the model reads the conversation before the turn; none was seen to get it.
+  const why = result?.errorCode === OFFICE_AGENT_MESSAGE_TOO_LARGE
+    ? "The prompt is too long for one message of the app's session, whichever model the turn names. Compact the conversation."
+    : result?.errorCode === "error_llm_prompt_too_long"
+    ? "It fails this way when the prompt is too long for the model, the conversation before the turn included. Compact the conversation, or use a model that reads more."
+    : "It fails this way when the prompt is too long for the model. Compact the conversation, or use a model that reads more.";
   return jsonResponse(400, {
     error: {
       message:
-        `${backendName(route.backend)} failed this turn (${result?.errorCode ?? "no error code"}${result?.message ? `: ${result.message}` : ""}), which carried ${promptChars} characters. ` +
-        `It fails this way when the prompt is too long for the model. Compact the conversation, or use a model that reads more.`,
+        `${backendName(route.backend)} failed this turn (${result?.errorCode ?? "no error code"}${result?.message ? `: ${result.message}` : ""}), which carried ${promptChars} characters. ${why}`,
       type: "invalid_request_error",
       code: "context_length_exceeded",
       ...(result?.errorCode ? { param: result.errorCode } : {}),
@@ -3084,6 +3172,28 @@ function officeAgentRefusedResponse(backend: Backend, result: { errorCode?: stri
 const NO_REPLY_NOTE =
   "Your last message reached me with no text in it. Only the message itself reaches me, and nothing that you write in your reasoning or as a note before it. " +
   "Please send that reply again, as the message, with its whole block if it had one.";
+
+/** Sent to an Office app's agent whose reply was its remark that the message asked for no change to the app's document, and no answer (OfficeAgentWorkflow.documentRemark). */
+const DOCUMENT_REMARK_NOTE =
+  "Your last message reached me as a remark about the open document alone, without your answer to what I sent. Only the message itself reaches me, and nothing that you write in your reasoning or as a note before it. " +
+  "Please send that answer again, as the message, with its whole block if it had one.";
+
+/**
+ * An Office app's agent that keeps a conversation in its session lost the conversation twice in one request:
+ * the history went again once, and a turn after it could only go on another session too. A 502, since a
+ * client that sends the request again is answered in a new conversation.
+ */
+function conversationLostResponse(app: OfficeAgentApp): Response {
+  return jsonResponse(502, {
+    error: {
+      message:
+        `${app.name}'s Copilot agent lost this conversation twice during the request, the second time after the proxy had sent ` +
+        `the history again. Send the request again: its history goes in a new conversation.`,
+      type: "upstream_error",
+      code: "conversation_lost",
+    },
+  });
+}
 
 /** An Office app's agent ended a turn without any text, and `again` when it was asked for the reply. The code names the backend: `word_no_reply`. */
 function officeAgentEmptyResponse(backend: Backend, result: { value: string; errorCode?: string; message?: string } | null | undefined, again: boolean): Response {

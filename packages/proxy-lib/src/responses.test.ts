@@ -344,6 +344,22 @@ describe("Codex catalog", () => {
     expect(codexCatalog([{ id: "gpt-6.2-sol" }, { id: "claude-opus-5" }]).models.map((m) => m.context_window)).toEqual([650_000, 375_000]);
   });
 
+  it("gives a PowerPoint model the window of its family too, and every level", () => {
+    delete process.env.M365_CODEX_CONTEXT_WINDOW;
+    const powerPoint = (id: string, model: string, measured?: number) => ({ id, x_m365_backend: "ppt", x_m365_model: model, ...(measured ? { x_m365_measured_window: measured } : {}) });
+    const { models } = codexCatalog([
+      powerPoint("auto(ppt)", "auto", 650_000),
+      powerPoint("claude-sonnet-5.6(ppt)", "claude-sonnet-5.6", 650_000),
+      powerPoint("gpt-6.2-sol(ppt)", "gpt-6.2-sol", 850_000),
+      powerPoint("gpt-6.3-astra(ppt)_credit", "gpt-6.3-astra"),
+    ]);
+    expect(models.map((m) => m.context_window)).toEqual([375_000, 375_000, 650_000, 650_000]);
+    expect((models[1].supported_reasoning_levels as { effort: string }[]).map((l) => l.effort)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(models[1].input_modalities).toEqual(["text"]);
+    process.env.M365_DEFAULT_BACKEND = "ppt";
+    expect(codexCatalog([{ id: "gpt-6.2-sol" }, { id: "claude-sonnet-5.6" }]).models.map((m) => m.context_window)).toEqual([650_000, 375_000]);
+  });
+
   it("gives a Word model the levels Word's agent takes, whatever levels the `chat` backend's model of that name has", () => {
     const [word, chat] = codexCatalog([
       { id: "claude-sonnet-5(word)", x_m365_backend: "word", x_m365_model: "claude-sonnet-5" },

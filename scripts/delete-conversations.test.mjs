@@ -16,10 +16,12 @@ const history = {
   apps: {
     word: [{ conversationId: "w1", createTimeUtc: at("2026-12-27T05:10:00.000Z") }, { conversationId: "w2", createTimeUtc: "2026-12-27T05:20:30Z" }, { conversationId: "w3", createTimeUtc: at("2026-12-26T21:45:00.000Z") }],
     excel: [{ conversationId: "x1" }],
+    ppt: [{ conversationId: "p1", createTimeUtc: at("2026-12-27T08:05:40.000Z") }, { conversationId: "p2", createTimeUtc: at("2026-12-26T19:00:00.000Z") }],
   },
   others: [
-    { conversationId: "p1", copilotReferenceId: `PPTAgentV2-${"0f".repeat(32)}` },
-    { conversationId: "p2", copilotReferenceId: `PPTAgentV2-${"1e".repeat(32)}` },
+    // A client that the script has no surface for, under a made-up name: its reference names the client, then a hyphen, then an ID for the one chat.
+    { conversationId: "a1", copilotReferenceId: `OtherAgentV1-${"0f".repeat(32)}` },
+    { conversationId: "a2", copilotReferenceId: `OtherAgentV1-${"1e".repeat(32)}` },
     { conversationId: "o1", copilotReferenceId: "OutlookAuditLog" },
     { conversationId: "o2", copilotReferenceId: "OutlookAuditLog" },
     { conversationId: "u1" },
@@ -28,17 +30,18 @@ const history = {
 
 describe("parseOptions", () => {
   it("deletes from every surface by default, asks first, and has no time", () => {
-    expect(SURFACES).toEqual(["chat", "word", "excel"]);
-    expect(parseOptions([])).toEqual({ only: ["chat", "word", "excel"], since: null, dryRun: false, yes: false });
+    expect(SURFACES).toEqual(["chat", "word", "excel", "ppt"]);
+    expect(parseOptions([])).toEqual({ only: ["chat", "word", "excel", "ppt"], since: null, dryRun: false, yes: false });
   });
 
   it("takes the surfaces of --only in the script's own order, whatever their case", () => {
     expect(parseOptions(["--only", "Excel, chat"]).only).toEqual(["chat", "excel"]);
+    expect(parseOptions(["--only", "PPT,word"]).only).toEqual(["word", "ppt"]);
     expect(parseOptions(["--only=word", "--dry-run", "--yes"])).toMatchObject({ only: ["word"], dryRun: true, yes: true });
   });
 
   it("refuses a surface that it doesn't know, and an empty list", () => {
-    for (const only of ["powerpoint", "chat,cowork", "", ","]) expect(() => parseOptions(["--only", only]), only).toThrow(/--only takes chat, word, excel/);
+    for (const only of ["outlook", "chat,cowork", "", ","]) expect(() => parseOptions(["--only", only]), only).toThrow(/--only takes chat, word, excel, ppt, not /);
   });
 
   it("reads --since as a date from 00:00 UTC, or as a time with its zone", () => {
@@ -58,14 +61,14 @@ describe("parseOptions", () => {
 
 describe("selectConversations", () => {
   it("has every conversation of the surfaces named, in the order named", () => {
-    const selected = selectConversations(history, { only: ["chat", "word", "excel"], since: null });
-    expect(selected.map(({ name, chats }) => [name, chats.map((c) => c.conversationId)])).toEqual([["chat", ["c1", "c2", "c3"]], ["word", ["w1", "w2", "w3"]], ["excel", ["x1"]]]);
+    const selected = selectConversations(history, { only: ["chat", "word", "excel", "ppt"], since: null });
+    expect(selected.map(({ name, chats }) => [name, chats.map((c) => c.conversationId)])).toEqual([["chat", ["c1", "c2", "c3"]], ["word", ["w1", "w2", "w3"]], ["excel", ["x1"]], ["ppt", ["p1", "p2"]]]);
     expect(selectConversations(history, { only: ["excel"], since: null })).toEqual([{ name: "excel", chats: history.apps.excel }]);
   });
 
   it("with a time, has the ones that the history dates at that time or later, and none without a date", () => {
-    const selected = selectConversations(history, { only: ["chat", "word", "excel"], since: at("2026-12-27T05:20:30.000Z") });
-    expect(selected.map(({ chats }) => chats.map((c) => c.conversationId))).toEqual([["c1"], ["w2"], []]);
+    const selected = selectConversations(history, { only: ["chat", "word", "excel", "ppt"], since: at("2026-12-27T05:20:30.000Z") });
+    expect(selected.map(({ chats }) => chats.map((c) => c.conversationId))).toEqual([["c1"], ["w2"], [], ["p1"]]);
   });
 
   it("has nothing for a surface that the history has no list of", () => {
@@ -82,11 +85,11 @@ describe("selectConversations", () => {
 });
 
 describe("formatSummary", () => {
-  const selected = selectConversations(history, { only: ["chat", "word", "excel"], since: null });
+  const selected = selectConversations(history, { only: ["chat", "word", "excel", "ppt"], since: null });
   const COUNTED = [
     "The script doesn't distinguish the conversations that you had yourself (in",
-    "the Copilot app, on the web, in Word's pane or in Excel's pane) from the ones",
-    "that a proxy or a probe opened: the table counts both.",
+    "the Copilot app, on the web or in an Office app's pane) from the ones that a",
+    "proxy or a probe opened: the table counts both.",
   ];
 
   it("names the account and the time of the reading, then each surface's count and its oldest and newest conversation, the total, whose conversations are counted, and what is not deleted", () => {
@@ -96,9 +99,10 @@ describe("formatSummary", () => {
       "chat                 3  2026-12-18T08:15:10.250Z  2026-12-27T09:30:15.500Z",
       "word                 3  2026-12-26T21:45:00.000Z  2026-12-27T05:20:30.000Z",
       "excel                1  -                         -",
-      "Total                7",
+      "ppt                  2  2026-12-26T19:00:00.000Z  2026-12-27T08:05:40.000Z",
+      "Total                9",
       ...COUNTED,
-      "Not deleted: 5 chats of other clients (OutlookAuditLog 2, PPTAgentV2 2, unnamed 1)",
+      "Not deleted: 5 chats of other clients (OtherAgentV1 2, OutlookAuditLog 2, unnamed 1)",
     ]);
   });
 
@@ -121,7 +125,7 @@ describe("formatSummary", () => {
       "Surface  Conversations  Oldest dated  Newest dated",
       "chat                 0  -             -",
       "Total                0",
-      "Not deleted: 5 chats of other clients (OutlookAuditLog 2, PPTAgentV2 2, unnamed 1)",
+      "Not deleted: 5 chats of other clients (OtherAgentV1 2, OutlookAuditLog 2, unnamed 1)",
     ]);
   });
 
@@ -219,6 +223,7 @@ describe("run", () => {
     expect(io.reads).toBe(1);
     expect(io.out.lines.at(-1)).toBe("Nothing deleted (--dry-run).");
     expect(io.out.lines[0]).toContain("chat                 3");
+    expect(io.out.lines[0]).toContain("ppt                  2");
     expect(io.out.lines[0]).toContain("the table counts both.");
   });
 
@@ -235,7 +240,7 @@ describe("run", () => {
       const io = world({ canAsk: true, answer });
       expect(await run([], io)).toBe(2);
       expect(io.sent).toEqual([]);
-      expect(io.questions).toEqual([expect.stringMatching(/^Delete these 7 conversations from the Copilot history of user@contoso\.com\? This can't be undone\./)]);
+      expect(io.questions).toEqual([expect.stringMatching(/^Delete these 9 conversations from the Copilot history of user@contoso\.com\? This can't be undone\./)]);
       expect(io.out.lines.at(-1)).toBe("Nothing deleted.");
     }
   });
@@ -261,7 +266,7 @@ describe("run", () => {
   });
 
   it("deletes after the line that was typed at the question, when it is yes", async () => {
-    for (const [typed, status, deletions] of [["no\n", 2, 0], ["yes\n", 0, 3]]) {
+    for (const [typed, status, deletions] of [["no\n", 2, 0], ["yes\n", 0, 4]]) {
       const io = world({ canAsk: true });
       const input = new PassThrough();
       io.ask = (question) => askOn(input, new PassThrough(), question);
@@ -274,13 +279,14 @@ describe("run", () => {
   it("deletes what was listed after the answer yes, each surface by its own name, and never a chat of another client", async () => {
     const io = world({ canAsk: true, answer: " Yes " });
     expect(await run([], io)).toBe(0);
-    expect(io.sent).toEqual([{ surface: "chat", ids: ["c1", "c2", "c3"] }, { surface: "word", ids: ["w1", "w2", "w3"] }, { surface: "excel", ids: ["x1"] }]);
+    expect(io.sent).toEqual([{ surface: "chat", ids: ["c1", "c2", "c3"] }, { surface: "word", ids: ["w1", "w2", "w3"] }, { surface: "excel", ids: ["x1"] }, { surface: "ppt", ids: ["p1", "p2"] }]);
     expect(sentIds(io).some((id) => others.includes(id))).toBe(false);
-    expect(io.out.lines.slice(-4)).toEqual([
+    expect(io.out.lines.slice(-5)).toEqual([
       "chat: the history says it deleted 3 of 3",
       "word: the history says it deleted 3 of 3",
       "excel: the history says it deleted 1 of 1",
-      "Left of them in the history, read again: chat 0, word 0, excel 0",
+      "ppt: the history says it deleted 2 of 2",
+      "Left of them in the history, read again: chat 0, word 0, excel 0, ppt 0",
     ]);
   });
 
@@ -304,16 +310,16 @@ describe("run", () => {
     expect(await run(["--yes"], failing)).toBe(1);
     expect(failing.sent.filter(({ surface }) => surface === "word")).toHaveLength(2);
     expect(failing.err.lines).toContain("word: a request failed twice: HTTP 500");
-    expect(failing.out.lines.at(-1)).toBe("Left of them in the history, read again: chat 0, word 3, excel 0");
+    expect(failing.out.lines.at(-1)).toBe("Left of them in the history, read again: chat 0, word 3, excel 0, ppt 0");
     // A request that failed twice though the history had deleted its conversations: nothing is left, and the status is 1.
     const late = world({ failsAfterDeleting: (surface) => surface === "excel" });
     expect(await run(["--yes"], late)).toBe(1);
     expect(late.err.lines).toContain("excel: a request failed twice: HTTP 500");
-    expect(late.out.lines.at(-1)).toBe("Left of them in the history, read again: chat 0, word 0, excel 0");
+    expect(late.out.lines.at(-1)).toBe("Left of them in the history, read again: chat 0, word 0, excel 0, ppt 0");
     const kept = world({ keeps: ["c2"] });
     expect(await run(["--yes"], kept)).toBe(1);
     expect(kept.out.lines).toContain("chat: the history says it deleted 2 of 3");
-    expect(kept.out.lines.at(-1)).toBe("Left of them in the history, read again: chat 1, word 0, excel 0");
+    expect(kept.out.lines.at(-1)).toBe("Left of them in the history, read again: chat 1, word 0, excel 0, ppt 0");
   });
 
   it("rejects an option that it doesn't know before it reads anything", async () => {

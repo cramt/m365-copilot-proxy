@@ -441,7 +441,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   entry out alone, didn't stop the search (docs/hypotheses.md §64 F182).
 - **Cowork and Code are another service, and every turn there costs credits.** A model ID with `(cowork)` or
   `(code)` (`<model>(<backend>)[_<window>][_credit]`, `core/src/backends.ts`) runs on Copilot's agent
-  runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all five by
+  runtime (`aether.ts`, API doc §14), not Chat, when `M365_BACKENDS` lists the backend (all six by
   default; an ID without one stays on Chat unless `M365_DEFAULT_BACKEND` moves it). Its turns use the user's
   Copilot credits, hundreds for a 2M-character turn (README *Credit usage*), so don't sweep them. Its models
   follow the runtime's live catalog (`runtimeCatalog`), which dropped every GPT model on Nov 19 2026 and
@@ -464,9 +464,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   tool calls (`ts` events) becomes a `reasoning_content` line, so a minutes-long turn isn't blank (§60 F163).
 - **Word's Copilot agent is a fourth backend, on a third service.** A model ID with `(word)` runs on the
   OfficeAgent workflow of AugLoop, the service behind the Office apps' Copilot panes, when `M365_BACKENDS`
-  lists `word` (it does by default): `core/src/augloop.ts` is the session, `office-agent.ts` the workflow
-  as any app would use it, `word-agent.ts` Word's own values (API doc §15, hypotheses §78). Excel's agent is
-  the next item, PowerPoint's agent comes later: name shared code for AugLoop or OfficeAgent, and for an app
+  lists `word` (it does by default): `core/src/augloop.ts` is the session, `office-agent.ts` what a turn on
+  any workflow needs (its timers and a stop, for example) and the OfficeAgent workflow as any app would use
+  it, `word-agent.ts` Word's own values (API doc §15, hypotheses §78). Excel's agent is the next item,
+  PowerPoint's agent the one after: name shared code for AugLoop or OfficeAgent, and for an app
   only that app's own code. On a premium account Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, and Opus 5 and Opus 4.8
   together there count each turn on Word's own allowances (the `…Word` keys of `scripts/metering.mjs`; 40,
   80, 40 and 40 a day), which its owner may need in Word itself, so don't sweep the metered entries there;
@@ -489,7 +490,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   that the contract, asked on that UTC day, serves without a count of turns while it counts other entries
   (`refreshOfficeAgentAllowance`, `readDue`): no account tried had one. When you need a count, ask
   the contract and send no turn for the map: `readOfficeAgentContract` does it, and
-  `scripts/metering.mjs` prints both apps' answers, with `--contracts-only` and no turn at all. A
+  `scripts/metering.mjs` prints each app's answers, with `--contracts-only` and no turn at all. A
   count is of the time its turn or ask was sent, not of its arrival: a map asked for as a turn ended
   came without that turn. **Nothing waits for the model contract, or for a map:** a request acts on
   what is known then. A model that is used up gets no turn to ask with, so
@@ -617,7 +618,132 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   the secret code"), and that answer is not a refusal of the Chat mode's kind: with the task's line named
   `BUILD_TAG` in place of `SECRET_CODE` the four GPT entries called a tool in 12 requests of 12, and with
   `SECRET_CODE` in 7 of 12.
-- **One proxy serves the `chat` backend, Word's agent and Excel's agent at once; keep it so.** Each
+- **PowerPoint's Copilot agent is a sixth backend, with its own workflow.** A model ID with `(ppt)` runs
+  there when `M365_BACKENDS` lists `ppt` (it does by default): `core/src/powerpoint-agent.ts` has the workflow
+  (`AugLoop_PptAgentExperimental_*`: the chat signal's body, and what the output annotations mean),
+  PowerPoint's own values and the blank presentation, and `powerpoint-flights.ts` its session's flights (API
+  doc §15, hypotheses §85). The shared code of `augloop.ts`, `office-agent.ts` and `proxy-lib` has the
+  session, a turn's timers, a stop, the model contract, the allowances, the deletion of the chats, the framing
+  and the handler, and it runs a turn on an `OfficeAgentWorkflow`: `OFFICE_AGENT_WORKFLOW` for Word and Excel,
+  `POWERPOINT_WORKFLOW` here. `ppt_no_reply` is the code of the 502 for a reply without text. The
+  proxy counts the agent's turns towards the account's turn budget, and a throttle on them has not been seen
+  (§85). The backend's name is short because a user types it: in a model ID, in `M365_BACKENDS` and
+  `M365_DEFAULT_BACKEND`, and after the scripts' `--app` and `--only`. The module `powerpoint-agent.ts`, its
+  constants (`POWERPOINT_AGENT`), the allowances (`powerpoint-sonnet-5.5`) and their `usage` fields
+  (`x_m365_powerpoint_*`), which no user types, have the app's whole name. The agent differs in these points.
+  **A turn names the open presentation's parts, and the proxy has its own blank presentation.** The agent
+  reads the presentation on every turn, from the session's store, by the keys in `partData`; a turn without
+  parts ends `error_missing_presentation_version`. The proxy puts 11 parts (7,560 bytes) into each session's
+  store with `POST /files` on the session's host before the session's first turn (`prepare`), and names them
+  in every turn. No file is created, and no document's URL or sensitivity label is sent. An upload that
+  fails without an answer or gets none in 30 s, that gets an HTTP 5xx, or whose answer of success doesn't
+  come whole is tried again, three tries in all, and any other status fails it at once. A session whose
+  store doesn't take all the parts, or whose connection closes meanwhile, is replaced once: sessions are on
+  different hosts, and in each of three uploads one try got no connection in 10 s (§85 F260). The
+  presentation is sent as read-only (`documentConfig.isReadOnly: true`), which the agent passes to the
+  model and doesn't enforce: the GPT-6.2 Sol and Sonnet 5.6 entries then wrote a requested table in their
+  replies, and `Auto` on a premium account, served as `Sonnet55`, changed its copy of the presentation
+  nevertheless (§85 F266). The proxy applies no change that the agent sends, and doesn't answer it; the
+  next turn names the blank presentation again, and the agent counted one slide there after a turn that had
+  added a second one (§85 H85c).
+  **The conversation is in the session.** A turn on another session had nothing of the conversation, with each
+  ID, flight and transcript that was tried (§85 F262). So the connection of a PowerPoint session stays open
+  for 60 minutes without a turn (`CONVERSATION_SESSION_IDLE_MS`; 10 minutes for Word and Excel), and a turn
+  that can only go on another session ends unanswered with `conversationLost`, after which the handler sends
+  the history in a new conversation. When a session's socket closes while no turn goes on, the proxy tries
+  three times, 1 s and then 2 s apart, to connect to the session again (`reconnectAttempts`); when all three
+  tries fail, the conversation is lost. A session whose socket had been closed for 5 minutes still had the
+  conversation, and one closed for 25 minutes was gone; a conversation was answered an hour after its last
+  turn on a connection that was kept, and the service ended another session after 78 minutes. That
+  session was one of 13 that the service ended between 00:11Z and 01:53Z on 2026-12-29 while a proxy
+  or the probe was keeping them without a turn, on both kinds of account, and the 12 others had been
+  without a turn for 1 to 7 minutes (§85 F262, H85b). A turn goes on when its socket closes and the
+  proxy connects again. **Never let a turn go on another session under a conversation's ID**: where a
+  turn is sent again (`sendAgain`), a later turn of a conversation either ends with the conversation
+  lost, for a caller that passed `onConversationLost`, or opens a new conversation on the new session,
+  and that holds too when the turn's own session ended while it waited to go again. The handler passes
+  `onConversationLost` for every turn that relies on the conversation, also for one that follows a re-sent
+  history in the same request (the re-ask after a remark, below, or another forcing retry): a second loss in
+  one request ends it with a 502 (`conversation_lost`), or, when part of the reply has already been streamed,
+  with that reply, and the next request sends the history. A conversation goes on after the proxy has deleted
+  its chat (§85 F261).
+  **A chat is stored as `PPTAgentV2-<ID>`** when the session has the pane's flights and the turn names a
+  `chatHistoryDocumentId`: the proxy makes one for each conversation (`powerPointHistoryDocumentId`), so the
+  pane lists the chat for no document. Don't shorten the flights: without them the chat's reference was
+  `PptAgent-<conversation ID>`.
+  **The server names the ID that it serves a turn with** about 2 s into a conversation's first turn and 1 s
+  into a later one (`agentTelemetry.agentModelTypeUsed`), and the level in the final output (`modelDecision`):
+  the proxy gives both as `x_m365_content_origin`. A premium account's turns on a made-up ID were answered
+  under that ID at `medium`, whatever level was sent, so a turn sent at a level other than `medium` shows
+  whether the server knows the ID that the turn names; each of a non-premium account's turns that the agent
+  answered was served as `Gpt62Sol`, whichever ID it named. The proxy ends a turn on an entry of its table
+  other than `Auto` that the server serves with another ID (`Forbidden`, `model_not_served`, a 403), so of
+  the table's entries only `auto(ppt)` and `gpt-6.2-sol(ppt)` answer on a non-premium account, where an ID
+  outside the table is answered too. Each refused request costs a turn, since the refusal isn't remembered. On
+  a premium account `Auto` is served as `Sonnet55` or as `Opus55Med`, by the level sent (§85 F263, F264).
+  **Every entry is sent without the pane's Chat mode** (`chatMode: false`). In the mode GPT-6.2 Sol declined
+  a client's tools ("I can't inspect, fix, or verify your local Python project from this chat": 14 of 18 tasks
+  and pi runs solved on a non-premium account, against 36 of 37 without it), and the Sonnet 5.6 entry, which
+  solved the same tasks in either mode, answered a request for a table there with a sentence about the
+  read-only document and no table, or, when the presentation was sent as editable, with a sentence about the
+  mode and then the table. Don't turn the mode on for an entry without a sweep that shows that the entry
+  needs it (§85 F266).
+  **A reply can be the agent's remark that no change to the presentation was asked for.** Without the Chat
+  mode GPT-6.2 Sol answered 20 of 44 turns of the bench and 8 of 15 of real pi that carried only a tool's
+  output with a remark such as "No PowerPoint edit was specified, so I left the presentation unchanged. Please
+  specify which slide to edit and what to change." Two things in the handler are for that, both named
+  by the workflow: a question after the tool outputs of a turn (`afterOutputs`), and, in a request
+  with tools, one re-ask when the reply is the remark (`documentRemark`, in the forcing-retry loop,
+  so `M365_NO_CONFAB_RETRY=1` turns it off, and the bench runs without it). A conversation's first
+  message that has the task alone gets no question: 10 of 237 of these got the remark, over all of
+  that model's runs without the mode, with and without the question after an output and with the
+  re-ask on and off. With the question as it is, on a non-premium account, 20 of 20 tasks of the
+  bench and 12 of 12 pi runs of `fix-bug` were solved with the re-ask on, as a proxy runs by default
+  (3 forcing retries in all), and 19 of 20 and 4 of 6 with it off. Don't reword the question or move
+  it without a sweep: with a sentence after the output that repeats what the answer is to be, with a
+  sentence before the output and with a sentence in the first message the remark still came in 4 to 7
+  of 10 or 11 such turns of the bench, where with the question that the proxy sends it came in none
+  of 49, and in 2 of 35 of real pi (22 of the 49 and 24 of the 35 with the re-ask on); and under a
+  sentence about the document in the first message the entry solved 3 and 4 of 5 tasks. Don't widen
+  `documentRemark`'s pattern beyond the wordings seen either, which name PowerPoint or the presentation or are
+  the agent's own sentence "which slide to edit and what to change": a client's own task can be about slides
+  or a deck, and each false match costs a turn, whose reply the client gets in place of the first one (§85
+  F266).
+  **The allowances.** The model contract names 80 turns a day for Sonnet 5.5 and 40 for Opus 5.5 on a premium
+  account, and 15 answered turns of the probe and the proxy on each moved neither count, so the proxy gives
+  those counts as the contract last named them (`ownTurns: false` in `METERED_BUDGETS`) and doesn't lower them
+  itself. Whether the contract counts such turns later, and whether it counts turns in PowerPoint's own pane,
+  isn't known (§85 H85a): sweep the two entries only for a measurement that needs them.
+  `claude-sonnet-5.6(ppt)`, `gpt-6.2-sol(ppt)` and `auto(ppt)` have no count. A non-premium account's contract
+  names no allowance, the agent's turns took none of its daily `chat` turns, and the agent answered when those
+  were used up (§85 F265).
+  **The agent doesn't begin every turn within 60 s.** The agent acknowledges a signal within 2 s in most
+  turns, then reads the presentation and sends a `hook_call` output; for 1.7% of signals that output hadn't
+  come after 60 s, and in two turns that weren't sent again it came after 128.5 and 286.8 s. A conversation's
+  first turn that has no sign of the agent's own work after 60 s, or whose session ends before one has come,
+  goes again on a new session, once (`OfficeAgentTurnReader.waiting`), without a conversation ID; the
+  conversation of a later turn is then lost (above). The reply's pieces can lack its end, and the final output
+  completes them; a turn that ends `error_all_tools_failed` with a reply is answered with it; an output with a
+  status that is neither `complete` nor an `error_…` one, and without a final response, doesn't end a turn;
+  and a question that the agent asks the user (`questionData`) becomes the reply's text (§85 F268).
+  **Too long.** The picker's entries other than GPT-6.2 Sol end a turn that their window can't hold with
+  `error_llm_prompt_too_long` (1.8M characters, on a premium account), and the GPT-6.2 Sol entry with
+  `error_container_session_execution_error` (2.4M), which also ended three short turns: the handler answers
+  the first with a 400 `context_length_exceeded` at any length, and the second for a turn of a million
+  characters or more, and sends a shorter one again in a new conversation. AugLoop refuses the message of a
+  turn of 3.0M characters (`413 payload too large`, which names no message): the session ends a turn of a
+  million bytes or more at once then (`message_too_large`), and the handler answers it with the same 400
+  (§85 F267).
+  **The time limits don't depend on the reasoning level.** A turn at `xhigh` or `max` has the limits of every
+  turn of an Office app's agent: 3 hours without a frame (`TURN_SILENCE_MS`), with the session's connection
+  kept open and the model contract asked every 5 minutes meanwhile. Don't add a limit that a long silent turn
+  can reach: under these limits the 8-house logic puzzle at `max` on `claude-opus-5.5(ppt)` was answered in 1
+  run of 1, after 316 s, a turn of Claude Code at `max` on `auto(ppt)` after 143 s, and a turn of Word's agent
+  after 27 minutes (§85 F264, §78 H78g). The proxy sends a streaming client an empty chunk every 15 s
+  meanwhile. A turn sent at `none` runs at the entry's own level, so a request's `none` goes as `low` on
+  `claude-sonnet-5.5(ppt)`, `claude-sonnet-5.6(ppt)`, `claude-opus-5.5(ppt)` and `gpt-6.2-sol(ppt)`
+  (`minEffort: "low"`), and as `none` on `auto(ppt)` (§85 F264).
+- **One proxy serves the `chat` backend and the Office apps' agents at once; keep it so.** Each
   conversation of the pool has a session and an upstream connection of its own (a Chathub or StreamHub socket
   for each turn, an AugLoop session for each Office conversation), the pool's key has the backend, and nothing
   makes a request wait for another conversation's turn: with three to six conversations at once, over Chathub,
@@ -634,6 +760,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   tokens are of different scopes): that has not been seen, and is not handled (§83 H83b). The check on a live
   account is E-CONCURRENT in `docs/experiments.md`. It begins several conversations at the same moment, where
   operating principle 1 has experiments run one conversation at a time: read its entry before a run.
+  In two conversations with PowerPoint's agent that were asked at the same moment, each on its own session,
+  each reply had the history of its own conversation (§85 F262).
 - **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
   ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
   `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents
@@ -648,7 +776,7 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   a conversation's last turn, and the proxy doesn't know which turn is the last (§83 H83a). It does delete
   the chat of a turn that it sends only for a metering map (`readMetering`), as `scripts/metering.mjs`
   deletes the chat of its own turn. `scripts/delete-conversations.mjs` deletes every conversation of M365
-  Copilot Chat and every chat of Word's and of Excel's agent (`--dry-run` first; never on an account whose
+  Copilot Chat and every chat of an Office app's agent (`--dry-run` first; never on an account whose
   owner hasn't asked for it: it deletes the user's own chats too). `DeleteConversation` deletes the
   conversations of one request one after another, about 0.4 s each, and several requests at the same time:
   send 10 a request and several requests at once, and give a request that names more than about 40
@@ -674,7 +802,8 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   call the model was just told it could skip), while `strippedTypeMember` runs after and still guards
   any PowerShell call the re-ask returns. The re-ask's evidence is a scripted-model run, a 900-reply
   parser replay and a probe of what the models answer to the note (`scripts/reask-probe.mjs`, §68), not
-  a live A/B.
+  a live A/B. On PowerPoint's agent the forcing retry also asks once more when the reply is the agent's
+  remark that no change to the presentation was asked for (`documentRemark`, in the item on that agent).
 - **The fence scanner nests fences, which CommonMark doesn't; keep that.** Inside an open fence, an
   opener with an info string and at least that fence's length nests, and a bare line at least as long
   closes the innermost (`scanFences`). Same-length nesting keeps a document's ```` ```bash ```` examples

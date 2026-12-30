@@ -349,7 +349,7 @@ backends have no temporary mode: their conversations show as tasks in the
 Copilot app's sidebar while in use. The proxy deletes the ones it leaves, five
 minutes on, drops idle ones after 30 minutes (`M365_RUNTIME_CONVERSATION_TTL_MINUTES`),
 and on startup deletes what a stopped proxy left; `M365_SAVE_HISTORY=1` keeps them all.
-The `word` and `excel` backends have no temporary mode either: each conversation is a
+The `word`, `excel` and `ppt` backends have no temporary mode either: each conversation is a
 chat in Copilot history, which the proxy deletes 5 seconds after the conversation's
 last turn. On startup it deletes the ones of the last 7 days that a stopped proxy
 left (`M365_SAVE_HISTORY=1` keeps them).
@@ -368,9 +368,9 @@ node scripts/delete-conversations.mjs             # asks once, then deletes
 
 It deletes every conversation of M365 Copilot Chat (the ones that the `chat`
 backend opened over Chathub or StreamHub, temporary and saved, and the ones that
-you had yourself in the Copilot app or on the web) and every chat of Word's and
-of Excel's Copilot agent, the ones that you had yourself in an app's pane among
-them. `--only chat,word,excel` names the surfaces, and with `--yes` it doesn't
+you had yourself in the Copilot app or on the web) and every chat of the agents
+of Word, Excel and PowerPoint, the ones that you had yourself in an app's pane among
+them. `--only chat,word,excel,ppt` names the surfaces, and with `--yes` it doesn't
 ask first. `--since 2026-12-27` takes only the conversations that the history
 dates from 00:00 UTC of that day on, your own among them. A time needs its zone
 (`2026-12-27T10:00:00-08:00`). On a premium account a conversation opened since
@@ -378,16 +378,16 @@ about 2026-12-18 had the time of its latest answered turn as its date, so one
 that was opened earlier than the time you name and answered since is taken too.
 One opened until 2026-12-16 had the time of its first request. On a non-premium
 account the script deleted about 17 conversations a second. It leaves the chats
-of other clients (PowerPoint's agent, Outlook) and the Cowork and Code tasks. A
+of other clients (Outlook, for example) and the Cowork and Code tasks. A
 deletion can't be undone, and it ends a `chat` conversation on the server: a
 proxy that is running sends such a conversation's whole history again, in a new
 conversation, at its next turn. That takes one more turn, or one for each part
 of a history that is too long for one turn (`M365_TURN_CHUNK_BYTES`). When the
 conversation had opened with a turn of 200,000 characters or more, the proxy
 also sends that model's histories in smaller parts for 24 hours, as after an
-opening that was too long for M365 to keep. A conversation with Word's or
-Excel's agent continues without its chat
-([hypotheses §83 F258](docs/hypotheses.md)).
+opening that was too long for M365 to keep. A conversation with the agent of
+Word, Excel or PowerPoint continues without its chat
+([hypotheses §83 F258, §85 F261](docs/hypotheses.md)).
 
 ### 5a. Use with Claude Code or Codex
 
@@ -406,8 +406,8 @@ translator in front of the proxy): Claude Code 6/6 on `claude-sonnet-5` with it,
 Codex solved 7/7 on `gpt-6.1-sol` over StreamHub (see
 [StreamHub](#streamhub-the-new-web-clients-transport)); without the tool agent GPT models need
 `M365_FRAMING_VARIANT=relay_batch`, which is the default of those from GPT-6 on and of
-`gpt-5.6-think-deeper`, and `M365_NO_CODE_INTERPRETER=1`. Leave the former out if you use the `(word)`
-or `(excel)` models too, whose own framing it would replace; for `gpt-5.6`, `gpt-5.5` and
+`gpt-5.6-think-deeper`, and `M365_NO_CODE_INTERPRETER=1`. Leave the former out if you use the `(word)`,
+`(excel)` or `(ppt)` models too, whose own framing it would replace; for `gpt-5.6`, `gpt-5.5` and
 `gpt-5.5-think-deeper` then run a second proxy that sets it. Full setup, what the proxy does
 for these clients, and the known limits are in [docs/claude-code-codex.md](docs/claude-code-codex.md);
 a step-by-step install from scratch, Windows and macOS, is [docs/setup.md](docs/setup.md).
@@ -470,6 +470,8 @@ These are Chat's models. A non-premium account is refused the Claude and GPT-6.x
 [Word's Copilot agent](#words-copilot-agent-as-a-backend-word) answers it on models of both families, under
 IDs such as `claude-sonnet-5.5(word)`, and so does [Excel's agent](#excels-copilot-agent-as-a-backend-excel),
 under IDs such as `claude-sonnet-5.5(excel)`.
+[PowerPoint's agent](#powerpoints-copilot-agent-as-a-backend-ppt) serves such an account's turns as
+`Gpt62Sol`, the ID of its GPT-6.2 Sol entry, under `gpt-6.2-sol(ppt)` and `auto(ppt)`.
 
 | Model ID | M365 Tone | Description |
 |---|---|---|
@@ -746,8 +748,10 @@ The `Claude_Opus` tone serves two models, picked by the `scenario` the WebSocket
 
 The proxy picks the scenario from the model ID, so nothing has to be configured. This is an
 **entitlement, not a bypass**: without a paid/premium seat neither model serves on Chat
-([Word's](#words-copilot-agent-as-a-backend-word) and [Excel's](#excels-copilot-agent-as-a-backend-excel)
-Copilot agents are another service). M365 refuses both by
+(the Copilot agents of [Word](#words-copilot-agent-as-a-backend-word),
+[Excel](#excels-copilot-agent-as-a-backend-excel) and
+[PowerPoint](#powerpoints-copilot-agent-as-a-backend-ppt) are another service; PowerPoint's agent
+doesn't serve its Claude entries to an account without that seat either). M365 refuses both models by
 licence (`ClaudeUnavailableForLicense`), and the proxy treats the refusal as an empty reply: it retries
 twice, then returns a 502 `upstream_empty_response` whose message doesn't mention the licence
 ([#155](https://github.com/cramt/m365-copilot-proxy/issues/155)). `licenseType`
@@ -772,9 +776,10 @@ What the proxy does about it:
   `node scripts/metering.mjs` inside `nix develop`: it prints the budgets that the account has (Opus,
   Sonnet 5.5, GPT-6.1 Sol, GPT-6.2 Sol and those of
   [Word's Copilot agent](#words-copilot-agent-as-a-backend-word)) and every other allowance M365 reports
-  for it. After that it prints what the model contracts of Word's agent and of
-  [Excel's agent](#excels-copilot-agent-as-a-backend-excel) say of each of their allowances that the proxy has
-  a model ID for, which costs no turn: Excel's allowances are in no map that M365 sends. The script sends one
+  for it. After that it prints what the model contracts of Word's agent, of
+  [Excel's agent](#excels-copilot-agent-as-a-backend-excel) and of
+  [PowerPoint's agent](#powerpoints-copilot-agent-as-a-backend-ppt) say of each allowance that the proxy has a
+  model ID for, which costs no turn: no metering map has those of the last two agents. The script sends one
   Chathub turn, on the `Grok_Auto` tone. No model answers that turn and it lowers none of them, but it counts
   towards the account's throttle as any turn does: with `M365_AVOID_THROTTLING=1` the script waits for the
   turn budget first, and sends no turn when it would have to wait longer than 15 minutes. With
@@ -867,10 +872,12 @@ none of Chat's per-user throttle. What it costs: **every turn is charged to your
 [Credit usage](#credit-usage) below). A fourth backend, `word`, is the Copilot agent of Word for the web,
 most of whose models charge none: [Word's Copilot agent as a backend](#words-copilot-agent-as-a-backend-word).
 A fifth, `excel`, is the one of Excel for the web:
-[Excel's Copilot agent as a backend](#excels-copilot-agent-as-a-backend-excel).
+[Excel's Copilot agent as a backend](#excels-copilot-agent-as-a-backend-excel). A sixth, `ppt`, is the
+Copilot agent of PowerPoint for the web:
+[PowerPoint's Copilot agent as a backend](#powerpoints-copilot-agent-as-a-backend-ppt).
 
 Model IDs name their backend in parentheses, then the tokens one turn has been seen to hold (not in a
-`(word)` or `(excel)` ID) and whether turns cost credits:
+`(word)`, `(excel)` or `(ppt)` ID) and whether turns cost credits:
 
 | ID | backend | model |
 |---|---|---|
@@ -897,31 +904,36 @@ Sonnet 5.6 and no longer Sonnet 5.5 ([hypotheses §80](docs/hypotheses.md)). A m
 885,233 o200k tokens answered, 891,591 refused, which GPT-6.2 Astra and Sol Fast refused too; every GPT
 model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
 
-- `M365_BACKENDS` lists the backends `/v1/models` shows and requests may name; by default all five
-  (`chat,cowork,code,word,excel`). `M365_BACKENDS=chat` keeps a proxy off the runtime and off Word's and
-  Excel's agents, and `M365_BACKENDS=chat,cowork,code` off those two agents alone: a request naming a
+- `M365_BACKENDS` lists the backends `/v1/models` shows and requests may name; by default all six
+  (`chat,cowork,code,word,excel,ppt`). `M365_BACKENDS=chat` keeps a proxy off the runtime and off the Office
+  apps' agents, and `M365_BACKENDS=chat,cowork,code` off those three agents alone: a request naming a
   backend that isn't listed then gets a 400. Unless `M365_DEFAULT_BACKEND` is set, an ID without parentheses
-  stays on Chat, so a client uses the runtime only by picking a `(cowork)` or `(code)` model, and Word's or
-  Excel's agent only by picking a `(word)` or an `(excel)` one.
+  stays on Chat, so a client uses the runtime only by picking a `(cowork)` or `(code)` model, and an Office
+  app's agent only by picking a `(word)`, an `(excel)` or a `(ppt)` model.
 - `M365_DEFAULT_BACKEND=cowork` sends an ID without parentheses (`claude-sonnet-5.6`) to that backend
   when it serves the model; other IDs stay on Chat.
-- **One proxy serves the `chat` backend, Word's agent and Excel's agent at once.** Clients on a model of the
-  `chat` backend, a `(word)` model and an `(excel)` model can send requests at the same time, and so can
+- **One proxy serves the `chat` backend and the Office apps' agents at once.** Clients on a model of the
+  `chat` backend, a `(word)`, an `(excel)` and a `(ppt)` model can send requests at the same time, and so can
   several conversations on one backend: each conversation has a session and a connection of its own, and no
   request waits for another conversation's turn. On a premium account, with `gpt-5.5` over Chathub,
   `claude-auto` over StreamHub, `auto(word)` and `auto(excel)` asked at the same moment on one proxy, three
   rounds took 14.5, 7.5 and 6.8 s, and the same four conversations asked one after another took 17.1 s. Under
-  `M365_TRANSPORT=streamhub`, with two conversations on each of the three backends, the rounds took 13.4, 10.2
+  `M365_TRANSPORT=streamhub`, with two conversations on each of those three backends, rounds took 13.4, 10.2
   and 7.3 s, and the six one after another 26.9 s. In the proxy's log the turns of each of these rounds began
   within a second, and none of them ended in the round's first 3.4 s. Claude Code on `claude-opus-4.8`, Codex
   on `auto(word)` and Claude Code on `auto(excel)`, started together on one proxy that ran with
-  `M365_HARNESS_PROMPT=lean`, each solved a task in 20 to 30 s. What the conversations share is the state of
+  `M365_HARNESS_PROMPT=lean`, each solved a task in 20 to 30 s. With two conversations on `gpt-6.2-sol(ppt)`,
+  each in its own session, asked at the same moment on one proxy, two rounds took 19.0 and 11.7 s, and the two
+  one after another 19.9 s, on a non-premium account. On a premium account the rounds took 15.6 and 9.8 s, and
+  the two one after another 17.5 s, while a third conversation's turn of five minutes ran on that proxy
+  ([hypotheses §85 F262](docs/hypotheses.md)). What the conversations share is the state of
   the account: the turn budget that `M365_AVOID_THROTTLING=1` keeps, on which the proxy counts the turns of
   the `chat` backend and of the Office apps' agents together; the delay that the proxy puts before the first
   turn of each request for a while after empty or throttled replies in several conversations (on by default,
   `M365_NO_BACKOFF=1` turns it off); the counts of the allowances; and the sign-in
   ([hypotheses §83 F257](docs/hypotheses.md)). The account's throttle counts the turns of the `chat` backend
-  and of Word's agent together (§78 F238), and a throttle on the turns of Excel's agent has not been seen.
+  and of Word's agent together (§78 F238), and a throttle on the turns of Excel's agent or of PowerPoint's
+  agent has not been seen.
 - On the runtime the proxy sends a long history whole, passes `reasoning_effort` (as a level the model
   takes, by the live catalog's `supported_effort_levels`: one it doesn't take goes as the nearest it takes
   below, so GPT-6.2 Sol stops at `xhigh`; Codex's `ultra`, its level above `max`, goes as the model's
@@ -1443,6 +1455,184 @@ is no entry for Opus 4.8: the agent's ID `Opus48`, which Word's agent answers, f
 In shells, quote the IDs: `pi --model "m365/claude-opus-5.5(excel)"`.
 Protocol details: [API doc §15](docs/m365-copilot-api.md); measurements: [hypotheses §82](docs/hypotheses.md).
 
+### PowerPoint's Copilot agent as a backend (`ppt`)
+
+PowerPoint for the web has a Copilot pane with a model picker as well. Its agent runs on AugLoop too, in its
+own workflow, and the proxy sends turns to it as a sixth backend, `ppt`, which is on by default
+(`M365_BACKENDS=chat,cowork,code,word,excel` leaves it out). No presentation of yours is needed, and none is
+read or changed: the agent reads the open presentation on every turn, and the proxy gives each session its own
+blank one, 11 parts of 7,560 bytes in all, which it sends as read-only. PowerPoint's pane was observed on
+2026-12-27, and the figures below were measured on 2026-12-28 and 29, on a premium and on a non-premium
+account. The backend shares most of its code with the two before it:
+[Word's section](#words-copilot-agent-as-a-backend-word) has the sign-in, the history and the errors that the
+three backends share. Here a reply without text is a 502 with the code `ppt_no_reply`, and only this backend
+has the 403 `model_not_served` and the 502 `conversation_lost` (both below). This section has what differs for
+PowerPoint's agent, and what was measured there. The backend gives:
+
+- **Sonnet 5.6**, which neither Word's picker nor Excel's picker has: `claude-sonnet-5.6(ppt)`, on a
+  premium account, with no count of turns in the model contract.
+- **Two counts that the proxy's turns didn't raise**, on a premium account. PowerPoint's model contract names
+  80 turns a day for Sonnet 5.5 and 40 for Opus 5.5, and no count for the other entries. 15 answered turns on
+  each of the two left both counts at 0 used, over 45 minutes. Whether the contract counts such turns later,
+  and whether it counts your own turns in PowerPoint's pane, isn't known.
+- **GPT-6.2 Sol alone on a non-premium account**: each turn of such an account that the agent answered was
+  served as `Gpt62Sol`, whichever ID the turn named, a made-up one too. The proxy answers `auto(ppt)` and
+  `gpt-6.2-sol(ppt)` there, and refuses the Claude entries with a 403 (`code: model_not_served`) 1 to 2
+  seconds into the turn, because the server serves them under that other ID; each such request still counts as
+  a turn on the turn budget. The `chat` backend refuses such an account GPT-6.2 Sol by licence.
+- **A long turn**: `gpt-6.2-sol(ppt)` answered a message of 2.2M characters (854k tokens), and
+  `auto(ppt)` and the three Claude entries one of 1.7M (660k).
+- **Reasoning levels on every entry**, up to `max`, and the server names the level in each turn.
+- **No Copilot credits**, but for the two models marked `_credit`, which the model contract had as
+  `disabled_by_billing` for a premium account.
+
+The proxy counts the agent's turns towards the account's turn budget as it counts the turns of the other two
+apps' agents, and would answer a throttled turn in the same way (a 429, `code: m365_throttled`). A throttle on
+PowerPoint's turns has not been seen: the bench and the probe ran with `M365_AVOID_THROTTLING=1`. The daily
+number of `chat` turns that a non-premium account has is another limit: 16 of the agent's turns left that
+number as it was. With the day's `chat` turns used up, when the `chat` backend answers with a 429
+(`code: daily_turn_quota_exhausted`), the agent answered 3 turns of 3.
+
+| ID in `/v1/models` | entry of PowerPoint's picker | `context_window` | what a premium account's model contract names for it |
+|---|---|---|---|
+| `auto(ppt)` | Auto | 650,000 | no entry: the contract isn't asked about `Auto` |
+| `claude-sonnet-5.5(ppt)` | Sonnet 5.5 | 650,000 | 80 turns a day |
+| `claude-sonnet-5.6(ppt)` | Sonnet 5.6 | 650,000 | nothing |
+| `claude-opus-5.5(ppt)` | Opus 5.5 | 650,000 | 40 turns a day |
+| `gpt-6.2-sol(ppt)` | GPT-6.2 Sol | 850,000 | nothing |
+| `gpt-6.2-astra(ppt)_credit`, `gpt-6.3-astra(ppt)_credit` | none: two entries of the configuration that the pane received, not offered by the picker | 1,000,000 (not measured) | Copilot credits: `disabled_by_billing` |
+
+As with the other backends, only the parentheses route, and a `(ppt)` ID doesn't name its window.
+The name in the parentheses is `ppt`: `(powerpoint)` names no backend, and an ID with it, such as
+`claude-opus-5.5(powerpoint)`, goes to the `chat` backend as it is, also when `M365_DEFAULT_BACKEND` is set.
+`context_window` is the size, in tokens, of the longest turn that the entry was seen to answer as the proxy
+sends it, rounded down. Codex gets the window of the model's family from the proxy, 375,000 tokens for
+`auto(ppt)` and the Claude models and 650,000 for the GPT ones. Set the same windows for another client.
+The picker is the one that a premium account had on 2026-12-27. Any other ID before `(ppt)` is sent to the
+agent as it is. On a premium account the agent answered a made-up ID at the level `medium`, and 24 other
+IDs in the same way, so a name of the `chat` backend that the table lacks can be expected to get an
+answer; no such name was tried. `Opus5`, `Opus48`, `Opus47` and `Sonnet5` were served as the Opus 5.5 entry
+is, `Gpt61Sol`, `Gpt6Sol`, `Gpt56`, `Gpt55` and `Gpt5` as the GPT-6.2 Sol entry is, and a turn on each of
+`Gpt62Astra`, `Fable52` and `Fable5` ended in an error. With `Opus55(ppt)` and `Opus56(ppt)` the proxy sends
+two IDs that the picker doesn't offer and that the server knows: turns on them ran at the level sent. The
+model contract named 40 turns a day for each, as it did for every other ID with "Opus" in its name that it was
+asked about. What answers `Opus56` isn't established ([hypotheses §85 F263](docs/hypotheses.md)).
+
+- **The server names the ID that it serves a turn with.** Each turn's outputs name that ID and the level that
+  the turn ran at, and the proxy gives both as `usage.x_m365_content_origin` (`PowerPoint/Sonnet55@medium`).
+  On a premium account `auto(ppt)` was served as `Sonnet55` without a level and at `medium` and `high`, and as
+  `Opus55Med` at `low`, `xhigh` and `max`. On a non-premium account it was served as `Gpt62Sol`.
+- **Tool calling works as on Word's backend**: the same fenced format and the same framing, `relay_answer`
+  (`relay` for a client without a shell tool), which `M365_FRAMING_VARIANT` replaces, so leave that variable
+  out of a proxy that serves `(ppt)` models. **The proxy sends every PowerPoint entry without the pane's
+  Chat mode** ("Chat only"). In that mode GPT-6.2 Sol answered a client's requests with sentences such as "I
+  can help with PowerPoint here, but I can’t inspect, fix, or verify your local Python project from this
+  chat", and solved 14 of 18 bench tasks and pi runs on a non-premium account, against 36 of 37 without it.
+  Without the mode that model can take a message that carries only a tool's output for one without a
+  request, and answer it with a remark such as "No PowerPoint edit was specified, so I left the presentation
+  unchanged. Please specify which slide to edit and what to change.": a remark came for 20 of 44 such
+  messages of the bench and for 8 of 15 of real pi. So on this backend the proxy ends such a message with a
+  question ("That's the result. What's the next step, or is the task complete?"), and in a request with tools
+  it asks once more when the reply is the remark nevertheless (`M365_NO_CONFAB_RETRY=1` turns that off, with
+  the proxy's other forcing retries). With the question the remark came for none of 49 such messages of the
+  bench and for 2 of 35 of real pi; 22 of the 49 and 24 of the 35 are of the runs with the retries on, which
+  sent 3 forcing retries (below the table). A conversation's first message that has the task alone gets no
+  question: the remark came for 10 of 237 of these, over all runs on that model without the mode, with and
+  without the question after an output and with the retries on and off. The table has what the entries solved
+  as the proxy sends them (2026-12-29, `M365_NO_CONFAB_RETRY=1`, [hypotheses §85 F266](docs/hypotheses.md)):
+
+  | model | bench tasks solved, premium account | the same, non-premium account | `fix-bug` in real pi, premium account | the same, non-premium account |
+  |---|---|---|---|---|
+  | `auto(ppt)` | 5 of 5 | 9 of 10 | 1 of 1 | 2 of 3 |
+  | `claude-sonnet-5.5(ppt)` | 5 of 5 | not served | 1 of 1 | not served |
+  | `claude-sonnet-5.6(ppt)` | 5 of 5 | not served | 1 of 1 | not served |
+  | `claude-opus-5.5(ppt)` | 5 of 5 | not served | 1 of 1 | not served |
+  | `gpt-6.2-sol(ppt)` | 5 of 5 | 10 of 10 | 1 of 1 | 2 of 3 |
+
+  The three runs that weren't solved, all on a non-premium account, each ended with that remark: one bench
+  task (`count-lines`) and one pi run on the conversation's first message, and one pi run after its first tool
+  output. With the retries on, as a proxy runs by default, `auto(ppt)` and `gpt-6.2-sol(ppt)` solved 20 of 20
+  tasks and 12 pi runs of 12 on a non-premium account, with 3 forcing retries, each for a remark and each
+  answered, and on a premium account `claude-sonnet-5.6(ppt)` and `auto(ppt)` solved 5 of 5 tasks and 2 pi
+  runs of 2 each without one. Claude Code solved a one-line fix on `claude-sonnet-5.6(ppt)` and on
+  `auto(ppt)`, and Codex on `auto(ppt)` and on `gpt-6.2-sol(ppt)`, in 3 turns each (a premium account).
+- **The agent reads the blank presentation on every turn**, and a model may mention it ("I didn't add it to a
+  slide, since you only asked for the poem"). The proxy sends the presentation as read-only, and the agent
+  only tells the model so. Asked for a table, `claude-sonnet-5.6(ppt)` wrote it in the reply after an
+  explanation ("This presentation is open as read-only, so I haven't added the table to your slide. Here it
+  is:"), and so did `gpt-6.2-sol(ppt)` ("I can’t insert the table into the read-only presentation, but here
+  it is:"). `auto(ppt)`, served as `Sonnet55`, first changed the agent's copy of the presentation and then
+  wrote the table, in 49 s (`claude-sonnet-5.6(ppt)` took 14 s). The proxy applies no change that the agent
+  sends, and the agent kept none: sent as editable, the presentation got a second slide in one turn ("Added
+  “Hello” as slide 2"), and in the next turn the agent counted one slide.
+- **The agent may ask you a question in place of a reply.** "Create a three-slide presentation about solar
+  power." was answered with "Choose a design style for your deck" and three options, as data for PowerPoint's
+  pane to show. The proxy gives the question and its options as the reply's text. What the agent does with an
+  answer in the next message wasn't tried.
+- **The agent may search the web**: the proxy leaves the agent's web search on, as on the `word` and `excel`
+  backends.
+- **`reasoning_effort`** goes to the agent as the turn's level, and the server names the level that the turn
+  ran at. Each turn sent at a level from `low` to `max` ran at it: `low`, `xhigh` and `max` on the picker's
+  five entries, `medium` and `high` on `auto(ppt)`, `claude-sonnet-5.6(ppt)` and `gpt-6.2-sol(ppt)`. A turn
+  sent at `none` runs at the entry's own level (`high` for Sonnet 5.5 and GPT-6.2 Sol, `medium` for Opus 5.5,
+  `low` for Sonnet 5.6), so the proxy sends `none` as `low` on these four entries. At `max` a request for the
+  number and the sum of the primes between 2000 and 2400 took 133 s on `claude-opus-5.5(ppt)`, 170 s on
+  `claude-sonnet-5.5(ppt)` and 57 s on `claude-sonnet-5.6(ppt)`, and each reply had both right; the 8-house
+  logic puzzle at `max`, streamed through the proxy, was answered on `claude-opus-5.5(ppt)` in 1 run of 1,
+  after 316 s, with the proxy's limit of 3 hours without any output. No time limit of the proxy depends on the
+  level: a turn on this backend, like a turn on the `word` or `excel` backend, is given up after 3 hours
+  without any output, the proxy keeps the session's connection open while a turn runs, and a streamed chat
+  completion gets an empty chunk every 15 s meanwhile. Give a client that has its own timeout a long one
+  (Codex: `stream_idle_timeout_ms`).
+- **Streaming.** A reply comes at the end of its turn, not while it is being written. `gpt-6.2-sol(ppt)` sends
+  it in many pieces, but the last piece came 0.03 s after the first in the median turn and 0.74 s after it at
+  most: a reply of 28,892 characters took 80.9 s, and its 62 pieces came in the last 0.1 s. On a premium
+  account the reply on a Claude entry or on `auto(ppt)` came whole in 93% of the turns, and in up to 219
+  pieces in the others. The agent's one-line summaries of the model's reasoning come as `reasoning_content`;
+  the phrases that the pane shows while it waits ("Mapping it out") come from the server, not from the model,
+  and are left out.
+- **The agent keeps a conversation in the session that it began in**, and nowhere else: a turn on another
+  session, under the same conversation ID, had nothing of it. So the proxy keeps the connection of a
+  conversation's session open for 60 minutes after its last turn (10 minutes on the `word` and `excel`
+  backends). Two conversations were answered with what their first turns had said, one 30 and one 60 minutes
+  later; the service ended the session of a third one 78 minutes after its only turn. That session was
+  one of 13 that the service ended between 00:11 and 01:53 UTC on 2026-12-29 while a proxy or the probe
+  was keeping them without a turn, on both kinds of account, and the 12 others had been without a turn for
+  1 to 7 minutes. A conversation is lost when the 60 minutes are over, when its session is about a day
+  old, when the service has ended the session, and when the proxy can't connect to the session again after
+  its socket has closed (three tries, 1 s and then 2 s apart, while no turn goes on). In place of the next
+  turn the proxy then sends the conversation's whole history in a new conversation. When the agent hasn't
+  begun a turn 60 s after it was sent (1.7% of the signals that carried a turn), the proxy sends a
+  conversation's first turn again on a new session, once; the conversation of a later turn is then lost
+  too, and its whole history goes in a new conversation. When a conversation is lost twice in one request,
+  the request gets a 502 (`code: conversation_lost`), or, when part of the reply has already been
+  streamed, that reply without an error; the same request sent again is answered in a new conversation.
+- **Every conversation is a chat in your Copilot history** until the proxy deletes it, 5 seconds after its
+  last turn, as on Word's backend. `M365_SAVE_HISTORY=1` keeps the chats. A chat of the proxy is stored under
+  its own reference (`PPTAgentV2-<64 hex digits>`), so PowerPoint's pane lists it for none of your
+  presentations.
+- **What the model contract says of the two allowances** is in the `/v1/chat/completions` responses of a model
+  that has one (in a streamed response with `stream_options.include_usage`), once the contract has answered,
+  as `usage.x_m365_powerpoint_sonnet55_daily_remaining` and `usage.x_m365_powerpoint_opus55_daily_remaining`,
+  and `node scripts/metering.mjs --contracts-only` prints it without a turn.
+- **A used-up allowance is a 429**, and a credit-billed entry that the account can't pay for a 403
+  (`code: credits_unavailable`), as on Word's backend: when the server refuses the turn for that reason, or
+  when the contract marks the entry as used up (`disabled_by_usage`) or as one that the account can't pay for
+  (`disabled_by_billing`). The 429 has not been seen on PowerPoint's agent, whose counts didn't move. The 403
+  was seen on a premium account whose contract had the entry as `disabled_by_billing`: a request on
+  `gpt-6.2-astra(ppt)_credit` got it after 7.5 s. The request's first turn, sent before the contract had
+  answered, ended `error_internal_error` 2.1 s after its signal, and the proxy didn't send the second try,
+  because of the contract's entry (2026-12-29). What the two entries billed by credits answer on an account
+  that can pay with them isn't known ([hypotheses §85 H85d](docs/hypotheses.md)).
+- **A turn longer than the model reads fails**: the Claude entries and `auto(ppt)` ended a turn of 1.8M
+  characters with the agent's `error_llm_prompt_too_long`, `gpt-6.2-sol(ppt)` one of 2.4M with
+  `error_container_session_execution_error`, and AugLoop refused the message of a turn of 3.0M (`413 payload
+  too large`). The proxy answers each with a 400 `context_length_exceeded`.
+- Images and files aren't passed on.
+
+In shells, quote the IDs: `pi --model "m365/claude-sonnet-5.6(ppt)"`.
+Protocol details: [API doc §15](docs/m365-copilot-api.md); measurements: [hypotheses §85](docs/hypotheses.md).
+
 ## Image generation
 
 M365 Copilot generates images through a built-in server-side tool, and the core
@@ -1545,14 +1735,14 @@ grant demands a `client_secret` only Microsoft holds (`AADSTS7000218`). Both mea
 [§13](docs/hypotheses.md); don't spend probes re-deriving them.
 
 Tokens are acquired for these scopes, the last two only where `M365_BACKENDS` has their backends, and the
-last one only once a request goes to Word's or Excel's agent:
+last one only once a request goes to an Office app's agent:
 - `substrate.office.com/sydney/*` — For M365 Copilot chat
 - `api.powerplatform.com/.default` — For Copilot Studio agent management
 - `api.bap.microsoft.com/.default` — For environment discovery
 - `graph.microsoft.com/.default` — For the documents of a message, when it has some
 - `designerappservice.officeapps.live.com/.default` — For an image that M365 generated
 - `6ab48b67-cd74-4ad4-81af-5932984589be/access_as_user` — For the agent runtime (Cowork, Code)
-- `augloop.office.com/v2/.default` — For Word's and Excel's Copilot agents
+- `augloop.office.com/v2/.default` — For the Copilot agents of Word, Excel and PowerPoint
 
 On Windows, `M365_AUTH_MODE=wam` opts into the native Windows authentication broker
 instead of browser PKCE. It uses the same client ID and scopes, with no browser or
@@ -1587,7 +1777,7 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_LOG_MAX_BYTES` | The most debug-log history kept on disk: bytes, or a `KB`/`MB` suffix (`M365_LOG_MAX_BYTES=60MB`; default `50MB`, an unreadable value falls back to it). Once the file passes 1.6× the window, the oldest bytes are cut from its head, on a line boundary, and written back through a temporary file and an atomic rename. The file is never emptied or renamed away, because the turn budget replays that history. Windows refuses the rename while another process has the log open (a terminal tailing it); the cut is then written in place, and after a cut that fails the next waits for another tenth of the window. |
 | `M365_TRACE` | Set to `1` for full, untruncated debug logging (every WS frame/prompt/response) — implies `M365_DEBUG`. For reverse engineering. |
 | `M365_LOG_STDOUT` | Set to `1` to mirror debug lines to the proxy's stdout as well as the log file, so you can watch a run without tailing it in a second terminal. Needs `M365_DEBUG` or `M365_TRACE` — on its own it logs nothing. |
-| `M365_DUMP_FRAMES` | Set to `1` to write every WebSocket frame (both directions) to `~/.config/opencode-m365/frames/<requestId>.ndjson` (the frames of the `word` and `excel` backends go to `augloop-<sessionId>.ndjson` there, a file for each session, without tokens). For offline diffing of new M365 fields. |
+| `M365_DUMP_FRAMES` | Set to `1` to write every WebSocket frame (both directions) to `~/.config/opencode-m365/frames/<requestId>.ndjson` (the frames of the `word`, `excel` and `ppt` backends go to `augloop-<sessionId>.ndjson` there, a file for each session, without tokens). For offline diffing of new M365 fields. |
 | `M365_FRAME_DIR` | Frame dump directory, relative to `~/.config/opencode-m365/` (default `frames`; an absolute path is used as is). `M365_FRAME_DIR=my/frames` dumps to `~/.config/opencode-m365/my/frames/`. |
 | `M365_IMAGE_DIR` | Where images M365 draws on a tool turn are saved (default `m365-copilot-proxy-images` in the OS temp dir). Point it somewhere the client can read: under systemd's `PrivateTmp` the default is the service's own. The NixOS module sets it (`imageDir`). |
 | `M365_ALLOW_MULTI_TOOL` | Set to `1` to allow the model to emit multiple tool calls per turn (default: only the first is kept) |
@@ -1601,17 +1791,17 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_PROXY_KEY` / `M365_PROXY_KEY_FILE` | When set, every request except `GET /health` must send the key as `Authorization: Bearer <key>` or `x-api-key: <key>` (401 otherwise). pi and openclaw send their configured `apiKey` that way. The NixOS module's `apiKeyFile` sets the file variant. |
 | `M365_CORS_ORIGIN` | Comma-separated browser origins allowed to call the proxy, or `*` for any. Unset, no CORS headers are sent and any request with an `Origin` header gets a 403, which stops web pages (including DNS-rebinding ones) from driving your account. CLI clients send no `Origin` and are unaffected. |
 | `M365_MAX_REQUEST_BYTES` / `M365_REQUEST_BODY_TIMEOUT_MS` | Limits on a `POST` body (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`): the most bytes the proxy reads (default `33554432`, 32 MiB) and the most time it waits for all of it (default `30000` ms). A longer or slower body gets a 413 or 408; invalid UTF-8 or JSON gets a 400. |
-| `M365_CODEX_INSTRUCTIONS_FILE` / `M365_CODEX_CONTEXT_WINDOW` / `M365_CODEX_TOOL_MODE` / `M365_CODEX_SHELL_TYPE` / `M365_CODEX_APPLY_PATCH` | The Codex model catalog `/v1/models` serves to Codex (a `codex…` user-agent or `?client_version=`): a file whose text replaces the short brief every model gets as its instructions; one context window for every model (default 450,000 for Claude and 225,000 for the rest, capped by a Chat backend ID's measured window; a Cowork/Code ID's measured window; and for a Word or Excel backend ID the window of the model's family, at most the one measured for the model ([Word](#words-copilot-agent-as-a-backend-word), [Excel](#excels-copilot-agent-as-a-backend-excel))); and the entries' `tool_mode` (default `direct`), `shell_type` (default `shell_command`) and `apply_patch_tool_type` (default `freeform`). See [docs/claude-code-codex.md](docs/claude-code-codex.md). |
+| `M365_CODEX_INSTRUCTIONS_FILE` / `M365_CODEX_CONTEXT_WINDOW` / `M365_CODEX_TOOL_MODE` / `M365_CODEX_SHELL_TYPE` / `M365_CODEX_APPLY_PATCH` | The Codex model catalog `/v1/models` serves to Codex (a `codex…` user-agent or `?client_version=`): a file whose text replaces the short brief every model gets as its instructions; one context window for every model (default 450,000 for Claude and 225,000 for the rest, capped by a Chat backend ID's measured window; a Cowork/Code ID's measured window; and for an ID of the `word`, `excel` or `ppt` backend the window of the model's family, at most the one measured for the model ([Word](#words-copilot-agent-as-a-backend-word), [Excel](#excels-copilot-agent-as-a-backend-excel), [PowerPoint](#powerpoints-copilot-agent-as-a-backend-ppt))); and the entries' `tool_mode` (default `direct`), `shell_type` (default `shell_command`) and `apply_patch_tool_type` (default `freeform`). See [docs/claude-code-codex.md](docs/claude-code-codex.md). |
 | `M365_HARNESS_PROMPT` | For Claude Code and Codex user-agents only: `off` (default) sends their prompts as they are; `clean` drops what M365's models read as an injection — Anthropic's billing header, the "You are Claude Code / a Claude agent, built on Anthropic's Claude Agent SDK / a coding agent running in the Codex CLI" lines, and `<system-reminder>` blocks (model ID, token budget, git attribution; the environment and date ones are unwrapped); `lean` also cuts each tool description to ~700 characters. Sonnet 5 in Claude Code went from 0/3 to 3/3 with `lean` ([docs/claude-code-codex.md](docs/claude-code-codex.md), [hypotheses §39](docs/hypotheses.md)). |
 | `M365_INJECT_REPLY_TOOL` | Set to `1` to add a synthetic `reply` tool to the tools that the prompt shows (the `reply_tool` framing variant does the same). A model that uses it writes a prose answer in a ```` ```reply ```` block, and the proxy passes the block's text on as the assistant's text, with the text beside the block and the code blocks inside it. The calls are read in the rest of the reply, so an example inside a block that the model closed is not run. Where a tool block could be a call or a part of a block's text (a block that never closed, a bare ```` ``` ```` line after the call, or a sample between bare ```` ``` ```` lines inside a block), the proxy asks the model once, as for a tool block that it can't read (`M365_NO_FENCE_RETRY`), which costs an upstream turn; with that re-ask off it reads the reply as without the option. A reply with more than 64 ```` ```reply ```` opening lines is read as without the option too. The text of a block before a tool call is the text beside that call (`content`), by the rules for that text without the option: the full text before the call, including code examples. Nothing is added to a request without tools, and a request's own tool named `reply`, in any letter case, stays that request's. Adds one tool to the prompt (watch the Disengaged threshold). With the fenced format, `claude-sonnet` wrote 52 of 53 prose answers in the block, `claude-opus-4.8` 23 of 23 and `gpt-5.5-think-deeper` 1 of 12 (Dec 1–2 2026, [hypotheses §69](docs/hypotheses.md)). The 5/5 of [§1.1](docs/hypotheses.md) was measured on June 9 2026 with the JSON format. |
-| `M365_NO_CONFAB_RETRY` / `M365_CONFAB_RETRIES` | M365's chat model sometimes produces prose instead of a tool call when it should act — either confabulating an inability ("I can't access the files, please paste them") **or** claiming a completion it never did ("I've replaced the README", with no tool call). By default the proxy detects both and re-prompts forcefully **in the same conversation** (`M365_CONFAB_RETRIES`, default `1`) to force a real action. Set `M365_NO_CONFAB_RETRY=1` to disable. |
+| `M365_NO_CONFAB_RETRY` / `M365_CONFAB_RETRIES` | M365's chat model sometimes produces prose instead of a tool call when it should act — either confabulating an inability ("I can't access the files, please paste them") **or** claiming a completion it never did ("I've replaced the README", with no tool call). By default the proxy detects both and re-prompts forcefully **in the same conversation** (`M365_CONFAB_RETRIES`, default `1`) to force a real action. On the `ppt` backend the same retry asks once more when the reply is the agent's remark that no change to the presentation was asked for ([details](#powerpoints-copilot-agent-as-a-backend-ppt)). Set `M365_NO_CONFAB_RETRY=1` to disable. |
 | `M365_NO_FENCE_RETRY` | When a tool turn has a tool block the parser can't read (a fence that never closed, an edit without its markers, a tool block inside another block that never closed, other than a Markdown document), the proxy asks once, in the same conversation, saying what was wrong and that the model may reply without it. That costs an upstream turn, and the forcing retry above is skipped after it. If the answer has no call, the client gets the first reply and none of the answer's chain of thought, as it would have without the re-ask: that answer replies to the proxy's note, which the user never saw ([hypotheses §68](docs/hypotheses.md)). With `M365_INJECT_REPLY_TOOL=1` the proxy asks the same way about a tool block that could be a call or a part of a ```` ```reply ```` block's text ([hypotheses §69](docs/hypotheses.md)). Set `M365_NO_FENCE_RETRY=1` to disable ([hypotheses §51](docs/hypotheses.md)). |
 | `M365_NO_BACKOFF` (alias `M365_NO_AUTO_REAUTH`) | Set to `1` to disable degradation backoff. By default, when empty/throttled responses span several **distinct conversations** in a short window (the thread-rate-throttle signature, [F13](docs/hypotheses.md)), the proxy **paces subsequent turns** (a jittered delay before the first turn of each request, also in a conversation that exists already), so that fewer turns are refused until the throttle ends. This replaced the old auto-reauth: a fresh login does **not** clear this throttle (it's `oid`-keyed — [§11 H-R1](docs/hypotheses.md)) and raised our detection profile. A single long pi thread never trips the trigger. |
 | `M365_BACKOFF_THRESHOLD` / `M365_BACKOFF_WINDOW_MS` / `M365_BACKOFF_BASE_MS` / `M365_BACKOFF_MAX_MS` | Tune backoff: distinct-conversation empties to trigger (default `3`), the window they must fall in (default `120000`), the initial pacing window (default `90000`), and its escalation cap (default `600000`). |
-| `M365_AVOID_THROTTLING` | Set to `1` to keep the account clear of M365's `PerUserThrottled` throttle. A long pi session or a bench sweep trips it by running the account's turn budget dry (~100 turns, refilled at ~1.6 a minute, [hypotheses §24 F58](docs/hypotheses.md)), and it then refuses every turn for about an hour. The turns of Word's Copilot agent (the `word` backend) take from the same budget and are refused with Chat's ([§78 F238](docs/hypotheses.md)). The proxy counts the turns of Excel's agent (the `excel` backend) on that budget too; a throttle on those has not been seen ([§82](docs/hypotheses.md)). With this set, the proxy waits before each upstream turn until the budget holds that turn plus a reserve of 20. A streamed request waits on its keepalive chunks, so pi doesn't time out, and the session runs at ~1.6 turns a minute once the budget is low. After a throttled turn the proxy holds new turns for 75 minutes and answers them with a 429 (`m365_throttle_hold`, with `Retry-After`) instead of sending them, because M365 refuses every turn until the throttle ends. The budget is read from the debug logs under `~/.config/opencode-m365`, so with `M365_DEBUG=1` it also counts the bench's and other proxies' turns and survives a restart. Without it, only this process's turns since it started count. The bench uses the same variable ([scripts/bench/README.md](scripts/bench/README.md)). Off by default. [Hypotheses §37](docs/hypotheses.md). |
+| `M365_AVOID_THROTTLING` | Set to `1` to keep the account clear of M365's `PerUserThrottled` throttle. A long pi session or a bench sweep trips it by running the account's turn budget dry (~100 turns, refilled at ~1.6 a minute, [hypotheses §24 F58](docs/hypotheses.md)), and it then refuses every turn for about an hour. The turns of Word's Copilot agent (the `word` backend) take from the same budget and are refused with Chat's ([§78 F238](docs/hypotheses.md)). The proxy counts the turns of Excel's agent and of PowerPoint's agent (the `excel` and `ppt` backends) on that budget too; a throttle on those has not been seen ([§82, §85](docs/hypotheses.md)). With this set, the proxy waits before each upstream turn until the budget holds that turn plus a reserve of 20. A streamed request waits on its keepalive chunks, so pi doesn't time out, and the session runs at ~1.6 turns a minute once the budget is low. After a throttled turn the proxy holds new turns for 75 minutes and answers them with a 429 (`m365_throttle_hold`, with `Retry-After`) instead of sending them, because M365 refuses every turn until the throttle ends. The budget is read from the debug logs under `~/.config/opencode-m365`, so with `M365_DEBUG=1` it also counts the bench's and other proxies' turns and survives a restart. Without it, only this process's turns since it started count. The bench uses the same variable ([scripts/bench/README.md](scripts/bench/README.md)). Off by default. [Hypotheses §37](docs/hypotheses.md). |
 | `M365_BUDGET_MAX_WAIT_MIN` | The longest `M365_AVOID_THROTTLING` holds a streamed request (default `15`, enough to refill an empty budget). A longer wait, usually a throttle hold, gets the 429 instead. A request that isn't streamed waits at most 2 minutes, since it sends nothing until the answer and clients give up on it after 5. Both limits count the time a request spends behind others waiting their turn. A larger value (e.g. `90`) lets a streamed request sit out a throttle hold instead of failing: pi has no time limit on a stream that keeps sending data. |
 | `M365_BUDGET_CAPACITY` / `M365_BUDGET_REFILL` / `M365_BUDGET_RESERVE` / `M365_BUDGET_HOLD_MIN` / `M365_BUDGET_LOGS` | Tune `M365_AVOID_THROTTLING`'s budget model: its size (default `100` turns), refill rate (`1.6` a minute), the reserve kept back (`20`), the hold after a throttled turn (`75` minutes), and more log files or directories to read (`:`-separated). |
-| `M365_BROWSER_PROFILE` / `M365_LOGIN_UA` | Override the persistent browser-profile dir and the login User-Agent used for browser authentication (**Playwright only**; the Selenium path never uses a profile). The persistent profile keeps AAD SSO/device cookies so repeat logins are silent and look like a familiar device ([§11 H-R3](docs/hypotheses.md)). A sign-in with a device certificate needs a macOS or Windows `M365_LOGIN_UA` (step 2, *If sign-in asks for a client certificate*). The connection for the `(word)` and `(excel)` models sends the same `User-Agent`. |
+| `M365_BROWSER_PROFILE` / `M365_LOGIN_UA` | Override the persistent browser-profile dir and the login User-Agent used for browser authentication (**Playwright only**; the Selenium path never uses a profile). The persistent profile keeps AAD SSO/device cookies so repeat logins are silent and look like a familiar device ([§11 H-R3](docs/hypotheses.md)). A sign-in with a device certificate needs a macOS or Windows `M365_LOGIN_UA` (step 2, *If sign-in asks for a client certificate*). The WebSocket connections for the `(word)`, `(excel)` and `(ppt)` models send the same `User-Agent`; the proxy's HTTPS requests for those models (a chat's deletion, and the upload of the blank presentation for `(ppt)`) send the `User-Agent` that Node sets (`node`). |
 | `M365_BROWSER_PROVIDER` | Browser driver for automated and interactive login: `playwright` (default) or `selenium`. Selenium requires a reachable Grid and `selenium-webdriver` installed next to the built `.output` (the proxy keeps it external to avoid shipping selenium-manager binaries for every platform). |
 | `M365_SELENIUM_URL` | Selenium WebDriver/Grid endpoint (default `http://localhost:4444`); used only with `M365_BROWSER_PROVIDER=selenium`. |
 | `M365_SELENIUM_BROWSER` | Browser name requested from Selenium Grid (default `chrome`). Only `chrome` is supported — the code capture reads Chrome performance logs. |
@@ -1629,11 +1819,11 @@ The on/off variables are the ones described below as "Set to `1` …", and
 | `M365_SCENARIO` / `M365_LICENSE_TYPE` | Override the entitlement the WebSocket is opened under (defaults: `OfficeWebIncludedCopilot` / `Starter`, switching to `OfficeWebPaidCopilot` / `Premium` for the entitlement-gated or scenario-split models — `claude-opus`, `gpt-6-think-deeper`, `gpt-6-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `claude-sonnet-5`, `claude-sonnet-5.5`, `claude-sonnet-5.6`, `claude-auto`, `gpt-6.2` and `gpt-6.3-astra`; `claude-opus-4.8` and `gpt-6.1-sol` stay on the included one). `scenario` is what gates the model list (and picks Sonnet 4.6 vs the paid Sonnet, 5.5 or 5.6 by account, for the `Claude_Sonnet` tone, Sonnet 4.6 vs 5 for `Claude_Sonnet_5`, Opus 4.8 vs 5.5 for `Claude_Opus`, the 2026 models vs downgraded models for `Gpt_62_Chat`, `Gpt_62_Sol_Reasoning` and `Gpt_62_Astra_Reasoning`, and the reasoning model vs non-reasoning model for `Gpt_63_Astra_Reasoning` on credit-billed accounts); `licenseType` is sent with it and unlocks nothing by itself. Forcing the paid scenario on `gpt-6.1-sol` spends its separate GPT-6.1 Sol allowance (40 turns a day, 75 a week), which the proxy doesn't track. |
 | `M365_WORK_IQ` | `0` (or `false`/`off`/`no`) sends StreamHub turns as the web client does with its Work IQ switch off: under `OfficeWebPaidCopilot` (unless `M365_SCENARIO` says otherwise) and without the built-in BizChat entry (`bizchat-as-gpt-scenario`). On by default, the client's default too: M365 then searches your work files (OneDrive, SharePoint) on its own and answers from them, other people's documents included, alongside what the harness reads locally. With it off GPT-6.2 Sol and Sonnet 5 used the harness's shell instead (3 of 3 probes). Premium accounts only (the paid scenario serves a non-premium one nothing), and the paid scenario may spend a metered model's allowance (GPT-6.1 Sol's, as above), which isn't measured ([hypotheses §64 F182](docs/hypotheses.md)). |
 | `M365_TRANSPORT` | `streamhub` sends every model of the `chat` backend over StreamHub, the new web client's WebSocket (`copilot.cloud.microsoft`), under its `officeweb` scenario and without the tool agent; unset, every model uses Chathub. It doesn't apply to `claude-auto`, which is always sent over StreamHub, under the paid scenario. For accounts whose Chathub refuses GPT-6 (`InputTokenLimitExceeded` on any prompt). Under it the scenario no longer picks between models: `claude-sonnet` is Sonnet 5.5 there. A non-premium account needs `M365_SCENARIO=OfficeWebIncludedCopilot` with it: `officeweb` gives it no answer on any model (the proxy returns a 502 `scenario_not_served` that names this setting), and the included scenario serves it no more models than Chathub does. See [StreamHub](#streamhub-the-new-web-clients-transport). |
-| `M365_BACKENDS` | Comma list of the backends whose models `/v1/models` lists and requests may name: `chat`, `cowork`, `code`, `word`, `excel` (default: all five). Cowork and Code run on Copilot's agent runtime and **charge every turn to your Copilot credits**; `word` is the Copilot agent of Word for the web, whose metered models count a premium account's turns on Word's own allowances, and which answers a non-premium account on Claude and GPT-6.x models that Chat refuses it; `excel` is the Copilot agent of Excel for the web, which does the same with its own picker and allowances. `M365_BACKENDS=chat` keeps a proxy off them, and a request naming one that isn't listed then gets a 400. Chat requests are always served. See [Backends](#backends-chat-cowork-and-code). |
-| `M365_DEFAULT_BACKEND` | Where a model ID without a `(backend)` goes when that backend is in `M365_BACKENDS` and serves the model (default `chat`). `cowork` moves `claude-sonnet-5.6` and the other runtime models there, and `word` every model that backend lists: `claude-opus-5.5`, `claude-opus-5` (on Chat another name of Opus 5.5), `claude-opus-4.8`, `claude-sonnet-5.5`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-5.6`, `gpt-5.5`, `auto`, and the three billed by Copilot credits (`claude-fable-5.2`, `gpt-6.2-astra`, `gpt-6.3-astra`); and `excel` every model that one lists: `claude-opus-5.5`, `claude-opus-5`, `claude-sonnet-5.5`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-5.6`, `gpt-5.5`, `auto`, and the two billed by Copilot credits (`claude-fable-5.1`, `claude-fable-5.2`). Every other ID stays on Chat. |
+| `M365_BACKENDS` | Comma list of the backends whose models `/v1/models` lists and requests may name: `chat`, `cowork`, `code`, `word`, `excel`, `ppt` (default: all six). Cowork and Code run on Copilot's agent runtime and **charge every turn to your Copilot credits**; `word` is the Copilot agent of Word for the web, whose metered models count a premium account's turns on Word's own allowances, and which answers a non-premium account on Claude and GPT-6.x models that Chat refuses it; `excel` is the Copilot agent of Excel for the web, which does the same with its own picker and allowances; `ppt` is the Copilot agent of PowerPoint for the web, which has Sonnet 5.6 for a premium account and serves each turn of a non-premium account as `Gpt62Sol`, the ID of its GPT-6.2 Sol entry. `M365_BACKENDS=chat` keeps a proxy off them, and a request naming one that isn't listed then gets a 400. Chat requests are always served. See [Backends](#backends-chat-cowork-and-code). |
+| `M365_DEFAULT_BACKEND` | Where a model ID without a `(backend)` goes when that backend is in `M365_BACKENDS` and serves the model (default `chat`). `cowork` moves `claude-sonnet-5.6` and the other runtime models there, and `word` every model that backend lists: `claude-opus-5.5`, `claude-opus-5` (on Chat another name of Opus 5.5), `claude-opus-4.8`, `claude-sonnet-5.5`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-5.6`, `gpt-5.5`, `auto`, and the three billed by Copilot credits (`claude-fable-5.2`, `gpt-6.2-astra`, `gpt-6.3-astra`); and `excel` every model that one lists: `claude-opus-5.5`, `claude-opus-5`, `claude-sonnet-5.5`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-5.6`, `gpt-5.5`, `auto`, and the two billed by Copilot credits (`claude-fable-5.1`, `claude-fable-5.2`); and `ppt` every model that one lists: `claude-sonnet-5.5`, `claude-sonnet-5.6`, `claude-opus-5.5`, `gpt-6.2-sol`, `auto`, and the two billed by Copilot credits (`gpt-6.2-astra`, `gpt-6.3-astra`). Every other ID stays on Chat. |
 | `M365_AETHER_ENDPOINT` | The agent runtime's endpoint for `cowork` and `code`. Unset, the proxy asks the runtime's routing service once per process. |
-| `M365_AUGLOOP_URL` | The WebSocket endpoint of AugLoop, the service the `word` and `excel` backends' sessions open on (default `wss://augloop.svc.cloud.microsoft/`). |
-| `M365_CONVERSATION_TTL_HOURS` | How long the proxy keeps an idle conversation and continues it with only the new messages (default `24`). After that, the next request replays the whole history into a fresh M365 conversation. M365 keeps a conversation for at least 21 h ([hypotheses §46](docs/hypotheses.md)), and Word's agent for at least 44 h (§78); for Excel's agent that hasn't been measured (§82 H82g). |
+| `M365_AUGLOOP_URL` | The WebSocket endpoint of AugLoop, the service on which the sessions of the `word`, `excel` and `ppt` backends open (default `wss://augloop.svc.cloud.microsoft/`). |
+| `M365_CONVERSATION_TTL_HOURS` | How long the proxy keeps an idle conversation and continues it with only the new messages (default `24`). After that, the next request replays the whole history into a fresh M365 conversation. M365 keeps a conversation for at least 21 h ([hypotheses §46](docs/hypotheses.md)), and Word's agent for at least 44 h (§78); for Excel's agent that hasn't been measured (§82 H82g). PowerPoint's agent keeps a conversation only in the session that it began in, whose connection the proxy keeps open for 60 minutes after the last turn: a request that comes later sends the whole history (§85 F262). |
 | `M365_RUNTIME_CONVERSATION_TTL_MINUTES` | The same for Cowork and Code conversations, in minutes (default `30`; Chat's TTL under `M365_SAVE_HISTORY=1`). They show as tasks in the Copilot app until deleted, so the proxy drops and deletes one this long after its last request, checking every minute. See [Backends](#backends-chat-cowork-and-code). |
 | `M365_TURN_CHUNK_BYTES` | On the `chat` backend, the longest turn the proxy sends M365 whole, in UTF-8 bytes (default `400000`, at least `1024`; `0` sends every turn whole). M365 answers a turn of about 500k characters but doesn't keep it in the conversation, so a longer one goes up in parts: a replayed history as earlier-conversation parts the model acknowledges, then the request with the system prompt and tool framing; a long follow-up as numbered parts ([hypotheses §46, §47](docs/hypotheses.md)). |
 | `M365_MAX_TURN_PARTS` | On the `chat` backend, the most M365 turns a long turn may take, its parts and the answered one (default `12`, at least `2`). Each part is a turn on the account's turn budget and, on a metered model, a unit of its allowance. A request that needs more gets a 400 `context_length_exceeded`, so the client compacts. |
@@ -1712,7 +1902,10 @@ allowance. On the `excel` backend the field is
 (Opus 5), `sonnet55`, `gpt61sol` or `gpt62sol`: Excel's model contract has given
 a count of the day for each of its allowances, and none of a week, which would
 come as `x_m365_excel_<model>_weekly_remaining`. A non-premium account's
-responses have neither.
+responses have neither. On the `ppt` backend the field is
+`x_m365_powerpoint_<model>_daily_remaining`, where `<model>` is `opus55` or
+`sonnet55`, the two entries for which PowerPoint's model contract names a count
+of the day on a premium account.
 
 The responses of `/v1/messages` and `/v1/responses` carry the token counts, and none
 of the `x_m365_…` fields.
@@ -1732,7 +1925,7 @@ All stored in `~/.config/opencode-m365/`:
 | `agent-id.json` | Cached Copilot Studio agent ID |
 | `debug.log` | Debug log (when `M365_DEBUG=1`; renamed by `M365_LOG_FILE`) |
 | `frames/` | WebSocket frame dumps (when `M365_DUMP_FRAMES=1`; moved by `M365_FRAME_DIR`) |
-| `runtime-conversations/`, `office-agent-chats/` | One file per running proxy: the Cowork and Code conversations, and the chats of the `(word)` and `(excel)` models, that it has still to delete |
+| `runtime-conversations/`, `office-agent-chats/` | One file per running proxy: the Cowork and Code conversations, and the chats of the `(word)`, `(excel)` and `(ppt)` models, that it has still to delete |
 
 ## Development
 
@@ -1754,6 +1947,7 @@ pnpm run test:live    # Run live integration tests against M365
 - `claude-sonnet-5.6` and `claude-sonnet-5.5` (the paid Sonnet, 5.6 or 5.5 by account) need a paid/premium seat and share a priority-access quota of their own (80 turns a day, 150 a week), handled the same way (`M365_SONNET_FALLBACK_MODEL`). `claude-sonnet-5` needs the seat but has no quota. The other Claude models need the seat too (on Chat; [Word's](#words-copilot-agent-as-a-backend-word) and [Excel's](#excels-copilot-agent-as-a-backend-excel) agents answer a non-premium account as well)
 - On the `word` backend, the Claude entries, and on a premium account `auto(word)`, send a reply whole when it is complete instead of streaming it, it passes no images or files on, and each of its conversations is a chat in your Copilot history until the proxy deletes it ([details](#words-copilot-agent-as-a-backend-word))
 - On the `excel` backend, `claude-sonnet-5.5(excel)`, `claude-opus-5.5(excel)`, `claude-opus-5(excel)` and `auto(excel)` send a reply whole when it is complete instead of streaming it, it passes no images or files on, it reads and changes no workbook, and each of its conversations is a chat in your Copilot history until the proxy deletes it ([details](#excels-copilot-agent-as-a-backend-excel))
+- On the `ppt` backend each turn of a non-premium account is served as `Gpt62Sol`, the ID of the agent's GPT-6.2 Sol entry, every entry's reply comes at the end of its turn and not while it is being written, the backend passes no images or files on, it reads and changes no presentation of yours, the agent keeps a conversation only in the session that the proxy keeps open for that conversation, and each conversation is a chat in your Copilot history until the proxy deletes it ([details](#powerpoints-copilot-agent-as-a-backend-ppt))
 - Streaming: **tool-less** responses stream incrementally (deltas forwarded as they arrive). **Tool-calling** turns are still buffered server-side — the raw text has to be parsed for tool-call fences before it can be emitted — so those arrive as a single chunk at the end (with an immediate HTTP 200 + heartbeats so the client never times out waiting)
 - **M365 deletes `[word]:` from a reply's final text**, code blocks included, and not every time: `[regex]::Replace(` arrives as `:Replace(`, and a Python `def f(self) -> list[str]:` or `if row[col]:` loses the token and the line break after it. The proxy puts the text back from the streamed deltas where it has them; on Windows it asks for full dotted .NET type names (`[System.Text.RegularExpressions.Regex]::Replace`) and won't run a PowerShell command that still lost one. A short reply may come without deltas, so Python or JavaScript written that way can still arrive broken (usually as a syntax error the model then sees). See [hypotheses §40 F111](docs/hypotheses.md)
 - On the `chat` backend, a single reply is capped by M365 at roughly 11-12k characters; a longer file written in one go can end early (finish_reason `length` from 12,000 characters, `M365_OUTPUT_CHAR_CEILING`). pi 1.10 prints such an answer with "Response was truncated" on stderr, and `pi -p` exits 1, whether M365 cut the answer or not
