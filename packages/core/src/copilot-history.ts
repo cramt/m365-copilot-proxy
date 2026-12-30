@@ -155,8 +155,8 @@ export interface CopilotHistory {
   apps: Record<string, Json[]>;
   /**
    * The chats of every other client: they name no tone and are in none of the
-   * app lists that were given (PowerPoint's agent, `OutlookAuditLog`), in the
-   * list of every client's chats or in a list of saved chats.
+   * app lists that were given (`OutlookAuditLog`, an app whose list wasn't
+   * given), in the list of every client's chats or in a list of saved chats.
    */
   others: Json[];
 }

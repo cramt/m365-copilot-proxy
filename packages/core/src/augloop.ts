@@ -172,7 +172,7 @@ export interface AugLoopBlob {
 
 async function defaultToken(): Promise<string> {
   const token = await getTokenForScope([AUGLOOP_SCOPE]);
-  if (!token) throw new Error("No token for AugLoop, the service behind the Office apps' Copilot agents. Sign in again, or take the apps' backends (word, excel) out of M365_BACKENDS.");
+  if (!token) throw new Error("No token for AugLoop, the service behind the Office apps' Copilot agents. Sign in again, or take the apps' backends (word, excel, ppt) out of M365_BACKENDS.");
   return token;
 }
 

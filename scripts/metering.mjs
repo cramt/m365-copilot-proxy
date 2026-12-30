@@ -6,8 +6,8 @@
 // access). StreamHub turns carry no such map (API doc §13), so this script always uses Chathub. It
 // sends one turn, agent-less, on a tone that no model answers (`Grok_Auto`, core's METERING_ROUTE,
 // unless --tone names another). An Office app's pane asks a model contract what the account may use
-// (API doc §15), and the script asks the contracts of Word's agent and of Excel's agent as the proxy
-// does: without a turn. It prints these parts, a blank line apart:
+// (API doc §15), and the script asks the contracts of the agents of Word, Excel and PowerPoint as the
+// proxy does: without a turn. It prints these parts, a blank line apart:
 //
 // 1. Whose map it is (the token's `upn`), when it was read, and the turn it came from, with the
 //    service version the turn's result names:
@@ -34,16 +34,16 @@
 //        ClaudeOpusQueryDev      5
 //        DeepResearch          100
 //
-// 4. For Word, and then for Excel: when its model contract was asked, and a table of what the
-//    contract said of each model. A row has the proxy's ID for the model ("-" for an ID that the
+// 4. For Word, then for Excel, then for PowerPoint: when its model contract was asked, and a table of
+//    what the contract said of each model. A row has the proxy's ID for the model ("-" for an ID that the
 //    proxy has no model for), the ID that a turn on it sends, the contract's state for it with the
 //    reason of a restriction, its count where the contract has one (what is left, of how many, for
 //    which period), and the budget in METERED_BUDGETS that the proxy's table names for the model,
 //    with or without a count. Word's contract has the count of the one of an allowance's two periods
-//    that has fewer turns left (hypotheses §78 F239), and Excel's contract has given counts of a day
-//    only (§82 F250). The rows are the entries of the app's picker but `Auto`, for which the contract
-//    has no entry, and then one model of each allowance that no entry of the picker counts on and
-//    that the proxy has a model ID for:
+//    that has fewer turns left (hypotheses §78 F239), and the contracts of Excel and of PowerPoint
+//    have given counts of turns for a day only (§82 F250, §85 F265). The rows are the entries of the app's
+//    picker but `Auto`, for which the contract has no entry, and then one model of each allowance
+//    that no entry of the picker counts on and that the proxy has a model ID for:
 //
 //      Word's model contract, asked 2026-12-22T03:16:02.118Z
 //      Model                          ID                           State                                                      Left  Of  Period  Budget
@@ -84,11 +84,13 @@
 // 3 on a non-premium account all 61 of its, `TotalTurnUsageDaily` (its turns left today) among them
 // (2026-12-22, hypotheses §78 F237). The asks of the contracts run no model, and the account's throttle
 // didn't count the asks of Word's contract (§78 F239). There are three for Word and three for Excel, the
-// three asks of an app on one connection: a median of 2.5 s for the first one and of 0.8 s for each of the
-// other two, and 7.7 s at most (2026-12-27 and 28). The allowances of Excel's agent are in no map (§82
-// F250), and those of Word's agent are in both: the map has the two counts of each, and the contract the
-// one of the period with fewer turns left.
-// `node scripts/office-agent-probe.mjs [--app excel] --contract [<model>…]` prints a contract's answer
+// asks of an app on one connection: a median of 2.5 s for the first one and of 0.8 s for each of the other
+// two, and 7.7 s at most (2026-12-27 and 28). There is one for PowerPoint: the first ask on a connection of
+// `scripts/office-agent-probe.mjs --contract` took 1.4 to 2.0 s (11 asks on a premium account, 2026-12-28
+// and 29). The allowances of Excel's agent and of PowerPoint's agent are in no map (§82 F250, §85 F265), and
+// those of Word's agent are in both: the map has the two counts of each, and the contract the one of the
+// period with fewer turns left.
+// `node scripts/office-agent-probe.mjs [--app excel|ppt] --contract [<model>…]` prints a contract's answer
 // about other IDs.
 //
 // The turn's chat: M365 stores a chat for the turn (hypotheses §83 F258). While it asks the contracts,

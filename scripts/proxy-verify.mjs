@@ -46,7 +46,7 @@ console.log("[verify] auth OK");
 
 const app = createApp({ useAgent });
 
-/** Exit once the chat that a `(word)` or `(excel)` conversation leaves in Copilot history is deleted, 5 s after its last turn. */
+/** Exit once the chat that a `(word)`, `(excel)` or `(ppt)` conversation leaves in Copilot history is deleted, 5 s after its last turn. */
 async function leave(code) {
   await officeAgentChatDeletionsSettled();
   process.exit(code);

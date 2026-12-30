@@ -157,6 +157,8 @@ vi.mock("@m365-copilot/core", async (importActual) => {
         contentOrigin: `${this.app.name}/${model}`,
         conversationLost: next?.conversationLost ?? false,
       });
+      // Like the real session: a turn that ended unsent for its lost conversation has no result.
+      if (next?.conversationLost && next.unsent) Object.assign(stream, { result: null, turnState: "Failed" });
       // Like the real session: the lost conversation is known from the turn's first annotation, before the reply.
       if (next?.conversationLost) turn?.onConversationLost?.();
       const pieces = stream[Symbol.asyncIterator].bind(stream);
@@ -174,8 +176,13 @@ vi.mock("@m365-copilot/core", async (importActual) => {
   // The counts refuse a model once the app's contract has answered, which the fake session doesn't ask: a test says what they say.
   const officeAgentUsedUp: typeof actual.officeAgentUsedUp = (...args) => scripted.usedUp ?? actual.officeAgentUsedUp(...args);
   const officeAgentRefuses = () => scripted.refusedByContract === true;
-  return { ...actual, ModelSession: FakeModelSession, AetherSession: FakeAetherSession, OfficeAgentSession: FakeOfficeAgentSession, awaitTurnBudget, refreshOfficeAgentAllowance, officeAgentUsedUp, officeAgentRefuses };
+  // The debug log is off in the tests: keep the INFO lines that this package's modules give it.
+  const createLogger: typeof actual.createLogger = (component) => ({ ...actual.createLogger(component), info: (...args) => { logged.push(args.join(" ")); } });
+  return { ...actual, createLogger, ModelSession: FakeModelSession, AetherSession: FakeAetherSession, OfficeAgentSession: FakeOfficeAgentSession, awaitTurnBudget, refreshOfficeAgentAllowance, officeAgentUsedUp, officeAgentRefuses };
 });
+
+/** Every INFO line that this package's modules gave the debug log, in order. */
+const logged: string[] = [];
 
 /** The model of every request that had the counts of an Office app's allowance refreshed, in order. */
 const allowanceReads: string[] = [];
@@ -5183,6 +5190,745 @@ describe("Excel's agent as a backend (§82)", () => {
   });
 });
 
+describe("PowerPoint's agent as a backend (§85)", () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
+  const CALL = { fullText: "```bash\nls\n```" };
+  /** A turn that ended with the status that names no reason, which ended the GPT-6.2 Sol entry's turns of 2.4M and 2.6M characters. */
+  const FAILED = { fullText: "", result: { value: "InternalError", errorCode: "error_container_session_execution_error" }, turnState: "Failed" };
+  let pool = new SessionPool();
+  const ask = (model: string, extra: Record<string, unknown> = {}, content = `list files ${Math.random()}`) =>
+    handleChatCompletion(ChatCompletionRequest.parse({ model, tools, messages: [{ role: "system", content: "sys" }, { role: "user", content }], ...extra }), pool);
+
+  beforeEach(() => {
+    scripted.result = null;
+    scripted.queue = [];
+    scripted.texts = [];
+    officeAgentRuns.length = 0;
+    pool = new SessionPool();
+  });
+  afterEach(() => {
+    delete process.env.M365_BACKENDS;
+    resetPriorityAccessState();
+    scripted.queue = [];
+  });
+
+  it("refuses a (ppt) ID when M365_BACKENDS doesn't list ppt, without sending a turn", async () => {
+    process.env.M365_BACKENDS = "chat,word,excel";
+    const res = await ask("claude-opus-5.5(ppt)");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "model_backend_not_enabled", param: "model" });
+    expect(officeAgentRuns).toEqual([]);
+  });
+
+  it("runs a (ppt) ID on PowerPoint's agent: its model, the request's reasoning level, the ID echoed", async () => {
+    scripted.queue = [CALL];
+    const res = await ask("claude-opus-5.5(ppt)", { reasoning_effort: "high" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.model).toBe("claude-opus-5.5(ppt)");
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("bash");
+    expect(body.usage).toMatchObject({ x_m365_content_origin: "PowerPoint/claude-opus-5.5" });
+    expect(officeAgentRuns).toEqual([expect.objectContaining({ app: "ppt", model: "claude-opus-5.5", useAgent: false, turn: expect.objectContaining({ reasoningEffort: "high" }) })]);
+  });
+
+  it("reports what is known of PowerPoint's two allowances in usage, and nothing of the allowances of another app's agent", async () => {
+    scripted.queue = [{ ...CALL, metering: { ClaudeOpus55QueryDailyPowerPoint: 37, ClaudeSonnet55DailyPowerPoint: 63, ClaudeOpus55QueryDailyWord: 12, ClaudeOpus55QueryDailyExcel: 9 } }];
+    const { usage } = await (await ask("claude-opus-5.5(ppt)")).json();
+    // The contract has the count of the day, so the field of the week isn't there.
+    expect(usage).toMatchObject({ x_m365_powerpoint_opus55_daily_remaining: 37, x_m365_powerpoint_sonnet55_daily_remaining: 63 });
+    expect(usage.x_m365_powerpoint_opus55_weekly_remaining).toBeUndefined();
+    expect(usage.x_m365_word_opus55_daily_remaining).toBeUndefined();
+    expect(usage.x_m365_excel_opus55_daily_remaining).toBeUndefined();
+  });
+
+  it("keeps PowerPoint's conversations apart from the conversations of Excel's agent and of the `chat` backend that have the same opening", async () => {
+    const opening = [{ role: "system", content: "sys" }, { role: "user", content: `same opening ${Math.random()}` }];
+    // A client's second request: its history has the call of the first reply, and the call's result.
+    const second = [...opening, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] }, { role: "tool", tool_call_id: "c1", content: "a.txt" }];
+    const send = async (model: string, messages: unknown[]) => expect((await handleChatCompletion(ChatCompletionRequest.parse({ model, tools, messages }), pool)).status, model).toBe(200);
+    const models = ["gpt-6.2-sol(ppt)", "gpt-6.2-sol(excel)", "gpt-6.2-sol"];
+    scripted.queue = [CALL, CALL, CALL, CALL, CALL, CALL];
+    scripted.convs = [];
+    for (const model of models) await send(model, opening);
+    for (const model of models) await send(model, second);
+    // Three conversations, and each second request goes on in the conversation of its own backend, with what is new.
+    const [powerPoint, excel, chat] = scripted.convs;
+    expect(new Set([powerPoint, excel, chat]).size).toBe(3);
+    expect(scripted.convs.slice(3)).toEqual([powerPoint, excel, chat]);
+    expect(officeAgentRuns.map((r) => [r.app, r.conversation])).toEqual([["ppt", powerPoint], ["excel", excel], ["ppt", powerPoint], ["excel", excel]]);
+    expect(scripted.texts.slice(3).some((text) => text.includes("same opening"))).toBe(false);
+  });
+
+  it("sends the whole history in a new conversation when the turn of a later request ends unsent because the agent's session no longer has the conversation", async () => {
+    const content = `list files ${Math.random()}`;
+    // The client's second request: its history has the call of the first reply, and the call's result.
+    const second = [
+      { role: "system", content: "sys" }, { role: "user", content },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "a.txt" },
+    ];
+    scripted.queue = [CALL, { fullText: "", conversationLost: true, unsent: true }, { fullText: "Done." }];
+    expect((await ask("auto(ppt)", {}, content)).status).toBe(200);
+    const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "auto(ppt)", tools, messages: second }), pool);
+    expect(res.status).toBe(200);
+    expect((await res.json()).choices[0].message.content).toBe("Done.");
+    // The turn that ended unsent carried what was new, and the one after it the whole history, in another conversation.
+    expect(officeAgentRuns).toHaveLength(3);
+    expect(officeAgentRuns[1].text).toContain("a.txt");
+    expect(officeAgentRuns[1].text).not.toContain(content);
+    expect(officeAgentRuns[2].text).toContain(content);
+    expect(officeAgentRuns[2].text).toContain("a.txt");
+    expect(officeAgentRuns[2].conversation).not.toBe(officeAgentRuns[0].conversation);
+  });
+
+  it("ends the request with a 502 when the conversation is lost again at the turn that asks for a reply that came without text", async () => {
+    const content = `list files ${Math.random()}`;
+    const second = [
+      { role: "system", content: "sys" }, { role: "user", content },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "a.txt" },
+    ];
+    const lost = { fullText: "", conversationLost: true, unsent: true };
+    // The second request's turn ends with the conversation lost, the history that goes again is answered
+    // without text, and the turn that asks for the reply ends with the conversation lost too.
+    scripted.queue = [CALL, lost, { fullText: "" }, lost];
+    expect((await ask("auto(ppt)", {}, content)).status).toBe(200);
+    logged.length = 0;
+    const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "auto(ppt)", tools, messages: second }), pool);
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toMatchObject({ type: "upstream_error", code: "conversation_lost" });
+    expect(officeAgentRuns).toHaveLength(4);
+    expect(officeAgentRuns[3].text).toMatch(/^Your last message reached me with no text in it\. /);
+    expect(officeAgentRuns[3].conversation).toBe(officeAgentRuns[2].conversation);
+    // The log has the first loss and then the second one, with what the request ends with.
+    expect(logged.filter((line) => line.includes("has lost this conversation"))).toEqual([
+      expect.stringMatching(/: re-sending the whole request in a fresh conversation$/),
+      expect.stringMatching(/ a second time in one request — 502; the next request sends the history again$/),
+    ]);
+  });
+
+  it("answers with a 502 that names PowerPoint's agent when the reply asked for comes without text too", async () => {
+    scripted.queue = [{ fullText: "" }, { fullText: "" }];
+    const res = await ask("auto(ppt)");
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toMatchObject({ type: "upstream_empty_response", code: "ppt_no_reply", message: "PowerPoint's Copilot agent ended the turn without any reply text (Success), also after it was asked for one." });
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("answers a used-up allowance with the 429 that names PowerPoint's agent, and sends that model no turn after it", async () => {
+    scripted.queue = [{ fullText: "", result: { value: "OutOfCredits", errorCode: "opus_turn_limit", message: "PowerPoint's allowance for Opus55Med is used up: 40 of 40 turns for the day (opus_turn_limit); the server would have answered with auto." } }];
+    const res = await ask("claude-opus-5.5(ppt)");
+    expect(res.status).toBe(429);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ code: "priority_access_exhausted", param: "day", type: "rate_limit_error" });
+    expect(err.message).toMatch(/allowance of PowerPoint's Copilot agent for claude-opus-5.5 is used up for today/);
+    officeAgentRuns.length = 0;
+    expect((await ask("claude-opus-5.5(ppt)")).status).toBe(429);
+    expect(officeAgentRuns).toEqual([]);
+    // Opus 5.5 on Excel's agent counts on one of the allowances of Excel's agent.
+    scripted.queue = [CALL];
+    expect((await ask("claude-opus-5.5(excel)")).status).toBe(200);
+  });
+
+  it("answers a throttled turn with a 429 that names PowerPoint's agent, and doesn't send it again", async () => {
+    // A throttle on the turns of PowerPoint's agent has not been seen: this is the status with which Word's agent ended a throttled turn.
+    scripted.queue = [{ fullText: "", result: { value: "Throttled", errorCode: "error_user_throttled", message: "PowerPoint's agent answered error_user_throttled." } }];
+    const res = await ask("gpt-6.2-sol(ppt)");
+    expect(res.status).toBe(429);
+    const { error } = await res.json();
+    expect(error).toMatchObject({ type: "rate_limit_error", code: "m365_throttled", param: "error_user_throttled" });
+    expect(error.message).toMatch(/^PowerPoint's Copilot agent throttled this account \(error_user_throttled\): PowerPoint's agent answered error_user_throttled\. /);
+    expect(error.message).toContain("this is the account's throttle, which counts the turns of the `chat` backend and of Word's agent together");
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("answers a turn that the agent serves with another model with a 403 that says so (model_not_served), and doesn't send it again", async () => {
+    const message = "PowerPoint's agent doesn't serve claude-opus-5.5 to the signed-in account: it answers Opus55Med with Gpt62Sol (gpt-6.2-sol(ppt)). Ask for that model, or for auto(ppt).";
+    scripted.queue = [{ fullText: "", result: { value: "Forbidden", errorCode: "model_not_served", message } }];
+    const res = await ask("claude-opus-5.5(ppt)");
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toEqual({ message, type: "permission_error", code: "model_not_served", param: "model_not_served" });
+    expect(officeAgentRuns).toHaveLength(1);
+    // A turn billed by credits that the account can't pay with keeps the code of such a turn.
+    scripted.queue = [{ fullText: "", result: { value: "Forbidden", errorCode: "billing_access_denied", message: "M365 bills PowerPoint's Gpt62 by Copilot credits, and the signed-in account can't pay with them." } }];
+    const unpaid = await ask("gpt-6.2-astra(ppt)_credit");
+    expect(unpaid.status).toBe(403);
+    expect((await unpaid.json()).error).toMatchObject({ type: "permission_error", code: "credits_unavailable", param: "billing_access_denied" });
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("answers a turn of a million characters that ended with error_container_session_execution_error as too long, without sending it again", async () => {
+    scripted.queue = [FAILED];
+    const res = await ask("auto(ppt)", {}, `list files ${Math.random()} ${"x".repeat(1_000_000)}`);
+    expect(res.status).toBe(400);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: "error_container_session_execution_error" });
+    expect(err.message).toMatch(/^PowerPoint's Copilot agent failed this turn \(error_container_session_execution_error\), which carried \d+ characters\. It fails this way when the prompt is too long for the model\. /);
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("sends a turn of fewer than a million characters that ended with error_container_session_execution_error once more, in a new conversation", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      scripted.queue = [FAILED, { fullText: "Done." }];
+      const pending = ask("auto(ppt)", { tools: undefined });
+      await vi.runAllTimersAsync();
+      const res = await pending;
+      expect(res.status).toBe(200);
+      expect((await res.json()).choices[0].message.content).toBe("Done.");
+      expect(officeAgentRuns).toHaveLength(2);
+      expect(officeAgentRuns[1].conversation).not.toBe(officeAgentRuns[0].conversation);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers a turn of any length that ended with error_llm_prompt_too_long as too long, without sending it again", async () => {
+    // The status that ended turns of 1.8M characters on `Sonnet55`, `Sonnet56`, `Opus55Med` and `Auto`: the agent names the reason. This turn is short, as one after a long conversation could be.
+    scripted.queue = [{ fullText: "", result: { value: "InternalError", errorCode: "error_llm_prompt_too_long" }, turnState: "Failed" }];
+    const res = await ask("claude-sonnet-5.6(ppt)");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: "error_llm_prompt_too_long" });
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("says of a later, short turn that ended with error_llm_prompt_too_long that the conversation before it counts", async () => {
+    const content = `list files ${Math.random()}`;
+    scripted.queue = [CALL, { fullText: "", result: { value: "InternalError", errorCode: "error_llm_prompt_too_long" }, turnState: "Failed" }];
+    expect((await ask("claude-sonnet-5.6(ppt)", {}, content)).status).toBe(200);
+    const res = await handleChatCompletion(ChatCompletionRequest.parse({
+      model: "claude-sonnet-5.6(ppt)", tools,
+      messages: [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ],
+    }), pool);
+    expect(res.status).toBe(400);
+    const { error } = await res.json();
+    expect(error).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: "error_llm_prompt_too_long" });
+    // The turn was a short one, and the message says that the conversation before it counts.
+    expect(officeAgentRuns[1].text.length).toBeLessThan(1000);
+    expect(error.message).toBe(`PowerPoint's Copilot agent failed this turn (error_llm_prompt_too_long), which carried ${officeAgentRuns[1].text.length} characters. It fails this way when the prompt is too long for the model, the conversation before the turn included. Compact the conversation, or use a model that reads more.`);
+    expect(officeAgentRuns).toHaveLength(2);
+  });
+
+  it("answers a turn whose signal the session refused as too large (message_too_large) as too long, without sending it again, and says that the session's limit for one message is the reason", async () => {
+    scripted.queue = [{ fullText: "", result: { value: "InternalError", errorCode: "message_too_large", message: "AugLoop refused the turn's signal, of 3000000 characters, as too large (413 payload too large)." }, turnState: "Failed" }];
+    const res = await ask("gpt-6.2-sol(ppt)");
+    expect(res.status).toBe(400);
+    const { error } = await res.json();
+    expect(error).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: "message_too_large" });
+    expect(error.message).toContain("413 payload too large");
+    expect(error.message.endsWith(" characters. The prompt is too long for one message of the app's session, whichever model the turn names. Compact the conversation.")).toBe(true);
+    expect(error.message).not.toContain("use a model that reads more");
+    expect(officeAgentRuns).toHaveLength(1);
+  });
+
+  it("gives every (ppt) model the relay_answer framing", async () => {
+    for (const model of ["auto(ppt)", "claude-sonnet-5.5(ppt)", "claude-sonnet-5.6(ppt)", "claude-opus-5.5(ppt)", "gpt-6.2-sol(ppt)", "gpt-6.2-astra(ppt)_credit", "gpt-6.3-astra(ppt)_credit"]) {
+      scripted.queue = [CALL];
+      expect((await ask(model)).status, model).toBe(200);
+      expect(officeAgentRuns.at(-1)!.text, model).toContain("Your answer to each of my messages is just a single ```bash block");
+    }
+  });
+
+  describe("a streamed request", () => {
+    /** The chunks of a streamed response. */
+    const chunksOf = async (res: Response) => (await res.text()).split("\n").filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)));
+
+    it("streams the reply to the history that goes again when its turn ends with the conversation lost", async () => {
+      const content = `list files ${Math.random()}`;
+      const second = [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ];
+      scripted.queue = [CALL, { fullText: "", conversationLost: true, unsent: true }, { fullText: "Done." }];
+      expect((await ask("auto(ppt)", {}, content)).status).toBe(200);
+      const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "auto(ppt)", tools, stream: true, messages: second }), pool);
+      expect(res.status).toBe(200);
+      const chunks = await chunksOf(res);
+      expect(chunks.some((c) => c.error)).toBe(false);
+      expect(chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")).toBe("Done.");
+      // The turn that ended unsent carried what was new, and the one after it the whole history, in another conversation.
+      expect(officeAgentRuns).toHaveLength(3);
+      expect(officeAgentRuns[1].text).not.toContain(content);
+      expect(officeAgentRuns[2].text).toContain(content);
+      expect(officeAgentRuns[2].text).toContain("a.txt");
+      expect(officeAgentRuns[2].conversation).not.toBe(officeAgentRuns[0].conversation);
+    });
+
+    it.each<[string, typeof scripted.queue, RegExp[]]>([
+      ["first", [], [/^M365 has lost this conversation's history .*; the reply has already streamed, so the next request replays the whole history$/]],
+      // The request's turn ends with the conversation lost, the history that goes again is answered without text, and the reply comes from the turn that asks for it.
+      ["second", [{ fullText: "", conversationLost: true, unsent: true }, { fullText: "" }], [
+        /^M365 has lost this conversation's history .*: re-sending the whole request in a fresh conversation$/,
+        /^PowerPoint's agent has lost this conversation a second time in one request; the reply has already streamed, so the next request replays the whole history$/,
+      ]],
+    ])("passes on a reply that had streamed before the conversation's %s loss in the request was known, logs that loss once, and sends the whole history with the next request", async (_which, before, lines) => {
+      const content = `list files ${Math.random()}`;
+      const history: unknown[] = [{ role: "system", content: "sys" }, { role: "user", content }];
+      const request = () => ChatCompletionRequest.parse({ model: "auto(ppt)", stream: true, messages: history });
+      /** The reply to the history, which then has that reply and the user's next message too. */
+      const reply = async () => {
+        const chunks = await chunksOf(await handleChatCompletion(request(), pool));
+        expect(chunks.some((c) => c.error)).toBe(false);
+        const text = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("");
+        history.push({ role: "assistant", content: text }, { role: "user", content: "and now count them" });
+        return text;
+      };
+      scripted.queue = [{ fullText: "First." }, ...before, { fullText: "A reply without context." }, { fullText: "Done." }];
+      expect(await reply()).toBe("First.");
+      // The turn of the reply without context names another conversation with its last output, after the reply's pieces.
+      const { session } = pool.resolve(request().messages, undefined, undefined, "ppt");
+      const run = session.run.bind(session);
+      const runs = vi.spyOn(session, "run");
+      for (const _ of before) runs.mockImplementationOnce(run);
+      runs.mockImplementationOnce(async (...args) => {
+        const stream = await run(...args);
+        const pieces = stream[Symbol.asyncIterator].bind(stream);
+        stream[Symbol.asyncIterator] = async function* () {
+          yield* { [Symbol.asyncIterator]: pieces };
+          stream.conversationLost = true;
+        };
+        return stream;
+      });
+      logged.length = 0;
+      expect(await reply()).toBe("A reply without context.");
+      expect(logged.filter((line) => line.includes("has lost this conversation"))).toEqual(lines.map((line) => expect.stringMatching(line)));
+      expect(await reply()).toBe("Done.");
+      expect(officeAgentRuns).toHaveLength(3 + before.length);
+      const [late, last] = officeAgentRuns.slice(-2);
+      expect(late.text).not.toContain(content);
+      expect(last.text).toContain(content);
+      expect(last.conversation).not.toBe(late.conversation);
+    });
+
+    it("ends with an error chunk that has the 403's code when the agent serves the turn with another model", async () => {
+      const message = "PowerPoint's agent doesn't serve claude-opus-5.5 to the signed-in account: it answers Opus55Med with Gpt62Sol (gpt-6.2-sol(ppt)). Ask for that model, or for auto(ppt).";
+      scripted.queue = [{ fullText: "", result: { value: "Forbidden", errorCode: "model_not_served", message } }];
+      const res = await ask("claude-opus-5.5(ppt)", { stream: true });
+      expect(res.status).toBe(200);
+      const chunks = await chunksOf(res);
+      expect(chunks.find((c) => c.error)?.error).toEqual({ message, type: "permission_error", code: "model_not_served" });
+      expect(chunks.some((c) => c.choices?.[0]?.delta?.content)).toBe(false);
+      expect(officeAgentRuns).toHaveLength(1);
+    });
+
+    it("ends with an error chunk that has the 400's code when the turn is too long for the model", async () => {
+      scripted.queue = [{ fullText: "", result: { value: "InternalError", errorCode: "error_llm_prompt_too_long" }, turnState: "Failed" }];
+      const res = await ask("claude-sonnet-5.6(ppt)", { stream: true });
+      expect(res.status).toBe(200);
+      const chunks = await chunksOf(res);
+      expect(chunks.find((c) => c.error)?.error).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded" });
+      expect(chunks.find((c) => c.error)?.error.message).toContain("the prompt is too long for the model");
+      expect(officeAgentRuns).toHaveLength(1);
+    });
+  });
+
+  describe("a request whose new messages are only a tool's output (PowerPoint's agent gets a question for the next step after it)", () => {
+    const LINE = "That's the result. What's the next step, or is the task complete?";
+    /** A conversation's second request: the call of the first reply, its output, and what the client adds after it. */
+    const second = (model: string, content: string, after: unknown[] = []) =>
+      handleChatCompletion(ChatCompletionRequest.parse({
+        model, tools,
+        messages: [
+          { role: "system", content: "sys" }, { role: "user", content },
+          { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+          { role: "tool", tool_call_id: "c1", content: "a.txt" },
+          ...after,
+        ],
+      }), pool);
+
+    it("goes to PowerPoint's agent with a question after the output, which asks for the next step", async () => {
+      const content = `list files ${Math.random()}`;
+      scripted.queue = [CALL, { fullText: "Done." }];
+      expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+      expect((await second("gpt-6.2-sol(ppt)", content)).status).toBe(200);
+      expect(officeAgentRuns).toHaveLength(2);
+      expect(officeAgentRuns[0].text).not.toContain(LINE);
+      expect(officeAgentRuns[1].text.endsWith(`a.txt\n</tool_response>\n\n${LINE}`)).toBe(true);
+      expect(officeAgentRuns[1].text.startsWith("<tool_response ")).toBe(true);
+    });
+
+    it("gets that question too when it is a conversation's first request, whose whole history goes in one prompt", async () => {
+      scripted.queue = [{ fullText: "Done." }];
+      expect((await second("gpt-6.2-sol(ppt)", `list files ${Math.random()}`)).status).toBe(200);
+      expect(officeAgentRuns).toHaveLength(1);
+      expect(officeAgentRuns[0].text.endsWith(`\n\n${LINE}`)).toBe(true);
+      // A history that ends with the user's message has none.
+      officeAgentRuns.length = 0;
+      scripted.queue = [CALL];
+      await ask("gpt-6.2-sol(ppt)");
+      expect(officeAgentRuns[0].text).not.toContain(LINE);
+    });
+
+    it("has no such question when a message of the user follows the output", async () => {
+      const content = `list files ${Math.random()}`;
+      scripted.queue = [CALL, { fullText: "Done." }];
+      await ask("gpt-6.2-sol(ppt)", {}, content);
+      expect((await second("gpt-6.2-sol(ppt)", content, [{ role: "user", content: "and now count them" }])).status).toBe(200);
+      expect(officeAgentRuns[1].text).toContain("and now count them");
+      expect(officeAgentRuns[1].text).not.toContain(LINE);
+    });
+
+    it("gets the question when a system message follows the output: a turn of new messages doesn't carry it, so the output goes alone", async () => {
+      for (const role of ["system", "developer"]) {
+        officeAgentRuns.length = 0;
+        const content = `list files ${Math.random()}`;
+        scripted.queue = [CALL, { fullText: "Done." }];
+        await ask("gpt-6.2-sol(ppt)", {}, content);
+        expect((await second("gpt-6.2-sol(ppt)", content, [{ role, content: "The to-do list is empty." }])).status, role).toBe(200);
+        expect(officeAgentRuns[1].text, role).not.toContain("The to-do list is empty.");
+        expect(officeAgentRuns[1].text.startsWith("<tool_response "), role).toBe(true);
+        expect(officeAgentRuns[1].text.endsWith(`a.txt\n</tool_response>\n\n${LINE}`), role).toBe(true);
+      }
+    });
+
+    it("gets the question when the user message after the output has no text: it held a harness's reminder alone, which the proxy has removed", async () => {
+      vi.stubEnv("M365_HARNESS_PROMPT", "lean");
+      try {
+        const content = `list files ${Math.random()}`;
+        const claudeCode = { userAgent: "claude-cli/2.1.358 (external, cli)" };
+        const opening = [{ role: "system", content: "sys" }, { role: "user", content }];
+        const reminder = { role: "user", content: "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>" };
+        const next = [
+          ...opening,
+          { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+          { role: "tool", tool_call_id: "c1", content: "a.txt" },
+          reminder,
+        ];
+        scripted.queue = [CALL, { fullText: "Done." }];
+        expect((await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: opening }), pool, claudeCode)).status).toBe(200);
+        expect((await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: next }), pool, claudeCode)).status).toBe(200);
+        expect(officeAgentRuns).toHaveLength(2);
+        expect(officeAgentRuns[1].text).not.toContain("task tools");
+        expect(officeAgentRuns[1].text.startsWith("<tool_response ")).toBe(true);
+        expect(officeAgentRuns[1].text.endsWith(`\n\n${LINE}`)).toBe(true);
+        // The same reminder with a request of the user beside it is a message of the user: no question.
+        officeAgentRuns.length = 0;
+        const asked = `count files ${Math.random()}`;
+        const withText = [{ role: "system", content: "sys" }, { role: "user", content: asked }];
+        scripted.queue = [CALL, { fullText: "Done." }];
+        await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: withText }), pool, claudeCode);
+        await handleChatCompletion(ChatCompletionRequest.parse({
+          model: "gpt-6.2-sol(ppt)", tools,
+          messages: [...withText, next[2], next[3], { role: "user", content: `${reminder.content}\nand now count them` }],
+        }), pool, claudeCode);
+        expect(officeAgentRuns[1].text).toContain("and now count them");
+        expect(officeAgentRuns[1].text).not.toContain(LINE);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("gets the question as a conversation's first request too when system messages or a user message without text follow the output", async () => {
+      for (const after of [[{ role: "system", content: "The to-do list is empty." }], [{ role: "user", content: "" }], [{ role: "user", content: "  \n" }, { role: "system", content: "The to-do list is empty." }]]) {
+        officeAgentRuns.length = 0;
+        scripted.queue = [{ fullText: "Done." }];
+        expect((await second("gpt-6.2-sol(ppt)", `list files ${Math.random()}`, after)).status).toBe(200);
+        expect(officeAgentRuns).toHaveLength(1);
+        expect(officeAgentRuns[0].text).toContain("a.txt");
+        expect(officeAgentRuns[0].text.endsWith(`\n\n${LINE}`), JSON.stringify(after)).toBe(true);
+      }
+      // A message of the user with text after the output: no question.
+      officeAgentRuns.length = 0;
+      scripted.queue = [{ fullText: "Done." }];
+      await second("gpt-6.2-sol(ppt)", `list files ${Math.random()}`, [{ role: "user", content: "and now count them" }, { role: "system", content: "The to-do list is empty." }]);
+      expect(officeAgentRuns[0].text).not.toContain(LINE);
+    });
+
+    it("has the question after the output, and before the output the note that only the first of the last reply's two calls was run", async () => {
+      const content = `list files ${Math.random()}`;
+      scripted.queue = [{ fullText: "```bash\nls\n```\n\n```bash\ncat a.txt\n```" }, { fullText: "Done." }];
+      expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+      expect((await second("gpt-6.2-sol(ppt)", content)).status).toBe(200);
+      expect(officeAgentRuns).toHaveLength(2);
+      expect(officeAgentRuns[1].text).toMatch(/^\(Note: only the first of the 2 tool calls in your previous reply was run; /);
+      expect(officeAgentRuns[1].text.endsWith(`a.txt\n</tool_response>\n\n${LINE}`)).toBe(true);
+    });
+
+    it("has no such question when its history goes again with a forcing prompt after it, which asks for the next step itself", async () => {
+      const content = `list files ${Math.random()}`;
+      // The request's turn is answered with a request to paste the files, and the forcing turn after it ends with the conversation lost.
+      scripted.queue = [CALL, { fullText: "I can't access your files from here. Please paste the contents of a.txt." }, { fullText: "", conversationLost: true, unsent: true }, CALL];
+      expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+      expect((await second("gpt-6.2-sol(ppt)", content)).status).toBe(200);
+      expect(officeAgentRuns).toHaveLength(4);
+      const [, , forcing, again] = officeAgentRuns;
+      expect(forcing.text).toMatch(/^Your tools are working: /);
+      expect(again.conversation).not.toBe(forcing.conversation);
+      expect(again.text).toContain(content);
+      expect(again.text).toContain("a.txt");
+      expect(again.text.endsWith(`\n\n${forcing.text}`)).toBe(true);
+      expect(again.text).not.toContain(LINE);
+    });
+
+    it("goes to Word's agent and to Excel's agent as the output alone", async () => {
+      for (const model of ["gpt-6.2-sol(word)", "gpt-6.2-sol(excel)"]) {
+        officeAgentRuns.length = 0;
+        const content = `list files ${Math.random()}`;
+        scripted.queue = [CALL, { fullText: "Done." }];
+        await ask(model, {}, content);
+        expect((await second(model, content)).status, model).toBe(200);
+        expect(officeAgentRuns[1].text.endsWith("a.txt\n</tool_response>"), model).toBe(true);
+      }
+    });
+  });
+
+  it("puts no question for the next step after new messages that have no tool's output", async () => {
+    const content = `list files ${Math.random()}`;
+    const answer = "There is one file, a.txt.";
+    scripted.queue = [{ fullText: answer }, { fullText: "Done." }];
+    expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+    // What is new after the reply is one message of the user without text.
+    const messages = [{ role: "system", content: "sys" }, { role: "user", content }, { role: "assistant", content: answer }, { role: "user", content: "" }];
+    expect((await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages }), pool)).status).toBe(200);
+    expect(officeAgentRuns).toHaveLength(2);
+    expect(officeAgentRuns[1].text).toBe("<user>\n\n</user>");
+  });
+
+  describe("a reply that is the agent's remark that no change to the presentation was asked for", () => {
+    const REMARK = "No PowerPoint edit was specified, so I left the presentation unchanged. Please specify which slide to edit and what to change.";
+    beforeEach(() => {
+      vi.stubEnv("M365_NO_CONFAB_RETRY", "");
+      vi.stubEnv("M365_CONFAB_RETRIES", "1");
+    });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it("is asked about once, in the same conversation, and the answer to that is the request's reply", async () => {
+      // With the synthetic `reply` tool on, the model can write it in a ```reply block: the text in the block is read.
+      // Here that text has 600 characters, the most that documentRemark takes, and the reply with its fence has more.
+      // In the JSON form of the `reply` tool, the text of the call is read.
+      for (const [written, replyTool] of [[REMARK, ""], ["```reply\n" + REMARK.padEnd(600, ".") + "\n```", "1"], [JSON.stringify({ tool: "reply", arguments: { text: REMARK } }), ""]]) {
+        vi.stubEnv("M365_INJECT_REPLY_TOOL", replyTool);
+        officeAgentRuns.length = 0;
+        scripted.queue = [{ fullText: written }, CALL];
+        const res = await ask("gpt-6.2-sol(ppt)");
+        expect(res.status).toBe(200);
+        expect((await res.json()).choices[0].message.tool_calls?.[0].function.name, written).toBe("bash");
+        expect(officeAgentRuns, written).toHaveLength(2);
+        expect(officeAgentRuns[1].conversation).toBe(officeAgentRuns[0].conversation);
+        expect(officeAgentRuns[1].text).toBe("Your last message reached me as a remark about the open document alone, without your answer to what I sent. Only the message itself reaches me, and nothing that you write in your reasoning or as a note before it. Please send that answer again, as the message, with its whole block if it had one.");
+      }
+    });
+
+    it("is passed on when the reply to the note about it is such a remark too: the agent gets one note", async () => {
+      const again = "The earlier request was for a file listing. What would you like me to change in the PowerPoint?";
+      scripted.queue = [{ fullText: REMARK }, { fullText: again }];
+      const res = await ask("gpt-6.2-sol(ppt)");
+      expect(res.status).toBe(200);
+      expect((await res.json()).choices[0].message.content).toBe(again);
+      expect(officeAgentRuns).toHaveLength(2);
+    });
+
+    it("is answered by the whole history in a new conversation, without the note about the remark, when the agent's session has lost the conversation by then", async () => {
+      const content = `list files ${Math.random()}`;
+      const second = [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ];
+      scripted.queue = [CALL, { fullText: REMARK }, { fullText: "", conversationLost: true, unsent: true }, { fullText: "Done." }];
+      expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+      const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: second }), pool);
+      expect(res.status).toBe(200);
+      expect((await res.json()).choices[0].message.content).toBe("Done.");
+      expect(officeAgentRuns).toHaveLength(4);
+      // The note went into the conversation that had the remark, and that turn ended unsent.
+      expect(officeAgentRuns[2].text).toMatch(/^Your last message reached me as a remark about the open document alone/);
+      expect(officeAgentRuns[2].conversation).toBe(officeAgentRuns[1].conversation);
+      // The new conversation has no last message of the model: the history goes as a request's first prompt does.
+      expect(officeAgentRuns[3].conversation).not.toBe(officeAgentRuns[1].conversation);
+      expect(officeAgentRuns[3].text).toContain(content);
+      expect(officeAgentRuns[3].text).not.toContain("Your last message reached me");
+      expect(officeAgentRuns[3].text.endsWith("\n\nThat's the result. What's the next step, or is the task complete?")).toBe(true);
+    });
+
+    it("ends the request with a 502 when the conversation is lost a second time in it, and the next request sends the history in a new conversation", async () => {
+      const content = `list files ${Math.random()}`;
+      const second = [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ];
+      const lost = { fullText: "", conversationLost: true, unsent: true };
+      // The second request's turn ends with the conversation lost, the history that goes again is answered with the
+      // remark, and the turn with the note about the remark ends with the conversation lost too. The third request
+      // is the client's retry.
+      scripted.queue = [CALL, lost, { fullText: REMARK }, lost, { fullText: "Done." }];
+      expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+      const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: second }), pool);
+      expect(res.status).toBe(502);
+      const { error } = await res.json();
+      expect(error).toMatchObject({ type: "upstream_error", code: "conversation_lost" });
+      expect(error.message).toBe("PowerPoint's Copilot agent lost this conversation twice during the request, the second time after the proxy had sent the history again. Send the request again: its history goes in a new conversation.");
+      expect(officeAgentRuns).toHaveLength(4);
+      // The note's turn passed onConversationLost too: on another session it would have opened a conversation that has the note alone.
+      expect(officeAgentRuns[3].text).toMatch(/^Your last message reached me as a remark about the open document alone/);
+      expect(typeof (officeAgentRuns[3].turn as { onConversationLost?: unknown }).onConversationLost).toBe("function");
+      const again = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: second }), pool);
+      expect(again.status).toBe(200);
+      expect((await again.json()).choices[0].message.content).toBe("Done.");
+      expect(officeAgentRuns).toHaveLength(5);
+      expect(officeAgentRuns[4].conversation).not.toBe(officeAgentRuns[3].conversation);
+      expect(officeAgentRuns[4].text).toContain(content);
+      expect(officeAgentRuns[4].text).not.toContain("Your last message reached me");
+    });
+
+    it("ends a streamed request with an error chunk when the conversation is lost a second time in it", async () => {
+      const content = `list files ${Math.random()}`;
+      const second = [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ];
+      const lost = { fullText: "", conversationLost: true, unsent: true };
+      scripted.queue = [CALL, lost, { fullText: REMARK }, lost, { fullText: "Done." }];
+      expect((await ask("gpt-6.2-sol(ppt)", {}, content)).status).toBe(200);
+      const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, stream: true, messages: second }), pool);
+      expect(res.status).toBe(200);
+      const chunks = (await res.text()).split("\n").filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)));
+      const error = chunks.find((c) => c.error)?.error;
+      expect(error).toMatchObject({ type: "upstream_error", code: "conversation_lost" });
+      expect(error.message).toMatch(/^PowerPoint's Copilot agent lost this conversation twice during the request/);
+      // Nothing of the remark went to the client, and the request sent four turns.
+      expect(chunks.some((c) => c.choices?.[0]?.delta?.content)).toBe(false);
+      expect(officeAgentRuns).toHaveLength(4);
+      // The client's next request sends the history in a new conversation.
+      const again = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(ppt)", tools, messages: second }), pool);
+      expect((await again.json()).choices[0].message.content).toBe("Done.");
+      expect(officeAgentRuns[4].conversation).not.toBe(officeAgentRuns[3].conversation);
+      expect(officeAgentRuns[4].text).toContain(content);
+    });
+
+    it("on Word's agent, which has a conversation on any session, the turn after a history that went again in the same request passes no onConversationLost", async () => {
+      const content = `list files ${Math.random()}`;
+      const second = [
+        { role: "system", content: "sys" }, { role: "user", content },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ];
+      // The history that goes again is answered with a request to paste the files, and the forcing turn after it with a call.
+      scripted.queue = [CALL, { fullText: "An answer without context.", conversationLost: true }, { fullText: "I can't access your files from here. Please paste the contents of a.txt." }, CALL];
+      expect((await ask("gpt-6.2-sol(word)", {}, content)).status).toBe(200);
+      const res = await handleChatCompletion(ChatCompletionRequest.parse({ model: "gpt-6.2-sol(word)", tools, messages: second }), pool);
+      expect(res.status).toBe(200);
+      expect((await res.json()).choices[0].message.tool_calls[0].function.name).toBe("bash");
+      expect(officeAgentRuns).toHaveLength(4);
+      expect(typeof (officeAgentRuns[1].turn as { onConversationLost?: unknown }).onConversationLost).toBe("function");
+      expect((officeAgentRuns[3].turn as { onConversationLost?: unknown }).onConversationLost).toBeUndefined();
+    });
+
+    it("is passed on as it came when the forcing retry is off (M365_NO_CONFAB_RETRY=1)", async () => {
+      vi.stubEnv("M365_NO_CONFAB_RETRY", "1");
+      scripted.queue = [{ fullText: REMARK }];
+      const res = await ask("gpt-6.2-sol(ppt)");
+      expect((await res.json()).choices[0].message.content).toBe(REMARK);
+      expect(officeAgentRuns).toHaveLength(1);
+    });
+
+    it("isn't an answer of more than 600 characters whose opening paragraph says that the presentation is unchanged: the client gets that answer, and the agent gets no second turn", async () => {
+      // With its headings and its two tool blocks the answer is a document for the handler, which runs none of the examples in it.
+      const opening = "I left the presentation unchanged, since you asked how to build the deck and not for an edit of it.";
+      const answer = [
+        opening,
+        "## Install",
+        "The generator needs Node 22 and one package. Install both in the project's folder, so that nothing global changes:",
+        "```bash\nnpm install pptxgenjs\n```",
+        "## Build",
+        "The script reads `outline.md` and writes `dist/deck.pptx`. It keeps the theme of `template.pptx`, and it stops with an error when a heading has no text under it:",
+        "```bash\nnode build-deck.mjs outline.md dist/deck.pptx\n```",
+        "## Check",
+        "Open `dist/deck.pptx`, and compare the number of slides with the number of second-level headings in the outline. The two are the same when every section was read. If they differ, look for a heading without a text.",
+      ].join("\n\n");
+      expect(answer.length).toBeGreaterThan(600);
+      scripted.queue = [{ fullText: answer }, CALL];
+      const res = await ask("gpt-6.2-sol(ppt)", {}, "How do I build the deck? Explain the steps, and don't run anything.");
+      expect(res.status).toBe(200);
+      const { message } = (await res.json()).choices[0];
+      expect(message.tool_calls).toBeUndefined();
+      expect(message.content).toBe(answer);
+      expect(officeAgentRuns).toHaveLength(1);
+      // The opening paragraph as the whole reply is the remark, and is asked about.
+      officeAgentRuns.length = 0;
+      scripted.queue = [{ fullText: opening }, CALL];
+      expect((await (await ask("gpt-6.2-sol(ppt)")).json()).choices[0].message.tool_calls[0].function.name).toBe("bash");
+      expect(officeAgentRuns).toHaveLength(2);
+    });
+
+    it("isn't an answer of at most 600 characters with code blocks or tool calls that also says that the presentation is unchanged: the client gets that answer, and the agent gets no second turn", async () => {
+      const install = "npm install pptxgenjs";
+      const build = "node build-deck.mjs outline.md dist/deck.pptx";
+      const steps = ["## Install", "```bash\n" + install + "\n```", "## Build", "```bash\n" + build + "\n```"];
+      const unchanged = "I left the presentation unchanged, since you asked for the steps and not for an edit of it.";
+      const ahead = [unchanged, ...steps].join("\n\n");
+      const after = [...steps, unchanged].join("\n\n");
+      const tildes = [unchanged, ...steps].join("\n").replaceAll("```", "~~~");
+      const inMarkdown = [unchanged, "````markdown\n" + steps.join("\n\n") + "\n````"].join("\n\n");
+      const jsonCalls = [unchanged, "## Install", JSON.stringify({ tool: "bash", arguments: { command: install } }), "## Build", JSON.stringify({ tool: "bash", arguments: { command: build } })].join("\n");
+      const noTool = [unchanged, "~~~text\n" + install + "\n" + build + "\n~~~"].join("\n\n");
+      // What the model writes, what the client gets, and M365_INJECT_REPLY_TOOL.
+      const cases: Array<[written: string, forClient: string, replyTool: string]> = [
+        // With its headings and its two tool blocks the answer is a document for the handler, as the long one above is.
+        [ahead, ahead, ""],
+        [after, after, ""],
+        // Tilde fences and no blank line: the opening paragraph that the give-up checks read is the whole answer.
+        [tildes, tildes, ""],
+        // The two blocks inside a Markdown block, where the handler reads no tool block.
+        [inMarkdown, inMarkdown, ""],
+        // A tilde fence that names no tool, where it reads none either.
+        [noTool, noTool, ""],
+        // Two calls in the JSON form.
+        [jsonCalls, jsonCalls, ""],
+        // With the synthetic `reply` tool on, a model writes such an answer in a ```reply block, and the client gets the text in the block.
+        ["```reply\n" + ahead + "\n```", ahead, "1"],
+        ["```reply\n" + after + "\n```", after, "1"],
+        // The JSON form of the `reply` tool.
+        [JSON.stringify({ tool: "reply", arguments: { text: ahead } }), ahead, ""],
+      ];
+      for (const [written, forClient, replyTool] of cases) {
+        expect(written.length, written).toBeLessThanOrEqual(600);
+        vi.stubEnv("M365_INJECT_REPLY_TOOL", replyTool);
+        officeAgentRuns.length = 0;
+        scripted.queue = [{ fullText: written }, CALL];
+        const res = await ask("gpt-6.2-sol(ppt)", {}, "How do I build the deck? Explain the steps, and don't run anything.");
+        const { message } = (await res.json()).choices[0];
+        expect(message.tool_calls, written).toBeUndefined();
+        expect(message.content, written).toBe(forClient);
+        expect(officeAgentRuns, written).toHaveLength(1);
+      }
+    });
+
+    it("is answered with the note about the remark when it also reads as a give-up, and with the prompt about a remote artifact when it also has a link to one", async () => {
+      const { looksLikeConfabulation, looksLikeRemoteArtifactCompletion, officeAgentFor, officeAgentWorkflowOf } = await import("@m365-copilot/core");
+      for (const { reply, readsAs, next } of [
+        { reply: "I can't access your files from here, so I left the presentation unchanged. Please paste the contents of a.txt.", readsAs: looksLikeConfabulation, next: /^Your last message reached me as a remark about the open document alone/ },
+        { reply: "I left the presentation unchanged. The list of the files is in [files.txt](sandbox:/mnt/data/files.txt).", readsAs: looksLikeRemoteArtifactCompletion, next: /^The patch or download link you produced exists only in M365's remote environment/ },
+      ]) {
+        expect(officeAgentWorkflowOf(officeAgentFor("ppt")!).documentRemark!(reply), reply).toBe(true);
+        expect(readsAs(reply), reply).toBe(true);
+        officeAgentRuns.length = 0;
+        scripted.queue = [{ fullText: reply }, CALL];
+        expect((await (await ask("gpt-6.2-sol(ppt)")).json()).choices[0].message.tool_calls[0].function.name, reply).toBe("bash");
+        expect(officeAgentRuns, reply).toHaveLength(2);
+        expect(officeAgentRuns[1].text, reply).toMatch(next);
+      }
+    });
+
+    it("is the reply on Word's agent and on Excel's agent, whose workflow has no such remark", async () => {
+      for (const model of ["gpt-6.2-sol(word)", "gpt-6.2-sol(excel)"]) {
+        officeAgentRuns.length = 0;
+        scripted.queue = [{ fullText: REMARK }];
+        const res = await ask(model);
+        expect((await res.json()).choices[0].message.content, model).toBe(REMARK);
+        expect(officeAgentRuns, model).toHaveLength(1);
+      }
+    });
+  });
+});
+
 describe("Word's agent as a backend (§78)", () => {
   const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }];
   const CALL = { fullText: "```bash\nls\n```" };
@@ -5235,13 +5981,15 @@ describe("Word's agent as a backend (§78)", () => {
     const { code, message } = (await refused.json()).error;
     expect(code).toBe("daily_turn_quota_exhausted");
     expect(message).toContain("every model of the `chat` backend is refused until");
-    expect(message).toContain("Image generation still works, and so do Word's Copilot agent (the `(word)` models) and Excel's Copilot agent (the `(excel)` models). Upstream said");
+    expect(message).toContain("Image generation still works, and so do Word's Copilot agent (the `(word)` models that it serves the account), Excel's Copilot agent (the `(excel)` models that it serves the account) and PowerPoint's Copilot agent (the `(ppt)` models that it serves the account). Upstream said");
     scripted.queue = [CALL];
     expect((await ask("claude-opus-5.5(word)")).status).toBe(200);
     expect(officeAgentRuns).toHaveLength(1);
     // A proxy names only the backends it has.
+    process.env.M365_BACKENDS = "chat,word,excel";
+    expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works, and so do Word's Copilot agent (the `(word)` models that it serves the account) and Excel's Copilot agent (the `(excel)` models that it serves the account). Upstream said");
     process.env.M365_BACKENDS = "chat,word";
-    expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works, and so does Word's Copilot agent (the `(word)` models). Upstream said");
+    expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works, and so does Word's Copilot agent (the `(word)` models that it serves the account). Upstream said");
     process.env.M365_BACKENDS = "chat";
     expect((await (await ask("gpt-5.5")).json()).error.message).toContain("Image generation still works. Upstream said");
   });
@@ -5287,8 +6035,8 @@ describe("Word's agent as a backend (§78)", () => {
     expect(officeAgentRuns[1].conversation).toBe(officeAgentRuns[0].conversation);
   });
 
-  it("answers requests on the `chat` backend, Word's agent and Excel's agent at once: each in a conversation of its own, in whichever order their turns end", async () => {
-    const MODELS = ["gpt-5.5", "auto(word)", "auto(excel)"] as const;
+  it("answers requests on the `chat` backend, Word's agent, Excel's agent and PowerPoint's agent at once: each in a conversation of its own, in whichever order their turns end", async () => {
+    const MODELS = ["gpt-5.5", "auto(word)", "auto(excel)", "auto(ppt)"] as const;
     /** One client per backend: its history, and the conversation that each of its turns went into. */
     const clients = MODELS.map((model) => ({ model, messages: [{ role: "user", content: `${model}: ${opener()}` }] as any[], conversations: [] as string[] }));
     /** Send every client's next request, each once the one before it has a turn going, then end the turns in `order`. */
@@ -5302,7 +6050,7 @@ describe("Word's agent as a backend (§78)", () => {
         await vi.waitFor(() => expect(scripted.runs).toBe(before + i + 1));
         client.conversations.push(scripted.convs.at(-1)!);
       }
-      // Three turns are going on, and none has ended: no request waited for another backend's turn.
+      // Four turns are going on, and none has ended: no request waited for another backend's turn.
       const sent = scripted.texts.slice(textsBefore);
       for (const i of order) {
         end[i]!();
@@ -5314,25 +6062,25 @@ describe("Word's agent as a backend (§78)", () => {
       }
       return sent;
     };
-    const first = await round([2, 0, 1], (model) => `First reply on ${model}.`);
+    const first = await round([2, 0, 3, 1], (model) => `First reply on ${model}.`);
     // Each turn carried its own client's message, and went to its own backend.
     for (const [i, client] of clients.entries()) expect(first[i], client.model).toContain(client.messages[0].content);
-    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel"]);
-    expect(new Set(clients.map((c) => c.conversations[0])).size).toBe(3);
+    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel", "ppt"]);
+    expect(new Set(clients.map((c) => c.conversations[0])).size).toBe(4);
     // The next turn of each goes on in its conversation, with what is new alone, while the others' turns go on.
-    const second = await round([1, 2, 0], (model) => `Second reply on ${model}.`);
+    const second = await round([1, 3, 2, 0], (model) => `Second reply on ${model}.`);
     for (const [i, client] of clients.entries()) {
       expect(client.conversations[1], client.model).toBe(client.conversations[0]);
       expect(second[i], client.model).toContain(`${client.model}: go on`);
       for (const other of clients) expect(second[i], client.model).not.toContain(other.messages[0].content);
     }
-    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel", "word", "excel"]);
-    expect(pool.size).toBe(3);
+    expect(officeAgentRuns.map((r) => r.app)).toEqual(["word", "excel", "ppt", "word", "excel", "ppt"]);
+    expect(pool.size).toBe(4);
   });
 
   describe("a client that names models of several backends", () => {
     const FAILED = { fullText: "", messageType: "Disengaged", result: { value: "Disengaged", errorCode: "error_rai_policy_violation" } };
-    const PAIRS = [["auto(word)", "gpt-5.5"], ["gpt-5.5", "auto(word)"], ["gpt-6.2-sol(cowork)", "auto(word)"], ["auto(excel)", "gpt-5.5"], ["auto(word)", "auto(excel)"]] as const;
+    const PAIRS = [["auto(word)", "gpt-5.5"], ["gpt-5.5", "auto(word)"], ["gpt-6.2-sol(cowork)", "auto(word)"], ["auto(excel)", "gpt-5.5"], ["auto(word)", "auto(excel)"], ["auto(ppt)", "gpt-5.5"], ["auto(excel)", "auto(ppt)"]] as const;
     /** One session of a client: it sends its whole history with each request, and keeps it as it is when the request fails. */
     const session = (content: string) => {
       const messages: any[] = [{ role: "user", content }];
@@ -5666,6 +6414,34 @@ describe("Word's agent as a backend (§78)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([["gpt-6.2-sol(word)", "Word"], ["gpt-6.2-sol(excel)", "Excel"]])("answers a turn of any length on %s that the agent ended as too long for the model, or whose message the session refused as too large, with a 400 context_length_exceeded, and doesn't send it again", async (model, app) => {
+    for (const [result, said] of [
+      [{ value: "InternalError", errorCode: "error_llm_prompt_too_long" }, "It fails this way when the prompt is too long for the model, the conversation before the turn included. Compact the conversation, or use a model that reads more."],
+      [{ value: "InternalError", errorCode: "message_too_large", message: "AugLoop refused the turn's signal, of 3000000 characters, as too large (413 payload too large)." }, "The prompt is too long for one message of the app's session, whichever model the turn names. Compact the conversation."],
+    ] as const) {
+      officeAgentRuns.length = 0;
+      scripted.queue = [{ fullText: "", result: { ...result }, turnState: "Failed" }];
+      const res = await ask(model);
+      expect(res.status, result.errorCode).toBe(400);
+      const err = (await res.json()).error;
+      expect(err, result.errorCode).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: result.errorCode });
+      expect(err.message.startsWith(`${app}'s Copilot agent failed this turn (${result.errorCode}`), result.errorCode).toBe(true);
+      expect(err.message.endsWith(` characters. ${said}`), result.errorCode).toBe(true);
+      expect(officeAgentRuns, result.errorCode).toHaveLength(1);
+    }
+  });
+
+  it.each([["auto(word)", "Word"], ["auto(excel)", "Excel"]])("answers a turn of a million characters on %s that ended with error_container_session_execution_error as too long, without sending it again", async (model, app) => {
+    // The status was seen on PowerPoint's agent alone.
+    scripted.queue = [{ fullText: "", result: { value: "InternalError", errorCode: "error_container_session_execution_error" }, turnState: "Failed" }];
+    const res = await ask(model, `${opener()} ${"x".repeat(1_000_000)}`);
+    expect(res.status).toBe(400);
+    const err = (await res.json()).error;
+    expect(err).toMatchObject({ type: "invalid_request_error", code: "context_length_exceeded", param: "error_container_session_execution_error" });
+    expect(err.message.startsWith(`${app}'s Copilot agent failed this turn (error_container_session_execution_error), which carried `)).toBe(true);
+    expect(officeAgentRuns).toHaveLength(1);
   });
 
   it("asks once, in the same conversation, for a reply that came without text", async () => {

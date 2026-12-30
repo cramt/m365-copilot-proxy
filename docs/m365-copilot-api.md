@@ -27,7 +27,7 @@ If you read nothing else:
 8. M365 has a **"Disengaged" safety filter**: large or jailbreak-looking prompts get a `messageType:"Disengaged"` message with **empty content** — which is easy to mistake for rate limiting.
 9. The **new web client (`copilot.cloud.microsoft`) uses StreamHub**, a second endpoint with the same SignalR protocol but item-based framing; `M365_TRANSPORT=streamhub` makes the proxy use it (§13). Not every user gets the new client: some users' client at the same address still uses Chathub.
 10. The web app's **Cowork and Code tabs are a different service**: an agent runtime with a REST + SSE API, its own token scope, longer turns (2M characters on GPT) and a charge in Copilot credits on every turn. The proxy's `cowork` and `code` backends use it (§14).
-11. The **Copilot pane of an Office app is a third service**: AugLoop, one WebSocket of JSON messages with its own token scope, where the pane's agent takes a turn as a signal and answers in annotations. Word's pane and Excel's pane each have a model picker and allowances of their own, apart from those of Chathub's models, and each agent answers a non-premium account on Claude and GPT-6.x models that the `chat` backend refuses it. The proxy's `word` and `excel` backends use them (§15).
+11. The **Copilot pane of an Office app is a third service**: AugLoop, one WebSocket of JSON messages with its own token scope, where the pane's agent takes a turn as a signal and answers in annotations. The panes of Word, Excel and PowerPoint each have their own model picker, with allowances apart from those of Chathub's models. The agents of Word and Excel answer a non-premium account on Claude and GPT-6.x models that the `chat` backend refuses it, and PowerPoint's agent serves such an account's turns with the ID `Gpt62Sol`. The proxy's `word`, `excel` and `ppt` backends use them (§15).
 
 ---
 
@@ -250,7 +250,7 @@ Nothing else is needed: no GPT-V `optionsSets` on the turn, and it works with th
 parts of the messages a turn carries.
 
 `GET /v1/models` advertises `input_modalities: ["text", "image"]` for models routed
-to Chat, so clients such as Codex allow image attachments. The other four backends
+to Chat, so clients such as Codex allow image attachments. The other backends
 stay text-only: their adapters do not forward attachments. Plain aliases
 follow `M365_DEFAULT_BACKEND` when determining their advertised capabilities.
 
@@ -402,7 +402,7 @@ and, once the weekly allowance is gone:
                 "ClaudeOpusQueryDailyWord": {"remainingAllowance": 40}, "DeepResearch": {"remainingAllowance": 100}, … } }
 ```
 
-`scripts/metering.mjs` reads the map with one such turn, agent-less, on `Grok_Auto` (`METERING_ROUTE`), and prints it: the budgets in `METERED_BUDGETS` that the map has as a table, every other key as a list. No model answers that turn (2026-12-22, hypotheses §78 F237): on a premium account it ended `InvalidRequest` / `InputTokenLimitExceeded`, on a non-premium one `ForbiddenRequest` / `InvalidCopilotLicense`, each from `contentOrigin: "BotConnection"` in about 2 s, with the whole map in the final item. It lowered no key, 109 times of 109 on a premium account and 3 of 3 on a non-premium one, whose map has `TotalTurnUsageDaily` too. The account's throttle counts it like any other turn (§7): with `M365_AVOID_THROTTLING=1` the script waits for the turn budget first, and sends no turn and exits 75 when that would take longer than 15 minutes (`M365_BUDGET_MAX_WAIT_MIN`), and with `M365_DEBUG=1` it writes its turn to the debug log, where the turn budget of a proxy on the account counts it. A `Magic` turn lowered none either (hypotheses §65 F184), and on a premium account a model answered it. A premium account's map has fewer keys: 26 against a non-premium account's 61 on 2026-12-22 (49 on 2026-11-28, hypotheses §65 F184), all of them Claude, GPT-6.1 Sol or GPT-6.2 Sol keys except `DeepResearch`. After the map the script asks the model contracts of Word's and of Excel's agent (§15), which costs no turn, and prints what each answers about its picker's entries and about one model of each other allowance whose model ID is known; with `--contracts-only` it sends no turn at all. It deletes the chat that its turn leaves in the user's history (§8).
+`scripts/metering.mjs` reads the map with one such turn, agent-less, on `Grok_Auto` (`METERING_ROUTE`), and prints it: the budgets in `METERED_BUDGETS` that the map has as a table, every other key as a list. No model answers that turn (2026-12-22, hypotheses §78 F237): on a premium account it ended `InvalidRequest` / `InputTokenLimitExceeded`, on a non-premium one `ForbiddenRequest` / `InvalidCopilotLicense`, each from `contentOrigin: "BotConnection"` in about 2 s, with the whole map in the final item. It lowered no key, 109 times of 109 on a premium account and 3 of 3 on a non-premium one, whose map has `TotalTurnUsageDaily` too. The account's throttle counts it like any other turn (§7): with `M365_AVOID_THROTTLING=1` the script waits for the turn budget first, and sends no turn and exits 75 when that would take longer than 15 minutes (`M365_BUDGET_MAX_WAIT_MIN`), and with `M365_DEBUG=1` it writes its turn to the debug log, where the turn budget of a proxy on the account counts it. A `Magic` turn lowered none either (hypotheses §65 F184), and on a premium account a model answered it. A premium account's map has fewer keys: 26 against a non-premium account's 61 on 2026-12-22 (49 on 2026-11-28, hypotheses §65 F184), all of them Claude, GPT-6.1 Sol or GPT-6.2 Sol keys except `DeepResearch`. After the map the script asks the model contracts of the agents of Word, Excel and PowerPoint (§15), which costs no turn, and prints what each answers about its picker's entries and about one model of each other allowance whose model ID is known; with `--contracts-only` it sends no turn at all. It deletes the chat that its turn leaves in the user's history (§8).
 
 Each Opus turn on the paid scenario (agent or not) lowers `ClaudeOpusQuery75` and `ClaudeOpusQueryDaily` by exactly 1, read after the turn; Sonnet 5 turns lower neither. `ClaudeOpusQuery75` is the weekly allowance, 75 turns from the Monday reset (it read 74 after the first turn of the week): the "for the week" refusal arrived when it reached 0. `ClaudeOpusQueryDaily` is 40 per UTC day. One per turn, whatever the prompt size, and `creditScenario: "TotalTurn"`: the budget counts **turns**, not tokens. **Included-scenario turns carry no `metering` at all** — including every Opus 4.5 turn and every Opus 4.8 turn (`claude-opus-4.8`, 0 of 271 turns, hypotheses §36 F90), which is why that model isn't metered. In November a premium account's included-scenario turns carry a map of 5 keys: `DeepResearch` and GPT-6.2 Sol's four (hypotheses §61 F167, §66 F186).
 
@@ -848,14 +848,14 @@ conversation at `1/600`). Characterised behaviour:
 M365 stores each conversation of M365 Copilot Chat as one of the user's chats, with the chats of the Office apps' agents and of other clients, and `substrate.office.com/m365Copilot/` lists and deletes the chats, with Chathub's token (hypotheses §83 F258). An Office app's history pane uses the same two requests for the chats of its agent (§15).
 
 - **`GET …/GetChats?request=<JSON>`** with `{source, traceId, threadType, productThreadType?, MaxReturnedChatsCount?, syncState?}` answers `{chats: […], totalCountOfSavedChats, syncState, result: {value, message, serviceVersion}, …}`, newest `updateTimeUtc` first. The headers are those of §15's history requests; `X-Scenario` is required (403 without one, 200 with `OfficeWebIncludedCopilot`), and the two routing headers aren't.
-- **Which chats.** `threadType: "appchat"` without a `productThreadType` listed the temporary conversations of M365 Copilot Chat and the chats of Word's, Excel's and PowerPoint's agents. `productThreadType: "Word"` narrows it to one app's chats, as that app's pane asks. `threadType: "webchat"` listed the conversations that are not temporary: on a non-premium account, one that a proxy with `M365_SAVE_HISTORY=1` opened was there within 15 s of its turn, and not in the `appchat` list, where the temporary one that another proxy opened 4.4 s after it was. `"bizchat"` answered 200 on both kinds of account and `"coworkchat"` on a premium account, and neither list had a conversation that the `chat` backend had opened. `readCopilotHistory` reads the `appchat`, `bizchat` and `webchat` lists and the lists of the apps that its caller names (`scripts/delete-conversations.mjs` names Word and Excel), and not `coworkchat`. `source` selected nothing (`officeweb`, `word` and none gave the same list).
-- **Which client a chat is of.** A chat has no field that names its thread type. One of M365 Copilot Chat has a `tone` (`Magic`, `Claude_Sonnet`, `Grok_Auto`). One of an Office app's agent has a `copilotReferenceId` and no tone: `WordAgentV2`, `ExcelAgentV2`, `PPTAgentV2-<64 hex digits>`; a chat of Outlook has `OutlookAuditLog`. `readCopilotHistory` takes a chat for one of M365 Copilot Chat only when it names a tone, in whichever list it is, and a chat without a tone that is in none of the app lists that it read counts as a chat of another client, as the chats of PowerPoint's agent do in the script. The other fields: `conversationId`, `chatName`, `createTimeUtc` and `updateTimeUtc` (ms), `turnState` (`Completed`, `Failed`, `Canceled`, `None`), `threadId`, `plugins`, `latestMessageSequenceId`, and flags. `createTimeUtc` is not always the time of a conversation's first turn: for the conversations with several turns that a premium account's proxies opened from 2026-12-19 on it was a time of whole seconds, 2.0 s or more after the last request began (all but one of them), and for every one of those opened until 2026-12-16 it was 0.5 to 3.3 s after the first request.
+- **Which chats.** `threadType: "appchat"` without a `productThreadType` listed the temporary conversations of M365 Copilot Chat and the chats of Word's, Excel's and PowerPoint's agents. `productThreadType: "Word"` narrows it to one app's chats, as that app's pane asks. `threadType: "webchat"` listed the conversations that are not temporary: on a non-premium account, one that a proxy with `M365_SAVE_HISTORY=1` opened was there within 15 s of its turn, and not in the `appchat` list, where the temporary one that another proxy opened 4.4 s after it was. `"bizchat"` answered 200 on both kinds of account and `"coworkchat"` on a premium account, and neither list had a conversation that the `chat` backend had opened. `readCopilotHistory` reads the `appchat`, `bizchat` and `webchat` lists and the lists of the apps that its caller names (`scripts/delete-conversations.mjs` names Word, Excel and PowerPoint), and not `coworkchat`. `source` selected nothing (`officeweb`, `word` and none gave the same list).
+- **Which client a chat is of.** A chat has no field that names its thread type. One of M365 Copilot Chat has a `tone` (`Magic`, `Claude_Sonnet`, `Grok_Auto`). One of an Office app's agent has a `copilotReferenceId` and no tone: `WordAgentV2`, `ExcelAgentV2`, `PPTAgentV2-<64 hex digits>`; a chat of Outlook has `OutlookAuditLog`. `readCopilotHistory` takes a chat for one of M365 Copilot Chat only when it names a tone, in whichever list it is, and a chat without a tone that is in none of the app lists that it read counts as a chat of another client, as the chats of Outlook do in the script. The other fields: `conversationId`, `chatName`, `createTimeUtc` and `updateTimeUtc` (ms), `turnState` (`Completed`, `Failed`, `Canceled`, `None`), `threadId`, `plugins`, `latestMessageSequenceId`, and flags. `createTimeUtc` is not always the time of a conversation's first turn: for the conversations with several turns that a premium account's proxies opened from 2026-12-19 on it was a time of whole seconds, 2.0 s or more after the last request began (all but one of them), and for every one of those opened until 2026-12-16 it was 0.5 to 3.3 s after the first request.
 - **Pages.** Without `MaxReturnedChatsCount` a page has up to 200 chats, with 1000 up to 1,000, and with 5000 up to 1,100. The number is not exact: a small one (1, 3, 5) was exceeded by one. Each page that had chats had a `syncState`; the same request with that `syncState` gives the next page, and the last page of every list read had no chat and no `syncState`. The server reads a batch of chats and then leaves some out of its answer (a result's message names both, `ChatsReturned=…, ChatsReceivedFromIC3=…`, and the first was the lower one for a page of the long list and for an app's list, and nothing for `bizchat`), so a page can be short and not be the last. `listCopilotChats` reads until a page names no `syncState` or names the one that it was asked with, until three consecutive pages have brought no new chat, and for 1,000 pages at most. Every answer read had `result.value: "Success"`; `listCopilotChats` rejects on another value, so that a list that wasn't read doesn't count as an empty one.
 - **Temporary chats are stored.** On a premium account the `appchat` list of 2026-12-27 had every temporary Chathub session (`disableMemory=1`) that the account's recent debug logs record, each with its tone, and the list's oldest chats were temporary ones. Without a manual deletion, a temporary chat is not deleted any sooner than a chat that is not temporary. A turn that M365 refuses itself (`Grok_Auto`, `turnState: "Failed"`) is stored as well. The proxy opens at least one conversation for each client conversation, temporary by default, and another one each time that it sends a request again in a fresh conversation, and deletes none of them.
 - **`POST …/DeleteConversation`** `{conversationIdsToDelete: […], source: "officeweb", traceId}` with `X-Scenario: OfficeWebIncludedCopilot` deleted chats of M365 Copilot Chat, temporary and saved: a list read right after the deletion, and 10 s and 30 s later, had none of them. The answer names what it deleted (`conversationIdsDeleted`); it is `Success` with an empty list for an ID that the history doesn't have.
 - **A request deletes its conversations one after another, and several requests run at the same time.** On a non-premium account a request that names one conversation took 1.1 s, and one that names many took 0.34 to 0.40 s for each conversation (4 requests of 3 sizes), which is 2.5 to 3.0 conversations a second. With 4 requests at the same time the history deleted 9.8 conversations a second, with 8 it deleted 17 and with 16 it deleted 28. No request was refused, also in a run of the script that deleted a history's conversations at 17 a second.
 - **Deleting the chat ends a conversation of the `chat` backend.** On a non-premium account a conversation's second turn, sent 9 s after its chat was deleted, found no history (`numUserMessagesInConversation: 1`), where the second turn of a conversation opened 7 s earlier, whose chat was not deleted, had it (2). The proxy then sends the whole history again in a new conversation, as it does for any conversation that M365 has lost. An Office agent's conversation continues after its chat is deleted (§15).
-- `scripts/delete-conversations.mjs` lists and deletes every conversation of M365 Copilot Chat and every chat of Word's and of Excel's agent (`--dry-run`, `--only`, `--since`), 10 a request and 8 requests at once. `scripts/metering.mjs` and the proxy's own turn for a metering map delete the chat that the turn leaves.
+- `scripts/delete-conversations.mjs` lists and deletes every conversation of M365 Copilot Chat and every chat of the agents of Word, Excel and PowerPoint (`--dry-run`, `--only`, `--since`), 10 a request and 8 requests at once. `scripts/metering.mjs` and the proxy's own turn for a metering map delete the chat that the turn leaves.
 
 ---
 
@@ -1065,7 +1065,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/copilot.ts` | One-shot WS chat, `decodeJwt`, `MODEL_TONES`, `VARIANTS` |
 | `packages/core/src/session.ts` | Stateful `CopilotSession` (reconnect per turn, reuse ids), SignalR frame handling |
 | `packages/core/src/model.ts` | `ModelSession` — auth + agent + conversation continuity, string-in/stream-out; `TurnSession`, what the handler drives |
-| `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`, `word`, `excel`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
+| `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`, `word`, `excel`, `ppt`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
 | `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals, asks for annotations, uploads into the session's store (§15) |
 | `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop, on the app's workflow (the OfficeAgent workflow for Word and Excel): the model contract, a turn's annotations, the chats in Copilot history (§15) |
@@ -1094,7 +1094,7 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `usage-endpoint-hunt.mjs` | Sweeps Sydney/Power Platform/BAP REST endpoints looking for token-usage / context-window data outside the WebSocket. |
 | `variants-bisect.mjs` | Bisects the 40-flag `VARIANTS` query-string list to find which flag controls Disengaged / streaming routing. ~10 messages per target. |
 | `toolformat-experiment.mjs` | Older tool-format A/B (bare JSON vs ```` ```json ```` vs ```` ```tool_call ````); kept around for reference. |
-| `office-agent-probe.mjs` | Sends single turns to an Office app's Copilot agent over AugLoop (Word's agent, or Excel's agent with `--app excel`), by picker entry or any `selectedModel` ID, at a reasoning level, in the pane's Chat mode or without it, with a session flight changed or a field added to the signal; `--contract` reads the model contract and `--history` lists the app's chats, both without a turn (§15). |
+| `office-agent-probe.mjs` | Sends single turns to an Office app's Copilot agent over AugLoop (Word's agent, or with `--app excel` or `--app ppt` the agent of that app), by picker entry or any ID to send as the turn's model (`selectedModel`; `agentModelType` in a turn of PowerPoint's agent), at a reasoning level, in the pane's Chat mode or without it, with a session flight changed or a field added to the signal; `--contract` reads the model contract and `--history` lists the app's chats, both without a turn (§15). |
 
 Run unsandboxed with `CHROMIUM_PATH` set and `M365_NO_INTERACTIVE=1`. They reuse the stored MSAL cache / automated login. Output (screenshots, captured network) lands in `scripts/*-out/` (gitignored).
 
@@ -1389,8 +1389,8 @@ tiers (hypotheses §48 F136).
 The Copilot pane of an Office app for the web doesn't use Chathub. The app's editor holds a session with
 AugLoop, Office's service for in-document features, over one WebSocket, and the pane's agent runs there: for
 Word and Excel as the OfficeAgent workflow (`AugLoop_OfficeAgent_*`), and for PowerPoint as another workflow
-(`AugLoop_PptAgentExperimental_*`). The proxy uses the agents of Word and Excel as the backends `word` and
-`excel` (`M365_BACKENDS`): `packages/core/src/augloop.ts` is the session, `office-agent.ts`
+(`AugLoop_PptAgentExperimental_*`). The proxy uses the agents of Word, Excel and PowerPoint as the backends
+`word`, `excel` and `ppt` (`M365_BACKENDS`): `packages/core/src/augloop.ts` is the session, `office-agent.ts`
 what a turn on any workflow needs (its timers, a stop and its second send, for example) and the OfficeAgent
 workflow as any app would use it, and `word-agent.ts`, `excel-agent.ts` and `powerpoint-agent.ts` what belongs
 to each app. Word's web client was observed on 2026-12-21 at 06:11Z, in a session with one turn, and the agent
@@ -1670,7 +1670,8 @@ under the `relay_batch` framing, against none of 41 on `GPT6-sol` and `GPT55` (2
 account but for 20 of `GPT56`'s 39 turns; hypotheses §78 F240). The proxy sends every entry `relay_answer`,
 which asks for the block as the answer to each message (none of 222 turns on these five ended so). When a
 reply still comes without text, the proxy asks for it once, with a turn in the same conversation, and answers
-502 `word_no_reply` if that one has no text either (`excel_no_reply` on the `excel` backend).
+502 `word_no_reply` if that one has no text either (`excel_no_reply` on the `excel` backend, `ppt_no_reply`
+on the `ppt` backend).
 
 **A turn that has begun** can then be silent for a long time: an entry whose reply comes in one piece sends
 nothing between the agent's request for the document and the reply. Two turns on the ID `Opus48` with a logic
@@ -2063,8 +2064,8 @@ either mode, with the marks for the sources that Word's agent writes.
 PowerPoint's pane doesn't send its turns to the OfficeAgent workflow. Its agent runs on another workflow,
 `AugLoop_PptAgentExperimental_*`, over the same kind of session (observed 2026-12-27 at 05:47Z, one turn on
 the Opus 5.5 entry in the pane's Chat mode; the agent was probed on the two days after that on both kinds of
-account: where no account is named below, hypotheses §85 says which). No backend of the proxy names the agent
-yet. `powerpoint-agent.ts` has the workflow, and the shared code of `augloop.ts` and `office-agent.ts` has the
+account: where no account is named below, hypotheses §85 says which). The proxy uses it as the backend `ppt`:
+`powerpoint-agent.ts` has the workflow, and the shared code of `augloop.ts` and `office-agent.ts` has the
 session, a turn's timers, a stop, the model contract and the chats in the history.
 
 **Session.** The pane's init is an `AugLoop_Powerpoint_Session_Protocol_PowerPointSessionInitMessage`, a
@@ -2186,7 +2187,9 @@ one without a request: 20 of 44 of them in the bench got a remark such as "No Po
 specified, so I left the presentation unchanged. Please specify which slide to edit and what to change." The
 Sonnet 5.5, Sonnet 5.6 and Opus 5.5 entries, and `Auto` served as `Sonnet55`, wrote no such reply in 189 turns
 of the bench and pi without the mode on a premium account, 105 of them replies to a tool's output. The proxy
-sends every entry without the mode (§85 F266).
+sends every entry without the mode. It puts a question after the outputs of a message that has only tools'
+outputs and after a whole history that ends with a tool's output, and in a request with tools it asks once
+more when the reply is that remark (§85 F266).
 
 Other statuses seen: `error_missing_presentation_version` 2 s after a signal without `partData`;
 `error_missing_part_datas` (with `missingDataPartInfos`) for parts that the session's store doesn't have (the
@@ -2205,6 +2208,11 @@ reading of the presentation had failed, after 18 and 123 s (2 turns). The proxy 
 answer. A signal of 3.0M characters didn't reach the agent: the session answered its message 0.3 s later with
 `AugLoop_Session_Protocol_ErrorResponse {error: "413 payload too large", code: 413}` (§85 F267). The proxy
 then ends the turn at once, with the error code `message_too_large` ([The session](#the-session)).
+
+On an Office app's agent the handler answers three of these endings with a 400 `context_length_exceeded` and
+doesn't send the turn again: `error_llm_prompt_too_long` whatever the turn's length, `message_too_large`, and
+`error_container_session_execution_error` on a turn of a million characters or more. A shorter turn that ends
+with the last of these is sent once more, in a new conversation (§85 F267).
 
 The proxy also acts on these, none of which has been seen on this agent: `error_rai_policy`,
 `error_llm_content_filter`, `error_llm_usage_policy_block` and a status that begins with `error_dlp_blocked_`,
@@ -2239,15 +2247,15 @@ slide nevertheless.
 what the server said of each ID (§85 F263 to F265, F267). The two sizes of GPT-6.2 Sol are from a
 non-premium account, and everything else in the table is from a premium one:
 
-| picker entry | `agentModelType` | name in `POWERPOINT_MODELS` | level without `effort` | contract (a premium account) | one turn read |
+| picker entry | `agentModelType` | proxy model ID | level without `effort` | contract (a premium account) | one turn read |
 |---|---|---|---|---|---|
-| Auto | `Auto` | `auto` | served as `Sonnet55`, at `medium` in 78 turns of 80 and at `high` in 2 | – | 1,700,266 characters (659,942 tokens), and not 1,800,290 |
-| Sonnet 5.5 | `Sonnet55` | `claude-sonnet-5.5` | `high` | 80 turns a day | the same |
-| Sonnet 5.6 | `Sonnet56` | `claude-sonnet-5.6` | `low` | `available`, no count | the same |
-| Opus 5.5 | `Opus55Med` | `claude-opus-5.5` | `medium` | 40 turns a day | the same |
-| GPT-6.2 Sol | `Gpt62Sol` | `gpt-6.2-sol` | `high` | `available`, no count | 2,200,326 characters (853,846 tokens), and not 2,400,320 |
-| none: GPT-6.2 Astra | `Gpt62` | `gpt-6.2-astra` | – | `disabled_by_billing`, `isUbb: true` | – |
-| none: GPT-6.3 Astra | `Gpt63` | `gpt-6.3-astra` | – | `disabled_by_billing`, `isUbb: true` | – |
+| Auto | `Auto` | `auto(ppt)` | served as `Sonnet55`, at `medium` in 78 turns of 80 and at `high` in 2 | – | 1,700,266 characters (659,942 tokens), and not 1,800,290 |
+| Sonnet 5.5 | `Sonnet55` | `claude-sonnet-5.5(ppt)` | `high` | 80 turns a day | the same |
+| Sonnet 5.6 | `Sonnet56` | `claude-sonnet-5.6(ppt)` | `low` | `available`, no count | the same |
+| Opus 5.5 | `Opus55Med` | `claude-opus-5.5(ppt)` | `medium` | 40 turns a day | the same |
+| GPT-6.2 Sol | `Gpt62Sol` | `gpt-6.2-sol(ppt)` | `high` | `available`, no count | 2,200,326 characters (853,846 tokens), and not 2,400,320 |
+| none: GPT-6.2 Astra | `Gpt62` | `gpt-6.2-astra(ppt)_credit` | – | `disabled_by_billing`, `isUbb: true` | – |
+| none: GPT-6.3 Astra | `Gpt63` | `gpt-6.3-astra(ppt)_credit` | – | `disabled_by_billing`, `isUbb: true` | – |
 
 The server names the ID that it serves a turn with (`agentTelemetry.agentModelTypeUsed`, about 2 s into a
 conversation's first turn and 1 s into a later one) and the level that the turn ran at (`modelDecision`). On
@@ -2278,6 +2286,12 @@ none of a non-premium account's daily turns on the `chat` backend: 16 of the age
 35 keys of that account's metering map that the proxy doesn't read as budgets, `TotalTurnUsageDaily` among
 them, and the agent answered 3 turns of 3 after that counter was used up (§85 F265).
 
+`/v1/models` gives `context_window` 850,000 for `gpt-6.2-sol(ppt)` and 650,000 for the picker's four other
+entries; the two entries billed by credits weren't measured and get 1,000,000. Any other ID before `(ppt)`
+goes as the turn's `agentModelType` as it is. The `/v1/chat/completions` responses of `claude-sonnet-5.5(ppt)`
+and `claude-opus-5.5(ppt)` carry what is left of the two allowances by the contract's last answer, as
+`usage.x_m365_powerpoint_sonnet55_daily_remaining` and `usage.x_m365_powerpoint_opus55_daily_remaining`.
+
 **The conversation is in the session.** A second turn on the session of the first, with the server's
 conversation ID, had the first turn's code word. A turn on another session of the same account had nothing of
 it, with that conversation ID and the same `chatHistoryDocumentId` (2 turns of 2), with the session flight
@@ -2307,8 +2321,9 @@ proxy keeps a conversation's session:
   because every try to connect to it again failed, though the service can still have it), when the session's
   anonymous token has less than 10 minutes left or its Entra ID token has run out, when the agent hasn't begun
   the turn 60 s after its signal, or when the session ends before the turn has begun. The proxy's
-  `OfficeAgentSession` ends such a turn unanswered for a caller that passed `onConversationLost`, and for any
-  other caller the turn opens a new conversation.
+  handler sends the history in a new conversation, as it does on the `chat` backend. A second such loss in
+  one request ends the request with a 502 (`code: conversation_lost`), or, when part of the reply has
+  already been streamed, with that reply; the next request then sends the history.
 
 **History.** With the pane's flights (`…PowerPointOnline.Augloop.EnablePptAgentV2ConversationPrefix:True`
 and `…EnableServerConversationId:True` among them) a turn's chat is stored with the `copilotReferenceId`

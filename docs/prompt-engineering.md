@@ -252,7 +252,13 @@ inherits Sonnet 5's relay, hyp §26) → `relay` — though on the bench relay_b
 third (3.35 → 2.20, 40/40, both paths, hyp §30); real pi decides, ~90 budget units. **Every other model keeps `baseline` byte-for-byte** (including
 `claude-sonnet-think-deeper`, unmeasured under relay), so no other GPT-5.x bench number moves, and
 `M365_FRAMING_*` still wins. On Word's Copilot agent every model (`(word)`) takes `relay_answer`
-(`defaultFramingOf` in `handler.ts`), and so does every model of Excel's agent (`(excel)`, hyp §82 F255).
+(`defaultFramingOf` in `handler.ts`), and so does every model of Excel's agent (`(excel)`, hyp §82 F255) and
+of PowerPoint's agent (`(ppt)`, hyp §85 F266). On PowerPoint's agent the handler also ends a message that
+carries only a tool's output with a question ("That's the result. What's the next step, or is the task
+complete?"): without it GPT-6.2 Sol answered 20 of 44 such messages of the bench with a remark that no change
+to the presentation was asked for, and with it none of 49, 22 of them in runs with the forcing retries on
+(those runs and 12 runs of real pi sent 3 forcing retries in all). With a statement in that place, or with a
+sentence in the first message, the remark still came.
 Opus used to default to `minimal`, to spend less of its priority-access
 budget by sending a shorter prompt; that budget counts turns, not tokens (docs/hypotheses.md §24
 F55), so it saved nothing — see the Opus section below for why relay_batch replaced it.

@@ -69,6 +69,35 @@ describe("model input capabilities", () => {
     expect(data.some((m) => /\(word\)/.test(m.id))).toBe(false);
   });
 
+  it("lists PowerPoint's models text-only with the ID their turns send and the measured window, and the two that M365 bills by credits as such", async () => {
+    vi.stubEnv("M365_BACKENDS", "chat,ppt");
+    const { data } = await buildModelsPayload();
+    expect(data.filter((m) => m.id.includes("(ppt)")).map((m) => m.id)).toEqual([
+      "claude-sonnet-5.5(ppt)",
+      "claude-sonnet-5.6(ppt)",
+      "claude-opus-5.5(ppt)",
+      "gpt-6.2-sol(ppt)",
+      "auto(ppt)",
+      "gpt-6.2-astra(ppt)_credit",
+      "gpt-6.3-astra(ppt)_credit",
+    ]);
+    expect(data.find((m) => m.id === "claude-opus-5.5(ppt)")).toMatchObject({
+      context_window: 650_000,
+      x_m365_measured_window: 650_000,
+      input_modalities: ["text"],
+      x_m365_backend: "ppt",
+      x_m365_model: "claude-opus-5.5",
+      x_m365_office_model: "Opus55Med",
+      x_m365_uses_credits: false,
+    });
+    expect(data.find((m) => m.id === "gpt-6.2-sol(ppt)")).toMatchObject({ context_window: 850_000, x_m365_office_model: "Gpt62Sol" });
+    expect(data.find((m) => m.id === "auto(ppt)")).toMatchObject({ context_window: 650_000, x_m365_office_model: "Auto", x_m365_uses_credits: false });
+    const credit = data.find((m) => m.id === "gpt-6.2-astra(ppt)_credit");
+    expect(credit).toMatchObject({ x_m365_uses_credits: true, x_m365_office_model: "Gpt62" });
+    expect(credit).not.toHaveProperty("x_m365_measured_window");
+    expect(data.some((m) => /\((word|excel)\)/.test(m.id))).toBe(false);
+  });
+
   it("uses the resolved backend when an alias defaults to Cowork", async () => {
     vi.stubEnv("M365_BACKENDS", "chat,cowork,code");
     vi.stubEnv("M365_DEFAULT_BACKEND", "cowork");
