@@ -198,10 +198,12 @@ export {
 
 export {
   OfficeAgentSession,
+  OfficeAgentTurn,
   OFFICE_AGENT_ANNOTATIONS,
   OFFICE_AGENT_APOLOGIES,
   OFFICE_AGENT_LONG_TURN_CHARS,
   OFFICE_AGENT_USER_THROTTLED,
+  OFFICE_AGENT_WORKFLOW,
   DEFAULT_OFFICE_AGENT_LEDGER_DIR,
   ChatDeleter,
   adjustmentResult,
@@ -209,6 +211,7 @@ export {
   deleteOfficeAgentChats,
   listOfficeAgentChats,
   noteOfficeAgentUsedUp,
+  officeAgentAdjusted,
   officeAgentChatDeletionsSettled,
   officeAgentChatSignal,
   officeAgentContractSignal,
@@ -217,6 +220,7 @@ export {
   officeAgentModelFor,
   officeAgentRefuses,
   officeAgentUsedUp,
+  officeAgentWorkflowOf,
   parseThought,
   readOfficeAgentContract,
   refreshOfficeAgentAllowance,
@@ -230,6 +234,11 @@ export {
   type OfficeAgentContractEntry,
   type OfficeAgentModel,
   type OfficeAgentSessionOptions,
+  type OfficeAgentTurnContext,
+  type OfficeAgentTurnReader,
+  type OfficeAgentTurnResult,
+  type OfficeAgentWorkflow,
+  type OfficeAgentWorkflowApp,
 } from "./office-agent.js";
 
 export {

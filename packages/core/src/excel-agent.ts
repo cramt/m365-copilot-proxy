@@ -1,7 +1,7 @@
 import type { AugLoopClient } from "./augloop.js";
 import { EXCEL_FLIGHTS } from "./excel-flights.js";
 import { createLogger, trunc } from "./log.js";
-import { OFFICE_AGENT_ANNOTATIONS, OFFICE_AGENT_APOLOGIES, type OfficeAgentApp, type OfficeAgentFunctionResult, type OfficeAgentModel } from "./office-agent.js";
+import { OFFICE_AGENT_ANNOTATIONS, OFFICE_AGENT_APOLOGIES, type OfficeAgentWorkflowApp, type OfficeAgentFunctionResult, type OfficeAgentModel } from "./office-agent.js";
 import type { MeteredBudget } from "./priority-access.js";
 
 const log = createLogger("excel-agent");
@@ -185,7 +185,7 @@ export const EXCEL_NO_FINANCE_TOOLS: OfficeAgentFunctionResult = { contentType: 
 const EXCEL_CLIENT_FEATURES: readonly string[] = ["ChainOfActionsSegmentV1", "ChainOfActionsSearchDetailsV1", "ReviewingChanges"];
 
 /** Excel, as the OfficeAgent workflow's session and turns need it (office-agent.ts). */
-export const EXCEL_AGENT: OfficeAgentApp = {
+export const EXCEL_AGENT: OfficeAgentWorkflowApp = {
   backend: "excel",
   name: "Excel",
   client: EXCEL_CLIENT,
