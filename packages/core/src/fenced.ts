@@ -1482,8 +1482,8 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
   const n = rawLines.length;
   const lineStarts = new Int32Array(n);
   const parsed: Array<FenceLine | null> = new Array(n);
-  const maxBareTick = new Int32Array(n + 1);
-  const maxBareTilde = new Int32Array(n + 1);
+  const nextTick = new Int32Array(n + 1);
+  const nextTilde = new Int32Array(n + 1);
   {
     let pos = from;
     for (let k = 0; k < n; k++) {
@@ -1492,135 +1492,105 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
       parsed[k] = fenceLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
       pos += raw.length + 1;
     }
+    nextTick[n] = n;
+    nextTilde[n] = n;
     for (let k = n - 1; k >= 0; k--) {
-      let bt = maxBareTick[k + 1];
-      let btl = maxBareTilde[k + 1];
       const pf = parsed[k];
-      if (pf && pf.bare) {
-        if (pf.char === "`") { if (pf.len > bt) bt = pf.len; }
-        else if (pf.len > btl) btl = pf.len;
-      }
-      maxBareTick[k] = bt;
-      maxBareTilde[k] = btl;
+      nextTick[k] = pf && pf.char === "`" ? k : nextTick[k + 1];
+      nextTilde[k] = pf && pf.char === "~" ? k : nextTilde[k + 1];
     }
   }
-  interface Lookahead {
-    minDeltaFrom: Int32Array;
-    prefixDelta: Int32Array;
-    hasBadFrom: Uint8Array;
-    hasUnclosedCallFrom: Uint8Array;
-    longDepthAt: Int32Array;
-  }
-  // Memoize per-(char, len, openIsTool) nesting lookaheads (bounded so
-  // adversarial inputs with many distinct fence lengths stay O(n)).
-  const lookaheads = new Map<string, Lookahead | null>();
-  const getLookahead = (ch: string, len: number, openIsTool: boolean): Lookahead | null => {
-    const key = `${ch}:${len}:${openIsTool ? 1 : 0}`;
-    if (lookaheads.has(key)) return lookaheads.get(key)!;
-    if (lookaheads.size >= 8) {
-      lookaheads.set(key, null);
-      return null;
+  const infoIsToolCache = new Map<string, boolean>();
+  const isToolCached = (info: string): boolean => {
+    let hit = infoIsToolCache.get(info);
+    if (hit === undefined) {
+      hit = isTool(info);
+      infoIsToolCache.set(info, hit);
     }
-    // Pass 1: find matched atomic spans (opener length > len closed by a bare
-    // fence of length >= opener.len) and track any unclosed longer openers.
-    // Openers already in asBody are excluded so rescans unlock the fast path.
-    const stk: Array<{ len: number; idx: number; isTool: boolean }> = [];
-    const spanClose = new Int32Array(n).fill(-1);
-    const hasBadFrom = new Uint8Array(n + 1);
-    const hasUnclosedCallFrom = new Uint8Array(n + 1);
-    const longDepthDelta = new Int32Array(n + 1);
-    for (let k = 0; k < n; k++) {
-      const pf = parsed[k];
-      if (!pf || pf.char !== ch) continue;
-      const top = stk.length > 0 ? stk[stk.length - 1] : null;
-      if (pf.bare) {
-        if (top && pf.len >= top.len) {
-          stk.pop();
-          if (top.len > len) {
-            spanClose[top.idx] = k;
-            longDepthDelta[top.idx] += 1;
-            longDepthDelta[k + 1] -= 1;
-          }
-        }
-        continue;
-      }
-      if (asBody.has(lineStarts[k])) continue;
-      if (top) {
-        const nests = pf.len === top.len || (pf.len > top.len && rescans < MAX_RESCANS);
-        if (nests) stk.push({ len: pf.len, idx: k, isTool: isTool(pf.info) });
-      } else if (pf.len === len || (pf.len > len && rescans < MAX_RESCANS)) {
-        stk.push({ len: pf.len, idx: k, isTool: isTool(pf.info) });
-      }
-    }
-    // Any remaining opener with len > len is unclosed. Mark whether it can
-    // trigger unmatched.length > 0 (conservative: if unsure, mark bad).
-    for (const s of stk) {
-      if (s.len > len) {
-        const isCall = s.isTool && (!openIsTool || s.len >= len + 3);
-        if (isCall) hasUnclosedCallFrom[s.idx] = 1;
-        else hasBadFrom[s.idx] = 1;
-      }
-    }
-    // Track how many matched longer spans cover each line k.
-    const longDepthAt = new Int32Array(n + 1);
-    for (let k = 0; k < n; k++) {
-      longDepthAt[k] = (k > 0 ? longDepthAt[k - 1] : 0) + longDepthDelta[k];
-    }
-    // Pass 2: compute prefix depth delta for len == len openers (+1) and bare
-    // closers >= len (-1), jumping atomically over matched len > len spans.
-    // Unclosed len > len openers mark lines unsafe for the balance path.
-    const prefixDelta = new Int32Array(n + 1);
-    let delta = 0;
-    for (let k = 0; k < n; k++) {
-      prefixDelta[k] = delta;
-      if (spanClose[k] !== -1) {
-        const end = spanClose[k];
-        for (let m = k + 1; m <= end; m++) prefixDelta[m] = delta;
-        k = end;
-        continue;
-      }
-      if (hasBadFrom[k] || hasUnclosedCallFrom[k]) {
-        // Conservatively stop advancing delta inside an unclosed longer block;
-        // callers check hasBadFrom[start] (and hasUnclosedCallFrom when bare closers exist).
-        continue;
-      }
-      const pf = parsed[k];
-      if (!pf || pf.char !== ch) continue;
-      if (pf.bare) {
-        if (pf.len >= len) delta -= 1;
-      } else if (!asBody.has(lineStarts[k]) && pf.len === len) {
-        delta += 1;
-      }
-    }
-    prefixDelta[n] = delta;
-    const minDeltaFrom = new Int32Array(n + 1);
-    minDeltaFrom[n] = prefixDelta[n];
-    for (let k = n - 1; k >= 0; k--) {
-      if (hasBadFrom[k + 1]) hasBadFrom[k] = 1;
-      if (hasUnclosedCallFrom[k + 1]) hasUnclosedCallFrom[k] = 1;
-      minDeltaFrom[k] = prefixDelta[k] < minDeltaFrom[k + 1] ? prefixDelta[k] : minDeltaFrom[k + 1];
-    }
-    const la: Lookahead = { minDeltaFrom, prefixDelta, hasBadFrom, hasUnclosedCallFrom, longDepthAt };
-    lookaheads.set(key, la);
-    return la;
+    return hit;
   };
-  const canFastFinalize = (nextLineIdx: number, ch: string, len: number, openIsTool: boolean, isMidLine: boolean): boolean => {
-    if (nextLineIdx >= n) return true;
-    const maxBare = ch === "`" ? maxBareTick[nextLineIdx] : maxBareTilde[nextLineIdx];
-    const la = getLookahead(ch, len, openIsTool);
-    if (!la) return false;
-    if (la.hasBadFrom[nextLineIdx]) return false;
-    // Fast-path A: no bare closer >= len anywhere ahead, and no non-call
-    // unclosed longer opener ahead. Also safe for unclosed doubled tool openers.
-    if (maxBare < len) return true;
-    // Fast-path B: requires no unclosed longer opener ahead and no matched
-    // longer span opened strictly before nextLineIdx straddling nextLineIdx.
-    // Mid-line resumes (opensNext) rewrite line nextLineIdx - 1 from len*2 to len,
-    // so fall back conservatively whenever a bare closer >= len exists ahead.
-    if (isMidLine) return false;
-    if (la.hasUnclosedCallFrom[nextLineIdx]) return false;
-    if (la.longDepthAt[nextLineIdx] > 0) return false;
-    return la.minDeltaFrom[nextLineIdx] >= la.prefixDelta[nextLineIdx];
+  const lineIsTool = new Int8Array(n).fill(-1);
+  const isToolLine = (k: number): boolean => {
+    let v = lineIsTool[k];
+    if (v === -1) {
+      v = isToolCached(parsed[k]!.info) ? 1 : 0;
+      lineIsTool[k] = v;
+    }
+    return v === 1;
+  };
+  // Exact memoization over opener lines (valid for fixed `asBody` and `rescans`):
+  // - closeOf[k]: line index where the opener pushed at line k is popped, or -1 if unknown.
+  // - eofState[k]: 0 unknown, 1 unclosed with no unmatched openers in [k..EOF] starting
+  //   with outer = k, 2 unclosed with at least one unmatched opener in [k..EOF].
+  // Because nested lines only inspect stack.top, both values depend solely on line k
+  // (never on frames below k), so they stay exact regardless of earlier lines or keys.
+  const closeOf = new Int32Array(n).fill(-1);
+  const eofState = new Uint8Array(n);
+  const survives = (outerLen: number, outerIsTool: boolean, sLen: number, sIsTool: boolean): boolean => {
+    if (sLen <= outerLen) return true;
+    return sIsTool && (!outerIsTool || sLen >= outerLen + 3);
+  };
+  const canFastFinalize = (
+    nextLineIdx: number,
+    ch: string,
+    openLen: number,
+    openIsTool: boolean,
+    pushI: FenceLine | null,
+  ): boolean => {
+    const nextFence = ch === "`" ? nextTick : nextTilde;
+    const localStack: Array<{ idx: number; len: number; isTool: boolean }> = [
+      { idx: -1, len: openLen, isTool: openIsTool },
+    ];
+    if (pushI) {
+      localStack.push({ idx: -1, len: pushI.len, isTool: isToolCached(pushI.info) });
+    }
+    const finishUnclosed = (tailSafe: boolean, tailIdx: number, tailLen: number, tailIsTool: boolean): boolean => {
+      let safe = tailSafe;
+      let nextLen = tailLen;
+      let nextIsTool = tailIsTool;
+      let hasNext = tailIdx >= 0;
+      for (let j = localStack.length - 1; j >= 0; j--) {
+        const cur = localStack[j];
+        const curSafe = hasNext ? safe && survives(cur.len, cur.isTool, nextLen, nextIsTool) : true;
+        if (cur.idx >= 0) eofState[cur.idx] = curSafe ? 1 : 2;
+        safe = curSafe;
+        nextLen = cur.len;
+        nextIsTool = cur.isTool;
+        hasNext = true;
+      }
+      return safe;
+    };
+    let k = nextFence[Math.min(nextLineIdx, n)];
+    while (k < n) {
+      const pf = parsed[k]!;
+      const top = localStack[localStack.length - 1];
+      if (pf.bare) {
+        if (pf.len >= top.len) {
+          if (top.idx >= 0) closeOf[top.idx] = k;
+          localStack.pop();
+          if (localStack.length === 0) return false;
+        }
+        k = nextFence[k + 1];
+        continue;
+      }
+      if (!asBody.has(lineStarts[k])) {
+        const nests = pf.len === top.len || (pf.len > top.len && rescans < MAX_RESCANS);
+        if (nests) {
+          const closedAt = closeOf[k];
+          if (closedAt >= 0) {
+            k = nextFence[closedAt + 1];
+            continue;
+          }
+          const state = eofState[k];
+          if (state !== 0) {
+            return finishUnclosed(state === 1, k, pf.len, isToolLine(k));
+          }
+          localStack.push({ idx: k, len: pf.len, isTool: isToolLine(k) });
+        }
+      }
+      k = nextFence[k + 1];
+    }
+    return finishUnclosed(true, -1, 0, false);
   };
 
   let cursor = from;
@@ -1710,12 +1680,23 @@ function scanFences(text: string, isTool: (info: string) => boolean, from = 0, a
             const closerEnd = offset + f.indent + top.len;
             glued = { bodyEnd: offset - 1, end: closerEnd, next: closerEnd, opensNext: true };
           }
+          // Account for any opener pushed on line i itself (FENCE_RUN_THEN_TEXT,
+          // opensNext, or a fence line with a glued closer) before checking lines
+          // i + 1 .. n - 1 with the exact memoized suffix evaluator.
+          const pushI =
+            f &&
+            f.char === top.char &&
+            !f.bare &&
+            (f.len === top.len || (f.len > top.len && rescans < MAX_RESCANS)) &&
+            !asBody.has(offset)
+              ? f
+              : null;
           // If no later line can close this top-level fence or trigger an
           // unmatched rescan, commit the glued block immediately and advance
           // cursor so later rescans never revisit it (#202).
           if (
             glued &&
-            canFastFinalize(i + 1, top.char, top.len, isTool(open.info), glued.next <= lineEnd) &&
+            canFastFinalize(i + 1, top.char, top.len, isToolCached(open.info), pushI) &&
             !openHeredoc(text.slice(open.bodyStart, Math.max(open.bodyStart, glued.bodyEnd)))
           ) {
             blocks.push(...iterBlocks, {
