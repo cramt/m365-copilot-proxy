@@ -377,7 +377,7 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Cost:** one long turn per size; on a credit-billed model, a costly one.
 - **Last run:** 2026-12-15, `Gpt_63_Astra_Reasoning` (hypotheses §73 F213).
 
-### E-OFFICE — what answers an entry of Word's or Excel's Copilot agent, what its turns count on, how much it reads (§78, §82)
+### E-OFFICE — what answers an entry of an Office app's Copilot agent, what its turns count on, how much it reads (§78, §82, §85)
 - **Hypothesis:** an entry of the pane's model picker reaches a model of its own when its answers differ
   from those of an ID the agent doesn't know (the agent answers any ID), and each of its turns takes one
   unit of the allowance that the app's model contract names for it.
@@ -393,6 +393,9 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   node scripts/office-agent-probe.mjs --ask primes --effort none,low,max gpt-6.1-sol
   node scripts/office-agent-probe.mjs --app excel --contract claude-opus-5  # Excel's counts; no turn
   node scripts/office-agent-probe.mjs --app excel --ask recall claude-sonnet-5.5 auto NotAModel123
+  node scripts/office-agent-probe.mjs --app ppt --ask pong claude-opus-5.5 Opus56 NotAModel123  # which ID serves each
+  node scripts/office-agent-probe.mjs --app ppt --ask primes --effort none,low,max auto         # the level that each ran at
+  node scripts/office-agent-probe.mjs --app ppt --pause 3600 --prompt "Remember the note: K7. Reply: stored" --then "Which note?" auto
   ```
   A model is one of the proxy's names (`/v1/models`, with or without the suffix) or any ID to send as the
   turn's `selectedModel`. `--chat-mode on|off` sends every turn in the pane's Chat mode or without it;
@@ -406,7 +409,13 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   `…Word` keys), with a turn that the throttle counts; with `--contracts-only` it sends none. `--app excel`
   asks Excel's agent with the same options: its models are sent without the Chat mode unless `--chat-mode on`
   is given, a made-up ID is the control as for Word, and its allowances are in no map, so only the contract
-  shows them (§82 F250).
+  shows them (§82 F250). `--app ppt` asks PowerPoint's agent, whose turns name the ID as `agentModelType` and
+  whose server names the ID that it serves a turn with and the level that the turn ran at: a turn's printed
+  lines have both once the server has named them (`served as PowerPoint/Sonnet55@medium`), and how many
+  outputs of each kind came. That agent keeps a conversation in the session it began in, so
+  `--pause <seconds>` between a cell's turns, which keeps the session's connection open for at least that
+  long, measures how long the agent keeps a conversation (§85 F262). `--resume` doesn't bring a conversation
+  back on this agent: a turn on another session had nothing of the conversation that it named.
 - **Read:** per turn the result, the time from its signal to the first text and to the end, the number of
   deltas that the text came in and the reasoning's length; the counts from `--contract` before and after, or
   from `metering.mjs`. A reply in the made-up ID's words says nothing about the entry; a dated question that
@@ -422,13 +431,17 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   Sonnet 5.5 has 80 a day, Opus 5.5, GPT-6.2 Sol and `gpt-6.1-sol` 40 each, and `claude-opus-5` shares 40 with
   `Opus45` to `Opus48`; `auto`, `gpt-5.6` and `gpt-5.5` counted on none (§82 F250). Every turn of Word's
   agent counts towards the account's throttle, with the turns of the `chat` backend (F238), and the turn
-  budget counts a turn of Excel's agent in the same way (no throttle on those has been seen). `--contract`
+  budget counts the other agents' turns in the same way (no throttle on those has been seen). `--contract`
   sends no turn, and the throttle didn't count the asks of Word's contract (F239). With
   `M365_AVOID_THROTTLING=1` each turn waits for the turn budget, and a run stops at its first throttled turn
   (exit 75). A turn of Word's agent that is left running takes its unit when it ends (F229), so read the
   counts again later after a turn that got no reply. The chats that a run opened are deleted from Copilot
-  history after each cell unless `--keep` is given.
-- **Last run:** 2026-12-26 on Word's agent (hypotheses §78), 2026-12-28 on Excel's agent (§82).
+  history after each cell unless `--keep` is given. With a `--pause` of more than 5 s a conversation's chat is
+  deleted during the pause, 5 s after the turn before it, and the cell's next turn goes into a conversation
+  without a chat. On PowerPoint's agent the contract names 80 turns a day for Sonnet 5.5 and 40 for Opus 5.5
+  on a premium account, and 15 answered turns on each moved neither count (§85 F265).
+- **Last run:** 2026-12-29 on Word's agent (one needle turn of 3.0M characters, §85 F267; before that
+  2026-12-26, hypotheses §78), 2026-12-28 on Excel's agent (§82), 2026-12-29 on PowerPoint's agent (§85).
 
 ### E-CONCURRENT — does one proxy answer clients on the `chat` backend and on the Office apps' agents at once? (§83 F257, §85 F262)
 - **Hypothesis:** each conversation has a session and a connection of its own, so requests on several

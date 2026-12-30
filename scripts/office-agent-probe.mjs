@@ -34,6 +34,13 @@
 //                       reply is written?
 //   --then <text>       a second turn in the same conversation (repeatable): does the server keep it?
 //                       A cell ends at its first turn that doesn't end `Success`
+//   --pause <seconds>   wait before each turn of a cell after its first turn: for how long without a
+//                       turn does the agent keep the conversation? Where the agent keeps it in the
+//                       session it began in (PowerPoint's agent), the session's connection stays open
+//                       without a turn for the pause and 20 minutes more, and for 80 minutes at least.
+//                       After a session that was lost, the next turn's line names another `conversation`.
+//                       Without --keep the conversation's chat is deleted 5 s after a turn, so during a
+//                       pause of more than 5 s: the next turn then goes into a conversation without a chat
 //   --effort <levels>   comma list of reasoning levels, one cell each: default (the entry's own), none,
 //                       low, medium, high, xhigh, max (default: default). One below the entry's lowest
 //                       goes as the lowest, and the row names the level that was sent
@@ -76,6 +83,15 @@
 // (§85 F262), so a later turn of a cell that goes again opens a new conversation on the new session.
 // Each row, and the first printed line of each turn and of each contract, begins with the backend of
 // the app that was asked (`word`, `excel` or `ppt`).
+//
+// A row has `served` when an output that came after the turn's last signal named the model ID that the
+// server serves the turn with. It is the stream's origin then: the app, that ID and, when the turn's
+// final output names it, the level that the turn ran at (`PowerPoint/Sonnet55@medium`). Only PowerPoint's
+// agent names the ID: a turn of Word's agent or of Excel's agent has no `served`, and neither has a
+// turn that ended before the server named an ID. Where the agent's outputs name the kinds of their
+// pieces (`chunkType`, PowerPoint's agent), a row has how many of each kind came after the turn's last
+// signal (`pieces`). An output with a change to the presentation (`pptEditsPayload`) names no kind and
+// is counted as `edit`.
 //
 // Cost: one turn of the app's agent per cell and per --then, and for --fill one per log and one for
 // the question. On a premium account each metered entry counts its own turns (Word's Opus 5.5 40 a day
@@ -140,7 +156,7 @@ const QUESTIONS = {
   pong: "Reply with exactly the single word: pong",
 };
 
-const USAGE = "Usage: node scripts/office-agent-probe.mjs [--app word|excel|ppt] [--ask selfid|events|recall|oct25|primes|pong] [--prompt <text>] [--needle <sizes>] [--fill <sizes>] [--count <targets>] [--then <text>]… [--effort <levels>] [--repeat <n>] [--gap <s>] [--no-web] [--chat-mode on|off] [--flight <name>:<value>]… [--field <json>] [--resume <id>] [--stop-after <s>] [--keep] [--history] [--contract] <model>…";
+const USAGE = "Usage: node scripts/office-agent-probe.mjs [--app word|excel|ppt] [--ask selfid|events|recall|oct25|primes|pong] [--prompt <text>] [--needle <sizes>] [--fill <sizes>] [--count <targets>] [--then <text>]… [--pause <s>] [--effort <levels>] [--repeat <n>] [--gap <s>] [--no-web] [--chat-mode on|off] [--flight <name>:<value>]… [--field <json>] [--resume <id>] [--stop-after <s>] [--keep] [--history] [--contract] <model>…";
 
 const { values, positionals: named } = parseArgs({
   allowPositionals: true,
@@ -152,6 +168,7 @@ const { values, positionals: named } = parseArgs({
     fill: { type: "string" },
     count: { type: "string" },
     then: { type: "string", multiple: true, default: [] },
+    pause: { type: "string", default: "0" },
     effort: { type: "string", default: "default" },
     repeat: { type: "string", default: "1" },
     gap: { type: "string", default: "5" },
@@ -205,6 +222,7 @@ function number(option) {
 }
 const repeat = Math.max(1, number("repeat"));
 const gapMs = number("gap") * 1000;
+const pauseMs = number("pause") * 1000;
 const stopAfterMs = values["stop-after"] ? number("stop-after") * 1000 : 0;
 /** The sizes that an option lists: `150000`, or `4x150000` for four of them. */
 function sizes(option) {
@@ -238,11 +256,22 @@ if (values.history) {
 
 mkdirSync(outDir, { recursive: true });
 const framesFile = join(outDir, "frames.ndjson");
-/** Writes a session's frames, and says when one sends a turn. */
-const onFrame = (cell, onTurnSent = () => {}) => (dir, text) => {
+/**
+ * Writes a session's frames, says when one sends a turn, and records in `seen` what an agent's outputs
+ * name: how many pieces of each kind (`chunkType`), and whether one names the model ID that the server
+ * serves the turn with, in the fields that the core takes it from (powerpoint-agent.ts).
+ */
+const onFrame = (cell, onTurnSent = () => {}, seen = { kinds: {}, served: false }) => (dir, text) => {
   const frame = safeParse(text);
   appendFileSync(framesFile, JSON.stringify({ t: Date.now(), cell, dir, frame }) + "\n");
   if (dir === "send" && sendsTurn(frame)) onTurnSent();
+  if (dir !== "recv") return;
+  for (const item of (frame?.ops ?? []).flatMap((op) => op.items ?? [])) {
+    const kind = item.body?.chunkType ?? (item.body?.pptEditsPayload ? "edit" : undefined);
+    if (typeof kind === "string") seen.kinds[kind] = (seen.kinds[kind] ?? 0) + 1;
+    const named = item.body?.agentTelemetry?.agentModelTypeUsed ?? item.body?.finalResponse?.agentTelemetry?.agentModelTypeUsed ?? item.body?.modelDecision?.resolvedModel;
+    if (typeof named === "string" && named) seen.served = true;
+  }
 };
 function safeParse(s) {
   try { return JSON.parse(s); } catch { return s; }
@@ -377,6 +406,13 @@ const prompts = values.needle
 const web = !(values["no-web"] || values.needle || values.fill || values.count || (!values.prompt && ["events", "recall", "oct25"].includes(values.ask)));
 const efforts = values.effort.split(",").map((s) => s.trim()).filter(Boolean);
 const signalFields = values.field ? JSON.parse(values.field) : undefined;
+// With --pause, the connection of a session that keeps a conversation has to stay open through the
+// pause and through the wait for the account's turn budget that can follow it (turnMayGo: 15 minutes
+// at most, unless M365_BUDGET_MAX_WAIT_MIN names another time), and for no less than the core keeps
+// such a connection open by itself (CONVERSATION_SESSION_IDLE_MS in office-agent.ts, which the core
+// doesn't export).
+const KEPT_SESSION_IDLE_MS = 60 * 60_000;
+const AFTER_PAUSE_MS = 20 * 60_000;
 
 const rows = [];
 let first = true;
@@ -417,13 +453,21 @@ cells: for (const name of positionals) {
       const sent = officeAgentEffort(officeAgentModelFor(app, name), effort === "default" ? undefined : effort);
       let signals = 0;
       let sentAt = 0; // when the turn's last signal went
+      /** What the outputs that came after the turn's last signal named (onFrame). */
+      const seen = { kinds: {}, served: false };
+      const clearSeen = () => {
+        seen.kinds = {};
+        seen.served = false;
+      };
       const sending = onFrame(cell, () => {
         signals++;
         sentAt = Date.now();
-      });
-      const session = new OfficeAgentSession(app, { saveHistory: values.keep || undefined, onFrame: sending, client, webSearch: web, signalFields, conversationId: values.resume });
+        clearSeen();
+      }, seen);
+      const session = new OfficeAgentSession(app, { saveHistory: values.keep || undefined, onFrame: sending, client, webSearch: web, signalFields, conversationId: values.resume, ...(pauseMs && workflow.conversationInSession ? { idleCloseMs: Math.max(pauseMs, KEPT_SESSION_IDLE_MS) + AFTER_PAUSE_MS } : {}) });
       const turns = [prompt.text, ...(prompt.then ?? []), ...values.then];
       for (const [i, text] of turns.entries()) {
+        for (const until = Date.now() + (i ? pauseMs : 0); Date.now() < until && !stopped; ) await sleep(Math.min(1000, until - Date.now()));
         if (!(await turnMayGo((line) => console.log(`${cell}: ${line}`)))) {
           stopped ||= "the account's turn budget let no turn go";
           break;
@@ -436,9 +480,16 @@ cells: for (const name of positionals) {
         const timer = stopAfterMs ? setTimeout(() => ac.abort(), stopAfterMs) : null;
         signals = 0;
         sentAt = Date.now();
+        clearSeen();
         let reasoning = "";
+        let stream;
+        /** The row's `served` and `pieces`: none when no signal of the turn was sent, since an output that came then is one of an earlier turn. */
+        const seenFields = () => ({
+          ...(signals && seen.served ? { served: stream.contentOrigin } : {}),
+          ...(signals && Object.keys(seen.kinds).length ? { pieces: { ...seen.kinds } } : {}),
+        });
         try {
-          const stream = await session.run(text, name, ac.signal, false, [], undefined, {
+          stream = await session.run(text, name, ac.signal, false, [], undefined, {
             reasoningEffort: effort === "default" ? undefined : effort,
             onReasoning: (d) => {
               if (!reasoning) row.firstReasoningMs = Date.now() - sentAt;
@@ -458,6 +509,7 @@ cells: for (const name of positionals) {
             result: stream.result,
             messageType: stream.messageType,
             turnState: stream.turnState,
+            ...seenFields(),
             text: stream.fullText,
             streamedEqualsText: streamed === stream.fullText,
             deltas,
@@ -466,7 +518,7 @@ cells: for (const name of positionals) {
             ...(i === (prompt.asks ?? 0) ? prompt.check(stream.fullText) : {}),
           });
         } catch (err) {
-          Object.assign(row, { ms: Date.now() - sentAt, signals, error: err?.message ?? String(err), conversationId: session.serverConversationId });
+          Object.assign(row, { ms: Date.now() - sentAt, signals, error: err?.message ?? String(err), ...seenFields(), conversationId: session.serverConversationId });
         } finally {
           going = null;
           if (timer) clearTimeout(timer);
@@ -474,14 +526,18 @@ cells: for (const name of positionals) {
         rows.push(row);
         const head = `${app.backend} ${cell}${effort !== "default" && sent !== effort ? ` (sent ${sent ? `at ${sent}` : "without a level"})` : ""}${turns.length > 1 ? ` turn ${i}` : ""}`;
         const again = signals > 1 ? `, sent ${signals} times` : "";
-        if (row.error) console.log(`${head}: ERROR ${row.error} (${row.ms} ms${again})`);
+        const served = row.served ? `served as ${row.served}` : "";
+        const pieces = row.pieces ? `pieces: ${Object.entries(row.pieces).map(([kind, count]) => `${kind} ${count}`).join(", ")}` : "";
+        if (row.error) console.log([`${head}: ERROR ${row.error} (${row.ms} ms${again})`, served, pieces].filter(Boolean).join("\n    "));
         else {
           console.log(`${head}: ${row.result?.value ?? "no result"}${row.result?.errorCode ? ` (${row.result.errorCode})` : ""} in ${row.ms} ms${again}, first text ${row.firstTextMs ?? "-"} ms, ${row.deltas} delta(s), reasoning ${reasoning.length} chars`);
           console.log(`    ${JSON.stringify(row.text.length > 600 ? `${row.text.slice(0, 600)}…<${row.text.length} chars>` : row.text)}`);
           if (row.codes) console.log(`    ${row.chars} chars sent, codes found ${row.found}/3`);
           if (row.logs) console.log(`    logs kept: ${row.logs.map((l, n) => (l.kept ? n + 1 : 0)).filter(Boolean).join(" ") || "none"} of ${row.logs.length}, ${row.logs.map((l) => l.chars).join(" + ")} chars`);
           if (row.target) console.log(`    counted to ${row.contiguousTo} of ${row.target}, ${row.replyChars} chars${row.text.length > 600 ? `, ends ${JSON.stringify(row.text.slice(-80))}` : ""}`);
-          if (row.conversationId) console.log(`    conversation ${row.conversationId}`);
+          const origin = [row.conversationId ? `conversation ${row.conversationId}` : "", served].filter(Boolean).join(", ");
+          if (origin) console.log(`    ${origin}`);
+          if (pieces) console.log(`    ${pieces}`);
           if (reasoning) console.log(`    reasoning: ${JSON.stringify(reasoning.length > 300 ? `${reasoning.slice(0, 300)}…` : reasoning)}`);
           if (row.result?.message) console.log(`    message: ${row.result.message}`);
         }
