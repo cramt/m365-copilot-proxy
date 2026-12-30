@@ -3243,16 +3243,28 @@ describe("A scenario the account isn't licensed for: a progress line and nothing
     noteRequestOutcome(false, "");
   });
 
-  async function send(model: string, { stream = false, withTools = false } = {}) {
+  async function send(model: string, { stream = false, withTools = false, turns = [PROGRESS_ONLY, PROGRESS_ONLY, PROGRESS_ONLY] }: {
+    stream?: boolean; withTools?: boolean; turns?: typeof scripted.queue;
+  } = {}) {
     scripted.result = null;
     scripted.models = [];
     scripted.agentFlags = [];
-    scripted.queue = [PROGRESS_ONLY, PROGRESS_ONLY, PROGRESS_ONLY];
+    scripted.queue = turns;
     return respond(ChatCompletionRequest.parse({
       model, stream, ...(withTools ? { tools } : {}),
       messages: [{ role: "user", content: `hello ${Math.random()}` }],
     }));
   }
+
+  it.each(["gpt-6.2", "claude-opus"])("retries a progress-only turn for the gated %s tone without an agent (#215)", async (model) => {
+    const res = await send(model, {
+      turns: [{ ...PROGRESS_ONLY, turnState: "Failed" }, { fullText: "Recovered" }],
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).choices[0].message.content).toBe("Recovered");
+    expect(scripted.agentFlags).toEqual([false, false]);
+    expect(scripted.texts.at(-1)).toBe("Please continue.");
+  });
 
   it("stops after one turn over StreamHub's default scenario, says what to set, and doesn't start the throttle backoff", async () => {
     process.env.M365_TRANSPORT = "streamhub";
