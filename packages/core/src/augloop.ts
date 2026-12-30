@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { untilAborted } from "./abort.js";
 import { getTokenForScope, LOGIN_USER_AGENT } from "./auth.js";
 import { envFlag } from "./env-flags.js";
 import { createLogger, fileLoggingEnabled, trunc, FRAME_DIR } from "./log.js";
@@ -24,6 +25,10 @@ const log = createLogger("augloop");
 // - `~` both ways every 30 s;
 // - after the socket closes, a session init on the slice with the session's key,
 //   origin and anonymous token, which finds the same session again.
+//
+// A session has a store for blobs too: `POST /files` on the session's host puts
+// blobs there, and a workflow of the session finds them by their keys. Word's
+// client wasn't seen to use it.
 
 /** The scope of AugLoop's token. The proxy's MSAL client gets it silently, as it gets Chathub's. */
 export const AUGLOOP_SCOPE = "https://augloop.office.com/v2/.default";
@@ -40,10 +45,23 @@ const ACTIVATION_TIMEOUT_MS = 10_000;
 const KEEPALIVE_MS = 30_000;
 /** A socket on which nothing has come for this long, not even the keepalive's answer, is terminated. */
 const SILENT_SOCKET_MS = 3 * KEEPALIVE_MS;
-/** The connection closes itself this long after its last turn. The server closes a socket 20 minutes
- *  after the client's last message, and keepalives don't count; it also closed one 75 minutes after it
- *  was opened, whatever the client had sent (docs/hypotheses.md §78). */
+/** The connection closes itself this long after its last turn or upload, unless it was opened with
+ *  another time (`idleCloseMs`). The server closes a socket 20 minutes after the client's last
+ *  message, and keepalives don't count; it also closed one 75 minutes after it was opened, whatever
+ *  the client had sent (docs/hypotheses.md §78). */
 const IDLE_CLOSE_MS = 10 * 60_000;
+/** The longest delay that a timer can have: one set for longer runs after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/** How long one try of an upload into the session's store may take. The uploads of eleven blobs, 7.6 kB in all, that were answered at the first try took a median of 0.4 s: 99% of them 0.1 to 3.8 s, and the others 5.4 to 10.6 s (2026-12-28 and 29). */
+const UPLOAD_TIMEOUT_MS = 30_000;
+/**
+ * How often an upload is tried, and the wait before its second try, which is doubled before the third. A try
+ * that got no answer, one that got an HTTP 5xx and a success whose text didn't come whole are tried again: the
+ * same blobs go under the same keys. Three uploads got no connection to a session's host in 10 s at the first
+ * try, and the two of them that were tried again were answered at the second (2026-12-28 and 29).
+ */
+const UPLOAD_ATTEMPTS = 3;
+const UPLOAD_RETRY_DELAY_MS = 500;
 // Word's client sends the session a new token 4 minutes before the one it has
 // expires; when a token comes with less than that left it asks again in 30 s,
 // at most 3 times in a row.
@@ -130,11 +148,26 @@ export interface AugLoopClient {
 
 export interface AugLoopOpenOptions {
   client: AugLoopClient;
-  /** A token for AUGLOOP_SCOPE; called again for each refresh. Defaults to getTokenForScope. */
+  /** A token for AUGLOOP_SCOPE; called again for each refresh, for each reconnect whose answer doesn't say that the session still has a token, and for each upload that has blobs to send. Defaults to getTokenForScope. */
   getToken?: () => Promise<string>;
   signal?: AbortSignal;
   /** Gets every frame but the keepalives, without its tokens (redactFrame): for probes that keep them. */
   onFrame?: (dir: "send" | "recv", frame: string) => void;
+  /**
+   * How long the connection stays open without a turn or an upload, in ms
+   * (default 10 minutes). A workflow that keeps a conversation in the session it
+   * began in, as PowerPoint's agent does (docs/hypotheses.md §85), needs a longer
+   * time: the server ends a session some minutes after its socket closed. A value
+   * that is not a number above 0 counts as the default, and one above 2^31-1 ms
+   * counts as 2^31-1 ms, the longest delay that a timer can have.
+   */
+  idleCloseMs?: number;
+}
+
+/** One blob for a session's store: its key there, and its bytes. */
+export interface AugLoopBlob {
+  key: string;
+  bytes: Uint8Array;
 }
 
 async function defaultToken(): Promise<string> {
@@ -225,10 +258,39 @@ interface SessionInfo {
   sessionKey: string;
   origin: string;
   sliceUrl: string;
+  /**
+   * The address that an answer to a session init named for the session
+   * (`sessionUrlBase`: `https://<slice's host>/v2/session`), as the answer had it;
+   * empty when none has named one since `sliceUrl` last changed. The session's
+   * store takes blobs on the host of this address (storeUrl).
+   */
+  sessionUrlBase: string;
   anonymousToken: string;
   /** When the anonymous token expires (ms). */
   anonymousTokenExpiresAt: number;
 }
+
+/** The scheme of the store's address, by the scheme of the address that was named for the session or for its slice. */
+const STORE_SCHEMES: Record<string, string> = { "https:": "https:", "wss:": "https:", "http:": "http:", "ws:": "http:" };
+
+/**
+ * Where a session's store takes blobs: `/files` on the host of the address that
+ * an answer to a session init named for the session, or else on the host of the
+ * session's slice. Throws for an address that is no URL of the four schemes
+ * above: each URL of those names a host. `<host>:<port>/…` is a URL too, one that
+ * has the scheme `<host>:` and names no host. The store's address made from it
+ * would be `https:///files`, and requests would go to a host named `files`.
+ */
+function storeUrl(session: SessionInfo): string {
+  const named = session.sessionUrlBase || session.sliceUrl;
+  const url = URL.canParse(named) ? new URL(named) : null;
+  const scheme = url && STORE_SCHEMES[url.protocol];
+  if (!scheme) throw new Error(`AugLoop: the session's address is no http, https, ws or wss URL (${trunc(named, 200)})`);
+  return `${scheme}//${url.host}/files`;
+}
+
+/** Whether an HTTP status is a 5xx: 500 to 599. */
+const is5xx = (status: number) => status >= 500 && status < 600;
 
 export type AugLoopListener = (message: Json) => void;
 
@@ -251,10 +313,11 @@ export class AugLoopConnection {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshRetries = 0;
-  /** Turns going on over the connection (hold): while there is one, it isn't idle. */
+  /** Turns and uploads going on over the connection (hold): while there is one, it isn't idle. */
   private held = 0;
   private ready = false;
   private closed = false;
+  private readonly idleCloseMs: number;
   private reconnecting = false;
   private reconnectedAt = 0;
   private unstableDrops = 0;
@@ -273,13 +336,15 @@ export class AugLoopConnection {
     readonly client: AugLoopClient,
     getToken: (() => Promise<string>) | undefined,
     private readonly onFrame?: (dir: "send" | "recv", frame: string) => void,
+    idleCloseMs = IDLE_CLOSE_MS,
   ) {
     this.getToken = getToken ?? defaultToken;
+    this.idleCloseMs = typeof idleCloseMs === "number" && idleCloseMs > 0 ? Math.min(idleCloseMs, MAX_TIMER_MS) : IDLE_CLOSE_MS;
   }
 
   /** Open a session: resolves once the server has taken the token and the annotations are activated. An abort before that closes it. */
   static async open(opts: AugLoopOpenOptions): Promise<AugLoopConnection> {
-    const c = new AugLoopConnection(opts.client, opts.getToken, opts.onFrame);
+    const c = new AugLoopConnection(opts.client, opts.getToken, opts.onFrame, opts.idleCloseMs);
     const onAbort = () => c.close();
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     try {
@@ -483,16 +548,19 @@ export class AugLoopConnection {
     }
   }
 
-  /** Wait `ms`, or until the connection is closed. */
-  private pause(ms: number): Promise<void> {
+  /** Wait `ms`, or until the connection is closed or `signal` aborts. */
+  private pause(ms: number, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
+      if (signal?.aborted) { resolve(); return; }
       const done = () => {
         clearTimeout(timer);
         this.closeListeners.delete(done);
+        signal?.removeEventListener("abort", done);
         resolve();
       };
       const timer = setTimeout(done, ms);
       this.closeListeners.add(done);
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -514,11 +582,16 @@ export class AugLoopConnection {
   private takeSession(init: Json): void {
     if (typeof init.sessionKey !== "string" || typeof init.anonymousToken !== "string") throw new Error("AugLoop: the session init's answer names no session");
     const seconds = Number(init.tokenExpirationSeconds) || 24 * 3600;
+    // A main endpoint that names no slice is reconnected to itself.
+    const sliceUrl = typeof init.sliceUrl === "string" && init.sliceUrl ? init.sliceUrl : mainEndpoint();
+    // When an answer names no address, the one that an earlier answer named is kept, but not for another
+    // slice: it is on the host of the slice that it was named with, and uploads would go to that host.
+    const kept = this.session?.sliceUrl === sliceUrl ? this.session.sessionUrlBase : "";
     this.session = {
       sessionKey: init.sessionKey,
       origin: String(init.origin ?? ""),
-      // A main endpoint that names no slice is reconnected to itself.
-      sliceUrl: typeof init.sliceUrl === "string" && init.sliceUrl ? init.sliceUrl : mainEndpoint(),
+      sliceUrl,
+      sessionUrlBase: typeof init.sessionUrlBase === "string" && init.sessionUrlBase ? init.sessionUrlBase : kept,
       anonymousToken: init.anonymousToken,
       anonymousTokenExpiresAt: Date.now() + seconds * 1000,
     };
@@ -633,8 +706,8 @@ export class AugLoopConnection {
     }
   }
 
-  /** How often a session whose socket closed is tried: more often while a turn goes on in it, or it
-   *  has a message still to get. */
+  /** How often a session whose socket closed is tried: more often while a turn or an upload goes on
+   *  in it, or it has a message still to get. */
   private reconnectAttempts(): number {
     return this.held > 0 || this.queued.length > 0 || this.unanswered.size > 0 ? RECONNECT_ATTEMPTS_NEEDED : RECONNECT_ATTEMPTS;
   }
@@ -696,6 +769,114 @@ export class AugLoopConnection {
     this.socket.send(obj);
   }
 
+  /**
+   * Put blobs into the session's store, each under its key: `POST /files` on the
+   * session's host with the session's key and origin and the Entra ID token, one
+   * `multipart/mixed` body with a part for each blob. A workflow of the session
+   * finds a blob by its key; another session has none of them. Resolves to how
+   * many blobs the server says it took, or to the number of blobs sent when an
+   * answer of success names no count. Without blobs it resolves to 0 and sends
+   * no request. With a line break in a blob's key it rejects before any request
+   * is sent: what follows the break would count as another header of the part.
+   * A try without an answer (`fetch` reports an HTTP 407 as no answer), an HTTP 5xx
+   * and a success whose text didn't come whole are tried again (UPLOAD_ATTEMPTS),
+   * at the address that the session has by then: a reconnect's answer can have
+   * named another one. A status that is neither a success nor a 5xx rejects at
+   * once, a redirect's status too: no request is sent to the address that the
+   * redirect names, since an answer from there wouldn't say whether the store
+   * took the blobs. An abort rejects with an AbortError at once, and the
+   * connection's close with another error at once, while the token is being
+   * fetched, during a try and during the wait between two tries. No request is
+   * sent after an abort or after the close. The connection counts as in use until
+   * the upload ends (hold).
+   */
+  async upload(blobs: readonly AugLoopBlob[], signal?: AbortSignal): Promise<number> {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (this.closed || !this.session) throw new Error("AugLoop: not connected");
+    const broken = blobs.find(({ key }) => /[\r\n]/.test(key));
+    if (broken) throw new Error(`AugLoop: a blob's key has a line break (${trunc(JSON.stringify(broken.key), 200)})`);
+    if (blobs.length === 0) return 0;
+    const letGo = this.hold();
+    // Aborted by the caller's abort and by the connection's close: each of the two ends the wait for the
+    // token, and a try whose answer hasn't come whole.
+    const stop = new AbortController();
+    const end = () => stop.abort();
+    this.closeListeners.add(end);
+    signal?.addEventListener("abort", end, { once: true });
+    try {
+      // The token's fetch takes no signal, and it can last as long as a sign-in: an abort ends the wait
+      // for it, with an AbortError whatever the caller's own reason is, and so does the connection's close,
+      // with the error of a closed connection.
+      const token = await untilAborted(this.getToken(), stop.signal).catch((err: unknown) => {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        throw this.closed ? new Error("AugLoop: not connected") : err;
+      });
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (this.closed || !this.session) throw new Error("AugLoop: not connected");
+      const boundary = `file-upload-${randomUUID()}`;
+      const parts: Buffer[] = [];
+      let total = 0;
+      for (const { key, bytes } of blobs) {
+        parts.push(Buffer.from(`--${boundary}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${bytes.length}\r\nx-key: ${key}\r\n\r\n`), Buffer.from(bytes), Buffer.from("\r\n"));
+        total += bytes.length;
+      }
+      parts.push(Buffer.from(`--${boundary}--`));
+      const body = new Uint8Array(Buffer.concat(parts));
+      for (let attempt = 1; ; attempt++) {
+        // Read for each try: a reconnect's answer can have named another address since the last one.
+        const session: SessionInfo = this.session;
+        const url = storeUrl(session);
+        const limit = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+        let res: Response | undefined;
+        let text = "";
+        let failure = "";
+        try {
+          res = await fetch(url, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": `multipart/mixed; boundary=${boundary}`,
+              "x-session-key": session.sessionKey,
+              "x-origin": session.origin,
+              "x-total-length": String(total),
+            },
+            body,
+            redirect: "manual",
+            signal: AbortSignal.any([stop.signal, limit]),
+          });
+          text = await res.text();
+        } catch (err: any) {
+          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const cause = err?.cause?.code ?? err?.cause?.message;
+          failure = `${err?.message ?? err}${cause ? ` (${cause})` : ""}`;
+          // A refusal whose text didn't come whole is a refusal still: its status is kept.
+          if (!res || res.ok || is5xx(res.status)) res = undefined;
+        }
+        // Also after an answer of success: nothing more can be sent to the session over a closed connection.
+        if (this.closed) throw new Error("AugLoop: the connection closed during the upload");
+        if (res) {
+          if (fileLoggingEnabled()) log.debug(`Upload of ${blobs.length} blob(s), ${total} bytes: HTTP ${res.status} ${trunc(redactFrame(text), 200)}`);
+          if (res.ok) {
+            let taken: unknown;
+            try { taken = JSON.parse(text)?.uploadedPartsCount; } catch {}
+            return typeof taken === "number" ? taken : blobs.length;
+          }
+          failure = `HTTP ${res.status}`;
+        }
+        const again = attempt < UPLOAD_ATTEMPTS && (!res || is5xx(res.status));
+        if (!again) throw new Error(`AugLoop: ${failure} putting ${blobs.length} blob(s) into the session's store`);
+        log.info(`AugLoop: putting ${blobs.length} blob(s) into the session's store failed (${failure}) — trying again`);
+        await this.pause(UPLOAD_RETRY_DELAY_MS * 2 ** (attempt - 1), signal);
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (this.closed) throw new Error("AugLoop: not connected");
+      }
+    } finally {
+      this.closeListeners.delete(end);
+      signal?.removeEventListener("abort", end);
+      letGo();
+    }
+  }
+
   /** Send a message that the new socket gets again when this one closes before the server has answered it. */
   private sendUntilAnswered(obj: Json): void {
     this.unanswered.set(obj.messageId, obj);
@@ -721,6 +902,29 @@ export class AugLoopConnection {
       messageId,
     });
     return { messageId, itemId };
+  }
+
+  /**
+   * Ask a workflow for annotations with a signal that the session doesn't keep: an
+   * `Internal_GetAnnotationsRequestMessage` with one transient item. The answers
+   * carry the message's ID, which is returned. PowerPoint's pane tells its agent
+   * this way that it has a turn's answer.
+   */
+  ask(annotationType: string, signalType: string, bases: readonly string[], body: Json): string {
+    const messageId = this.nextMessageId();
+    const cv = this.nextCv();
+    this.send({
+      annotationTypes: [annotationType],
+      transientItems: [{ parentPath: ["Signal", signalType], id: randomUUID(), body: { ...body, H_: typeHeader(signalType, bases) } }],
+      maxDelayMs: 60_000,
+      sourceInfo: {},
+      caller: "Client",
+      correlationInfo: { cvString: cv },
+      cv,
+      H_: typeHeader(`${SESSION}Internal_GetAnnotationsRequestMessage`, [`${SESSION}StreamingRequest`, ...MESSAGE]),
+      messageId,
+    });
+    return messageId;
   }
 
   /** Take back a message that still waits for a new socket (send). False when it has gone out. */
@@ -770,7 +974,7 @@ export class AugLoopConnection {
   /**
    * Keep the connection from closing as idle while a turn goes on, however
    * long the server sends nothing. Call the function returned when the turn
-   * ends; the idle time counts from then.
+   * ends; the idle time counts from then. An upload holds it in the same way.
    */
   hold(): () => void {
     this.held++;
@@ -791,7 +995,7 @@ export class AugLoopConnection {
     this.idleTimer = setTimeout(() => {
       log.info("AugLoop connection idle — closing");
       this.close();
-    }, IDLE_CLOSE_MS);
+    }, this.idleCloseMs);
     this.idleTimer.unref?.();
   }
 
