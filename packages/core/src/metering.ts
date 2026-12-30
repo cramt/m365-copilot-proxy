@@ -20,7 +20,8 @@ const log = createLogger("metering");
 //   counts of its allowance come from here: no turn is sent for them, and the
 //   other period's count is known only when a map has brought it.
 // - The proxy's own turns. Each answered one takes one from its model's daily and
-//   its weekly count (noteMeteredTurn).
+//   its weekly count (noteMeteredTurn), except on PowerPoint's two budgets, whose
+//   counts the proxy's turns weren't seen to lower (`ownTurns: false`).
 // - The map of every turn that the proxy sends over Chathub for a request
 //   (noteMetering): its final item carries `throttling.metering`. A paid-scenario
 //   turn's map has Word's allowances beside those of Chathub's own models, and the
@@ -45,7 +46,7 @@ const log = createLogger("metering");
 // turn budget has no room for it and a request's turn above the reserve
 // (turn-budget.ts `spareTurn`), or again on a UTC day on which one ended without a
 // map. None goes for an allowance whose keys the map doesn't have (`inMap: false`,
-// the allowances of Excel's agent).
+// the allowances of Excel's agent and of PowerPoint's agent).
 //
 // Nothing waits for a count. A request acts on what is known when it comes, and a
 // count that it has asked for arrives for a later one.
@@ -141,8 +142,14 @@ export function noteAllowanceCount(budget: MeteredBudget, period: "daily" | "wee
   if (left > 0) forgetPriorityAccessExhaustion(budget);
 }
 
-/** Count one answered turn of an app's model on its budget. */
+/**
+ * Count one answered turn of an app's model on its budget, unless the budget is
+ * one whose count the proxy's turns weren't seen to lower (`ownTurns: false`): 15
+ * answered turns on each of PowerPoint's two budgets left the contract's counts
+ * at 0 used (docs/hypotheses.md §85 F265).
+ */
 export function noteMeteredTurn(budget: MeteredBudget, ended = Date.now()): void {
+  if (METERED_BUDGETS[budget].ownTurns === false) return;
   turns = turns.filter((t) => sameUtcDay(t.counted, ended));
   turns.push({ budget, counted: ended + COUNTED_AFTER_MS });
 }
@@ -150,8 +157,9 @@ export function noteMeteredTurn(budget: MeteredBudget, ended = Date.now()): void
 /**
  * What is left of an app's allowances, by the names that METERED_BUDGETS gives
  * their counts, as far as is known now: the last count of each, less the turns
- * answered since. Null when nothing sent on this UTC day has brought one: the
- * daily allowances start again at 00:00 UTC.
+ * answered since (on a budget with `ownTurns: false`, the last count as it is).
+ * Null when nothing sent on this UTC day has brought one: the daily allowances
+ * start again at 00:00 UTC.
  */
 export function allowancesLeft(app: string, now = Date.now()): Record<string, number> | null {
   const left: Record<string, number> = {};

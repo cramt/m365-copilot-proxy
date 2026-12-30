@@ -23,9 +23,10 @@ const log = createLogger("turn-budget");
 // turns after the bucket was empty by the parameters above, after 305 turns on
 // Word's agent and 37 on Chathub, and on Dec 22, when Chathub turns had emptied a
 // premium account's, Word's agent refused its turns too (hypotheses §78
-// F238). The turns of Excel's agent are counted here in the same way; a throttle
-// on them has not been seen (§82). The agent runtime's turns (Cowork, Code) don't
-// count here, and neither do the asks of an app's model contract (§78 F239).
+// F238). The turns of Excel's agent and of PowerPoint's agent are counted here in
+// the same way; a throttle on them has not been seen (§82, §85). The agent
+// runtime's turns (Cowork, Code) don't count here, and neither do the asks of an
+// app's model contract (§78 F239).
 //
 // The proxy writes one `[session] Chat turn` or `[office-agent] <app> turn` line
 // per upstream turn, and a line per throttled one, to its debug log when

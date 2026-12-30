@@ -698,7 +698,7 @@ On 2026-11-22 a bench took the study's account from 49 to 0 between 01:11:18Z an
 
 The reply comes from `contentOrigin: "BotConnection"` with `turnState: "Failed"`, the same shape as the priority-access wall, and the message names no reset time. This is not `PerUserThrottled` (that one clears in about an hour) and not priority access (that one is per model). Refusals ("no tool is available") showed up before the wall did.
 
-At 50 a day this is the binding limit for an agent harness on the `chat` backend: every tool step is a turn, so 50 is a few tasks a day. Turns on Word's Copilot agent and on Excel's Copilot agent don't count on it (§15). Since ba10843 the proxy handles it: the first refusal is remembered for the whole account, and every chat model gets a 429 `daily_turn_quota_exhausted` with `Retry-After` to midnight UTC, without an M365 turn and without falling back to another model (all of them are refused alike). It goes by the result's `errorCode`; the refusal text alone counts only on a turn that didn't succeed, so an answer that quotes the text doesn't block the account. `usage.x_m365_total_turns_daily_remaining` carries the counter on every answered turn whose map has it. Image generation is not blocked, because it still works past the limit (below).
+At 50 a day this is the binding limit for an agent harness on the `chat` backend: every tool step is a turn, so 50 is a few tasks a day. Turns on the Copilot agents of Word, Excel and PowerPoint don't count on it (§15). Since ba10843 the proxy handles it: the first refusal is remembered for the whole account, and every chat model gets a 429 `daily_turn_quota_exhausted` with `Retry-After` to midnight UTC, without an M365 turn and without falling back to another model (all of them are refused alike). It goes by the result's `errorCode`; the refusal text alone counts only on a turn that didn't succeed, so an answer that quotes the text doesn't block the account. `usage.x_m365_total_turns_daily_remaining` carries the counter on every answered turn whose map has it. Image generation is not blocked, because it still works past the limit (below).
 
 The key wasn't in the study's log before 2026-11-21, and that log doesn't go back far enough to say when Microsoft added it. In another tenant, a non-premium account's map had 40 keys and no `TotalTurnUsageDaily` on 2026-10-24 (§61 F168). `M365_DEBUG=1` doesn't show the key: it logs each frame cut to 500 characters, and `throttling` comes after the `messages` array. A frame dump (`M365_DUMP_FRAMES=1`) or `M365_TRACE=1` has it.
 
@@ -762,7 +762,7 @@ StreamHub turns aren't charged, but they are refused at 0 (day 1). They don't ge
 - Why `ReasoningModelTurnUsage` (10) never moves, and what triggers `ReasoningTurnExhausted`.
 - Whether the free AAD 100-turn per-conversation limit applies to the study's account (no conversation here went past 9 turns).
 - What the ~8 % leak at 0 is exactly (a lagging replica fits but isn't proven).
-- Whether Teams and PowerPoint share the counter. Word's Copilot agent and Excel's Copilot agent don't (§15); besides them, only the web UI was tested.
+- Whether Teams shares the counter. The Copilot agents of Word, Excel and PowerPoint don't (§15); besides them, only the web UI was tested.
 
 ### The API behind usage limits (2026-11-22)
 
@@ -1068,10 +1068,11 @@ Evidence (`scripts/dataverse-bot-probe.mjs`, with a `<org>.crm4.dynamics.com/.de
 | `packages/core/src/backends.ts` | Backends (`chat`, `cowork`, `code`, `word`, `excel`), `M365_BACKENDS`, model IDs with suffixes, measured windows |
 | `packages/core/src/aether.ts` | `AetherSession` — a Cowork or Code conversation on the agent runtime (§14) |
 | `packages/core/src/augloop.ts` | `AugLoopConnection` — a session with AugLoop: token, annotation activations, keepalive, reconnect, signals, asks for annotations, uploads into the session's store (§15) |
-| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop's OfficeAgent workflow: the model contract, a turn's annotations, the chats in Copilot history (§15) |
+| `packages/core/src/office-agent.ts` | `OfficeAgentSession` — a conversation with an Office app's Copilot agent on AugLoop, on the app's workflow (the OfficeAgent workflow for Word and Excel): the model contract, a turn's annotations, the chats in Copilot history (§15) |
 | `packages/core/src/word-agent.ts` | What is Word's own: its session's client and flights, its picker's models and the allowance each counts on, its Chat mode, the document it is given (§15) |
 | `packages/core/src/excel-agent.ts`, `excel-flights.ts` | What only Excel's agent has: its session's client and flights, its models and the allowance each counts on, the fields that its chat signal carries, and the answers to the functions that the agent asks the client to run (§15) |
-| `packages/core/src/metering.ts` | What is left of the allowances of an Office app's agent, under the names that `METERED_BUDGETS` gives their counts (for Word's allowances the keys of Chathub's metering map): the counts of the app's model contract and of the maps, less the turns answered since, and when a turn is sent for a map (§15) |
+| `packages/core/src/powerpoint-agent.ts`, `powerpoint-flights.ts` | What only PowerPoint's agent has: its workflow, its session's client and flights, the blank presentation, its models and the allowances that two of them have (§15) |
+| `packages/core/src/metering.ts` | What is left of the allowances of an Office app's agent, under the names that `METERED_BUDGETS` gives their counts (for Word's allowances the keys of Chathub's metering map): the counts of the app's model contract and of the maps, less the turns answered since (the two counts of PowerPoint's agent stay as the contract last named them), and when a turn is sent for a map (§15) |
 | `packages/core/src/copilot-history.ts` | The user's Copilot history: `GetChats` page by page, `DeleteConversation`, and the chats of the `appchat`, `bizchat` and `webchat` lists and of the lists of the apps that a caller names, by client (§8) |
 | `packages/core/src/agent.ts` | Copilot Studio agent create/publish, BAP env discovery |
 | `packages/core/src/schemas.ts` | Zod schemas for SignalR frames & JWT claims |
@@ -1386,17 +1387,21 @@ tiers (hypotheses §48 F136).
 ## 15. AugLoop — the Office apps' Copilot agents (Dec 2026)
 
 The Copilot pane of an Office app for the web doesn't use Chathub. The app's editor holds a session with
-AugLoop, Office's service for in-document features, over one WebSocket, and the pane's agent runs there as
-the OfficeAgent workflow (`AugLoop_OfficeAgent_*`). The proxy uses the agents of Word and Excel as the
-backends `word` and `excel` (`M365_BACKENDS`): `packages/core/src/augloop.ts` is the session,
-`office-agent.ts` the workflow as any app would use it, and `word-agent.ts` and `excel-agent.ts` what belongs
+AugLoop, Office's service for in-document features, over one WebSocket, and the pane's agent runs there: for
+Word and Excel as the OfficeAgent workflow (`AugLoop_OfficeAgent_*`), and for PowerPoint as another workflow
+(`AugLoop_PptAgentExperimental_*`). The proxy uses the agents of Word and Excel as the backends `word` and
+`excel` (`M365_BACKENDS`): `packages/core/src/augloop.ts` is the session, `office-agent.ts`
+what a turn on any workflow needs (its timers, a stop and its second send, for example) and the OfficeAgent
+workflow as any app would use it, and `word-agent.ts`, `excel-agent.ts` and `powerpoint-agent.ts` what belongs
 to each app. Word's web client was observed on 2026-12-21 at 06:11Z, in a session with one turn, and the agent
 was probed on a premium account from that day to 2026-12-26 and on a non-premium one on 2026-12-23 and 26
 (hypotheses §78). Where no account is named, what follows was seen on a premium account, and what is dated
 2026-12-23 or 26 on a premium or a non-premium one (§78 says which). Excel's web client was observed on
-2026-12-27 at 05:42Z and its agent probed that day and the next on both kinds of account (§82). What follows
-was measured on Word's agent, and [Excel](#excel) has what differs for Excel's agent and what was measured
-again there.
+2026-12-27 at 05:42Z and its agent probed that day and the next on both kinds of account (§82). PowerPoint's
+web client was observed on 2026-12-27 at 05:47Z and its agent probed on the two days after that on both kinds
+of account (§85). What follows was measured on Word's agent. [Excel](#excel) has what differs for Excel's
+agent and what was measured again there, and [PowerPoint](#powerpoint) has the workflow of PowerPoint's agent
+and what the session does for it.
 
 **Token.** Scope `https://augloop.office.com/v2/.default`, which the proxy's MSAL client gets silently
 (`getTokenForScope`). The token is encrypted (five parts, `alg: dir`), so the client reads nothing from it.
@@ -1404,12 +1409,13 @@ again there.
 ### The session
 
 One WebSocket to `wss://augloop.svc.cloud.microsoft/` (`M365_AUGLOOP_URL` replaces it), with the app's
-`Origin` (`https://word-edit.officeapps.live.com`, `https://excel.officeapps.live.com`) and a browser
-`User-Agent`. Excel's editor connected to that host in one page load and to `wss://augloop.office.com/` in
-another, two minutes later, and the proxy's session for Excel opened on either. Every message is a JSON
-object with a type header `H_: {T_: <type>, B_: [<base types>]}`, a `messageId` (`c1`, `c2`, … from the
-client, `s1`, … from the server) and a correlation vector `cv` (`<22 base64 characters>.<n>`). `~` is the
-keepalive: the client sends one before its first message and every 30 s, and the server answers each.
+`Origin` (`https://word-edit.officeapps.live.com`, `https://excel.officeapps.live.com`,
+`https://powerpoint.officeapps.live.com`) and a browser `User-Agent`. Excel's editor connected to that host in
+one page load and to `wss://augloop.office.com/` in another, two minutes later, and the proxy's session for
+Excel opened on either. Every message is a JSON object with a type header
+`H_: {T_: <type>, B_: [<base types>]}`, a `messageId` (`c1`, `c2`, … from the client, `s1`, … from the
+server) and a correlation vector `cv` (`<22 base64 characters>.<n>`). `~` is the keepalive: the client sends
+one before its first message and every 30 s, and the server answers each.
 
 | client sends | server answers |
 |---|---|
@@ -1423,7 +1429,8 @@ keepalive: the client sends one before its first message and every 30 s, and the
 UUID), `userSystemTimezone`, and `flights`, the session's feature flags as one string of `name:value;`
 items. Word's session sent 176 flights; the proxy sends the 55 that carry `OfficeAgent` in their name.
 Excel's session sent 427, and the proxy sends 418 of them, because that workflow also reads flights with other
-names ([Excel](#excel)).
+names ([Excel](#excel)). PowerPoint's session sent 767, and the proxy sends 754 of them
+([PowerPoint](#powerpoint)).
 
 - **The server's own messages** (`s<n>`) each get `AugLoop_Session_Protocol_Response {messageId}` back,
   as the app's client sends.
@@ -1439,7 +1446,7 @@ names ([Excel](#excel)).
   the answer lacks that field, the client sends the token again, and `forceReconnect: true` means that the
   session no longer exists. The annotations are activated again, and the server then sends those that came
   while there was no socket (hypotheses §78 F233); the proxy reads each annotation once, by its item's ID and
-  sequence number (`body.M_.seq`). The proxy tries this three times for a session that nothing depends on,
+  sequence number (`body.M_.seq`). The proxy tries this three times for a session in which nothing goes on,
   with waits of 3 s in all, and ten times while a turn or an upload goes on or a message waits (2.5 minutes
   in all). A connect that gets no answer takes 30 s more. The server answers each cancel, and each answer to a
   workflow's request, with the message's `messageId` (after a median of 0.05 and 0.23 s); one that has no
@@ -1448,7 +1455,10 @@ names ([Excel](#excel)).
   `TokenProvisionMessage`; a token that comes with less than 4 minutes left is asked for again in 30 s, at
   most 3 times. The proxy replaced one 6 minutes into a turn that had begun 10 minutes before its session's
   token ended, and the turn's reply came 13 minutes after that end (2026-12-21, n=1).
-- **A refused message** comes back as `…ErrorResponse {messageId, code, error}`.
+- **A refused message** comes back as `…ErrorResponse {messageId, code, error}`. The refusal of a message that
+  is too large (`code: 413`, seen for messages of 3.0M characters and more on sessions with PowerPoint's agent
+  and on one with Word's agent, §85 F267) names no `messageId`. The proxy takes it for the refusal of a turn's
+  signal when the turn has had no answer and its text has a million bytes or more ([PowerPoint](#powerpoint)).
 - The main endpoint answered three connects with HTTP 504 after 16 s (2026-12-21 and 22); the next connect
   opened each time.
 - **Each session has its own store for blobs**, where a workflow of the session finds a blob by its key. A
@@ -1650,7 +1660,9 @@ again, then cancels the signal, closes the session and sends the turn again on a
 signal gets a `NetworkError` apology before any annotation of the turn, the pane sends the turn again once,
 under a new signal ID in the same conversation, and so does the proxy; any other apology fails the turn. A
 session that closes before anything of a turn has come is treated as one that stays silent: the turn goes
-again on a new session, once.
+again on a new session, once. A signal that was still waiting for a new socket when its session closed was
+never sent, so the first such session of a turn doesn't count: a turn that had one fails when nothing has come
+for it on two other sessions.
 
 **A turn that ends without reply text.** `Auto`, `GPT56` and `Gpt5Slot12` sometimes wrote their whole reply,
 a fenced tool block, into their reasoning and ended the turn `complete` with an empty `text`: 8 of 99 turns
@@ -2045,3 +2057,270 @@ running any code or using any tools", and in three more turns, against none of 4
 the mode (§82 F253). In the Chat mode a GPT ID wrote a sentence before it ("I'll verify the prime sum."),
 which comes as a `thought` entry and which the proxy passes as reasoning. A step "Searched the web" came in
 either mode, with the marks for the sources that Word's agent writes.
+
+### PowerPoint
+
+PowerPoint's pane doesn't send its turns to the OfficeAgent workflow. Its agent runs on another workflow,
+`AugLoop_PptAgentExperimental_*`, over the same kind of session (observed 2026-12-27 at 05:47Z, one turn on
+the Opus 5.5 entry in the pane's Chat mode; the agent was probed on the two days after that on both kinds of
+account: where no account is named below, hypotheses §85 says which). No backend of the proxy names the agent
+yet. `powerpoint-agent.ts` has the workflow, and the shared code of `augloop.ts` and `office-agent.ts` has the
+session, a turn's timers, a stop, the model contract and the chats in the history.
+
+**Session.** The pane's init is an `AugLoop_Powerpoint_Session_Protocol_PowerPointSessionInitMessage`, a
+`SessionInitMessage` with the open file's `fileUrl` and `downloadUrl`, a `getItemsEndPoint` and
+`documentOpenType: 1`. Its `clientMetadata` has `appName: "PowerPoint"`, `isClientTelemetrySampled: true` and
+767 flights, and the socket's `Origin` is `https://powerpoint.officeapps.live.com`. The pane activated 37
+annotation types, one of them twice, and 14 of them are of the agent's workflow. The proxy sends the plain
+`SessionInitMessage` that it sends for Word, with no file, and 754 of the flights: those with an `AugLoop`
+part in their name, without two whose values are identifiers. It activates six types:
+`PptAgentExperimentalOutputAnnotation` (with apologies), `PptAgentExperimentalOutputAnnotationV1`,
+`PptAgentExperimentalUserAllowedAnnotation`, `PptAgentExperimentalForbiddenAnnotation`,
+`PptAgentExperimentalGetModelContractAnnotation` and `OfficeAgentModelSelectionAdjustedAnnotation`.
+
+**The signals** have the base type `AugLoop_Signals_Signal`, and the chat signal `AugLoop_Core_TaskSignal`
+before it:
+
+| signal | body | answered by |
+|---|---|---|
+| `PptAgentExperimentalCheckPermissionSignal` | `{}` | `…UserAllowedAnnotation {isWebSearchEnabled, isEnterpriseSearchEnabled, isImageGenEnabledByPolicy}`, or `…ForbiddenAnnotation`, which hasn't been seen. All three were `true` in the sessions that sent the proxy's flights, on both kinds of account; web search and enterprise search were `false`, and the third field was absent, in a premium account's sessions that sent 4 to 8 flights |
+| `PptAgentExperimentalGetModelContractSignal` | `{appName: "powerpoint", requestId, models}`, an entry as Excel's pane sends it, without `entryId` | `…GetModelContractAnnotation {appName, requestId, success, selectorEnabled, models}` |
+| `PptAgentExperimentalSignal` | the turn (below); its item's ID is the turn's `queryId` | `…OutputAnnotation` items |
+| `PptAgentExperimentalUpdateTaskSignal` | `{taskUpdateType: "TaskStatus", conversationId, taskId, taskStatus: "handled", resultId}` | `…TaskUpdateAnnotation {task: {taskId, status, …}, success}` |
+
+The last one goes in an `…Internal_GetAnnotationsRequestMessage`, as a signal that the session doesn't keep
+([The session](#the-session)). The pane sent it after its turn's final output (§85 F259), and so does
+the proxy after each answered turn: the turn is a task of the session (`AugLoop_Core_TaskInformationAnnotation
+{taskStatus: {taskId, state: "working", ttlInS, …}}` comes first for each turn), and this marks it handled.
+
+**The chat signal.**
+
+```jsonc
+{
+  "clientConfig": {"clientName": "Aurora", "clientUILocale": "en-US"},
+  "queryId": "<uuid>",                       // also the signal's item ID
+  "query": "<the user's message>",
+  "allowResume": false,
+  "conversation": {"conversationId": "<the server's ID, empty on a first turn>", "messages": []},
+  "featureOverrides": {"WebSearchEnabled": true, "EnterpriseSearchEnabled": true, "SingleLineCOTEnabled": true},
+  "agentModelType": "Opus55Med",             // the picker's entry
+  "effort": "high",                          // a reasoning level, absent in the pane's turn
+  "partData": [{"key": "<CRC-32>;<compressed size>;<size>;<method>", "name": "ppt/presentation.xml"}, …],
+  "documentState": {"isDocDirty": false, "isCreateNewFromBlank": false, "isCreateNew": false, "isIrm": false, "slideCount": 1, "hasSection": false, "themeId": "<uuid>"},
+  "documentConfig": {"documentId": "", "documentName": "", "documentType": "", "documentUrl": "<the file's URL>", "isReadOnly": false, "sensitivityLabel": {"id", "priority"}, "chatHistoryDocumentId": "<64 hex digits>"},
+  "connections": [],
+  "capabilities": {"skills": [], "plugins": [<the tenant's plugins>]},
+  "imageGenerationConfig": {},
+  "taskOperationParams": {"scenario": "PptAgentExperimental", "ttlInS": 172800},
+  "isAgentInChatMode": true,                 // the pane's Chat mode
+  "clientCapabilities": {"connectorFetchApproval": {…}, "supportsCreditContinuation": true, "deferredSensitivityLabelUpgrade": false}
+}
+```
+
+The proxy sends this body with these differences. `documentConfig` carries no URL and no sensitivity label,
+and `isReadOnly: true` (below). `documentState.themeId` is empty. `capabilities.plugins` is empty, and
+`clientCapabilities` has no `connectorFetchApproval`. `EnterpriseSearchEnabled` and
+`supportsCreditContinuation` are `false`: the first would let the agent answer from the user's files and mail,
+and the second is for a client that can ask its user whether a turn may go on at the cost of Copilot credits.
+`WebSearchEnabled` is `true`: the session's option for it (`webSearch`) is one that the proxy doesn't set.
+`effort` is the request's reasoning level, where it has one, and `isAgentInChatMode` is `false` on every entry
+(the two modes, below).
+
+**The answer** is a series of `PptAgentExperimentalOutputAnnotation` items for the signal, each with the
+turn's `queryId` and a `responseStatus`, `partial` until the last:
+
+| after the signal | item |
+|---|---|
+| 1.7 s | `{taskId, sydneyConversationId}`: the server's ID for the conversation, which the next turn sends |
+| 1.9 s | `{agentTelemetry: {toolsTelemetry: [], agentModelTypeUsed}}`: the model ID that the server serves the turn with |
+| 2.3 s | `{chunkType: "thoughts_hardcoded", chunkContent: "<\|im_sep\|>**Mapping it out**", taskId, resultId, headerRotation}`: a phrase for the pane to show, from the lists in `headerRotation {beginningPhrases, genericPhrases, beginningDurationMs: 16000, intervalMs: 8000, startIndex}`; another one about every 30 s while nothing else comes, seven at most, the last about 190 s after the signal |
+| 6.6 s | `{chunkType: "hook_call", chunkContent: "{\"messageType\":\"AdditionalInputStatus\",\"requestId\",\"conversationId\",\"state\":\"ready\"}"}`, and in some turns one with `"closed"` before the end: whether the agent takes more input for the running turn. It comes after the agent's reading of the presentation, also when that has failed (§85 F268) |
+| | `{chunkType: "thoughts_generated", chunkContent: "<\|im_sep\|>**I’m checking the available files before giving clear guidance**"}`: a one-line summary of the model's reasoning (`SingleLineCOTEnabled`) |
+| | `{chunkType: "response", chunkContent}`: the next piece of the reply |
+| 12.7 s | `{finalResponse: {responseId, thoughts, assistantResponse, agentTelemetry, questionData?}, responseStatus: "complete", sydneyConversationId, modelDecision: {resolvedModel, resolvedEffort, resolvedExperimentalMode?}}` |
+
+The times are medians over the turns that began a conversation and ended `complete` (a premium account,
+2026-12-28 and 29, through the probe and the proxy). A turn that names a conversation gets no item of the
+table's first kind: its `taskId` comes with the first of the server's phrases, and its final output has the
+conversation's ID. Its first output, the one that names the model ID, came after 0.9 s, the `hook_call` after
+3.3 s and the final output after 6.3 s (medians too). In 2 turns of 100 the `hook_call` came only after 128.5
+and 286.8 s (§85 F268). When none of the agent's own work has come 60 s after a turn's signal, or the turn's
+session ends before any has come, the proxy sends a conversation's first turn again on a new session, once
+(the first session that closed before the turn's signal was sent doesn't count, as on the OfficeAgent
+workflow), and takes the conversation of a later turn as lost (below). The turn that goes again names no
+conversation, and the chat of the conversation that the first session's agent had named for it is deleted with
+the turn's own chat. On the new session a turn that has had any output isn't given up after 60 s: the proxy
+waits 3 hours for its next frame, as it does for a turn that has begun (§85 F264, F268).
+
+`assistantResponse` is the whole reply, and `thoughts` every step again, the server's phrases too, each
+after `<|im_sep|>`. The pieces can lack the reply's end: the pieces of 332 replies that ended with a code
+fence lacked the fence's three characters (each such reply that was served as `Gpt62Sol`, and on a premium
+account each other one that came in more than one piece), and the final text had them. The proxy passes
+the pieces on as they come and then what the final text has beyond them, and it passes the generated steps
+as reasoning and leaves the server's phrases out. `finalResponse.questionData {questions: [{id, header?,
+questionText, options: [{label, description, value, tag?, recommended?}], multiSelect, type}]}` is a
+question that the agent asks the user, with an empty `assistantResponse` when it asks in place of a reply
+("Create a three-slide presentation about solar power." got "Choose a design style for your deck" with its
+options): the proxy gives the question and its options as the reply's text. `agentTelemetry` in the final
+output has `toolsTelemetry [{toolName, success, durationMs, …}]`, `resolvedModelConfig {effort,
+experimentalMode}`, `baseDocumentCompositionTelemetry {slideCount, totalSizeBytes, …}` and a `scenario`
+(`Area_Chat` and `Area_CreatePres` among others).
+
+Without the pane's Chat mode an agent that changes the presentation sends `slide_activity` and `slide_update`
+chunks and one or two `PptAgentExperimentalOutputAnnotationV1 {queryId, responseStatus: "streaming",
+pptEditsPayload: {editId, basePresentation: {partInfos, …}, updatedPresentation: {partInfos, …}}}` items with
+a `workflowExecutionCorrelation`, for the pane to apply the change to the open document and to answer. The
+proxy applies no such change and answers none of these items; the turn's reply came 31 to 43 s after the last
+of them (four turns), for example "Added “Hello” as slide 2, with no other content. [^1:slide_2^]". The agent
+kept nothing of such a change: in the next turn of a conversation, which named the blank presentation's parts
+again, it counted one slide (one conversation on the GPT-6.2 Sol entry, §85 H85c).
+
+**The two modes.** `isAgentInChatMode: true` is the pane's "Chat only" mode, and no turn in that mode sent a
+change to the presentation; with `false` the agent may change it. In the Chat mode the model is told so: the
+Sonnet 5.6 entry, with the presentation sent as editable, began its reply to a request for a
+table with "You've got Copilot set to "Chat only," so I can't make changes directly. To edit a
+slide, open the "Chat only" menu and select "Allow editing."", and GPT-6.2 Sol declined a client's tools in 4
+of 18 bench tasks and pi runs on a non-premium account ("I can’t inspect, fix, or verify your local Python
+project from this chat."). Without the mode GPT-6.2 Sol took a message that carried only a tool's output for
+one without a request: 20 of 44 of them in the bench got a remark such as "No PowerPoint edit was
+specified, so I left the presentation unchanged. Please specify which slide to edit and what to change." The
+Sonnet 5.5, Sonnet 5.6 and Opus 5.5 entries, and `Auto` served as `Sonnet55`, wrote no such reply in 189 turns
+of the bench and pi without the mode on a premium account, 105 of them replies to a tool's output. The proxy
+sends every entry without the mode (§85 F266).
+
+Other statuses seen: `error_missing_presentation_version` 2 s after a signal without `partData`;
+`error_missing_part_datas` (with `missingDataPartInfos`) for parts that the session's store doesn't have (the
+proxy then closes the session's connection, and the next turn opens a session whose store gets the parts);
+`error_internal_error` 1.3 to 2.1 s after a signal on three IDs billed by Copilot credits;
+`error_llm_sdk_auth_failed` 7.8 s after a signal on `Fable5` (a premium account); `error_query_canceled`
+0.04 to 0.27 s after the cancel operation above, for a cancel that came after the first output (8 turns on
+both kinds of account, six of them cancelled by the proxy after 60 s; in nine more cancelled turns the
+connection closed before an answer to the cancel came; on a premium account a cancel sent 0.3 s after the
+signal, before the first output, stopped nothing); `error_llm_prompt_too_long` for a turn that the model's
+window can't hold (`Auto` and the Sonnet 5.5, Sonnet 5.6 and Opus 5.5 entries at 1.8M characters);
+`error_container_session_execution_error` for the GPT-6.2 Sol entry's turns of 2.4M and 2.6M characters, and
+for 3 turns of 244 to 6,637 characters, one of which got the remark above when it was sent again in a new
+conversation; and `error_all_tools_failed`, with the model's reply in `assistantResponse`, when the agent's
+reading of the presentation had failed, after 18 and 123 s (2 turns). The proxy takes that reply as the turn's
+answer. A signal of 3.0M characters didn't reach the agent: the session answered its message 0.3 s later with
+`AugLoop_Session_Protocol_ErrorResponse {error: "413 payload too large", code: 413}` (§85 F267). The proxy
+then ends the turn at once, with the error code `message_too_large` ([The session](#the-session)).
+
+The proxy also acts on these, none of which has been seen on this agent: `error_rai_policy`,
+`error_llm_content_filter`, `error_llm_usage_policy_block` and a status that begins with `error_dlp_blocked_`,
+which are refusals by policy and end the turn `Disengaged`; `keep_alive`, `in_progress` and, outside the items
+of a change, `streaming`, after which the turn goes on, as after `partial`; an unknown status that doesn't
+begin with `error_`, in an output without a final response, after which the turn goes on too; and chunks of
+the type `thoughts`, which it reads as `thoughts_generated` ones. It maps every other failure as it maps those
+of the OfficeAgent workflow (`resultOfStatus`).
+
+After its cancel the proxy waits 3 s at most for `error_query_canceled` and then sends the conversation's next
+turn at once, where on the OfficeAgent workflow it first waits for `ConversationReady`. A `NetworkError`
+apology came once in place of an output: the proxy sent the turn's signal again on the same session, as it
+does on the OfficeAgent workflow, and the turn was answered (a non-premium account, 2026-12-29, §85 F268).
+
+**The presentation.** The agent reads the open presentation on every turn (`toolsTelemetry` names
+`fetch_presentation`), from the session's store ([The session](#the-session)), by the keys in `partData`.
+A part's key is `<CRC-32>;<compressed size>;<size>;<compression method>`, the fields of the part's entry
+in the file as decimal numbers. The keys of the pane's parts ended in `;8` (deflated), and those of the
+proxy's parts, which aren't compressed, are `<CRC-32>;<size>;<size>;0`. The proxy has its own blank
+presentation (11 parts, 7,560 bytes, one slide without shapes, no document properties), puts its parts into
+each session's store before the session's first turn, and names them in every turn: no file is created
+anywhere, and no document's URL is sent. The uploads that were answered at the first try took a median of
+0.4 s, 99% of them 0.1 to 3.8 s and the others 5.4 to 10.6 s (§85 F260). A session whose store doesn't
+take all 11 parts, or whose connection closes during the upload, is replaced once. The proxy sends
+the presentation as read-only (`documentConfig.isReadOnly: true`), which the agent passes to the model and
+doesn't enforce: without the Chat mode the GPT-6.2 Sol entry then wrote a requested table in its reply ("I
+can’t insert the table into the read-only presentation, but here it is:"), where with `false` it put the
+table on the slide, and `Auto` on a premium account, served as `Sonnet55`, put the table on the
+slide nevertheless.
+
+**Models.** A premium account's picker on 2026-12-27, the two other entries that its configuration has, and
+what the server said of each ID (§85 F263 to F265, F267). The two sizes of GPT-6.2 Sol are from a
+non-premium account, and everything else in the table is from a premium one:
+
+| picker entry | `agentModelType` | name in `POWERPOINT_MODELS` | level without `effort` | contract (a premium account) | one turn read |
+|---|---|---|---|---|---|
+| Auto | `Auto` | `auto` | served as `Sonnet55`, at `medium` in 78 turns of 80 and at `high` in 2 | – | 1,700,266 characters (659,942 tokens), and not 1,800,290 |
+| Sonnet 5.5 | `Sonnet55` | `claude-sonnet-5.5` | `high` | 80 turns a day | the same |
+| Sonnet 5.6 | `Sonnet56` | `claude-sonnet-5.6` | `low` | `available`, no count | the same |
+| Opus 5.5 | `Opus55Med` | `claude-opus-5.5` | `medium` | 40 turns a day | the same |
+| GPT-6.2 Sol | `Gpt62Sol` | `gpt-6.2-sol` | `high` | `available`, no count | 2,200,326 characters (853,846 tokens), and not 2,400,320 |
+| none: GPT-6.2 Astra | `Gpt62` | `gpt-6.2-astra` | – | `disabled_by_billing`, `isUbb: true` | – |
+| none: GPT-6.3 Astra | `Gpt63` | `gpt-6.3-astra` | – | `disabled_by_billing`, `isUbb: true` | – |
+
+The server names the ID that it serves a turn with (`agentTelemetry.agentModelTypeUsed`, about 2 s into a
+conversation's first turn and 1 s into a later one) and the level that the turn ran at (`modelDecision`). On
+a premium account each of the picker's four entries that name a model was served under its own ID, and `Auto`
+as `Sonnet55` or, at the levels `low`, `xhigh` and `max`, as `Opus55Med`; a turn on the made-up ID
+`NotAModel123` was answered under that ID, at `medium` whatever `effort` said. Nine IDs outside the table were
+named as another ID (`Opus5`, `Opus48`, `Opus47` and `Sonnet5` as `Opus55Med`; `Gpt61Sol`, `Gpt6Sol`, `Gpt56`,
+`Gpt55` and `Gpt5` as `Gpt62Sol`), and the server knows two more, `Opus55` and `Opus56`: turns on them ran at
+`low` without `effort`, and at `low`, `high` and `max` as sent (§85 F263). On a non-premium account each turn
+that the agent answered was served as `Gpt62Sol`, whichever ID it named, a made-up one too: the proxy ends a
+turn on an entry of its table other than `Auto` that is served with another ID (`Forbidden`,
+`model_not_served`). A turn sent at `low`, `xhigh` or `max` ran at that level on each of the five entries, and
+one sent at `medium` or `high` on `Auto`, `Sonnet56` and `Gpt62Sol`, on which those two levels were tried; a
+turn sent at `none` runs at the entry's own level, so the proxy sends `none` as `low` on `Sonnet55`,
+`Sonnet56`, `Opus55Med` and `Gpt62Sol`.
+
+**Allowances.** Only the contract shows the table's two allowances: no account's `throttling.metering` map had
+a key for them. Their counts didn't move with the turns of the probe and the proxy: 15 answered turns on each
+left both at 0 used, where Excel's contract counted a turn by the next ask. Whether turns in PowerPoint's own
+pane count isn't known (§85 H85a). So the proxy, which has the two in `METERED_BUDGETS` as
+`powerpoint-sonnet-5.5` and `powerpoint-opus-5.5`, sends no turn to read them (`inMap: false`) and doesn't
+subtract its own turns from their counts (`ownTurns: false`). It ends a turn for a used-up allowance
+(`OutOfCredits`) when the contract has marked the turn's entry `disabled_by_usage`, or when an
+`OfficeAgentModelSelectionAdjustedAnnotation` says so; neither has been seen on this agent. A count with 0
+turns left refuses a turn by itself only when the contract has said that the account can't pay with Copilot
+credits, and the proxy's ask has an entry billed by credits only when a turn is on one. The agent's turns took
+none of a non-premium account's daily turns on the `chat` backend: 16 of the agent's turns changed none of the
+35 keys of that account's metering map that the proxy doesn't read as budgets, `TotalTurnUsageDaily` among
+them, and the agent answered 3 turns of 3 after that counter was used up (§85 F265).
+
+**The conversation is in the session.** A second turn on the session of the first, with the server's
+conversation ID, had the first turn's code word. A turn on another session of the same account had nothing of
+it, with that conversation ID and the same `chatHistoryDocumentId` (2 turns of 2), with the session flight
+`…Copilot.EnableChatHistoryHydration:True`, and with the earlier turns in `conversation.messages` as `{role,
+content}` items (7 turns: three under the pane's flights, one with `…EnableServerConversationId:False`, one
+with `…EnableContainerHistoryFallbackSeeding:False`, and two on a session without flights; §85 F262). So the
+proxy keeps a conversation's session:
+
+- The connection of a session in which the agent keeps the conversation stays open for 60 minutes after its
+  last turn, where the connection of a session of Word's agent or of Excel's agent closes after 10. The server
+  closes a socket 20 minutes after the client's last message (above), and the proxy then connects to the
+  session again at once. While no turn goes on it has three tries for that (above), and the connection closes
+  when they fail. Two conversations were answered with the code words of their first turns, one 30 and one 60
+  minutes after that turn, each on the session that the probe had kept so. A third session, which was to be
+  kept for 120 minutes, was gone after 78: its socket closed 6 minutes after a reconnect, the next connect was
+  answered with HTTP 504, and the one after it with another session key. It was one of 13 sessions that the
+  service ended between 00:11Z and 01:53Z on 2026-12-29 while a proxy or the probe kept them without a turn,
+  on both kinds of account; the 12 others had been without a turn for 1 to 7 minutes (§85 F262, H85b).
+- Two sessions that were connected to again, one 20 s and one 5 minutes after its socket had closed, each
+  still had its conversation and the presentation's parts. A connect 25 minutes after a socket had closed got
+  another session: the answer named a new session key, and the turn ended `error_missing_part_datas`.
+- A turn whose socket closes while it runs goes on: a socket was closed 22 s after a turn's signal, before any
+  of the reply, and the session connected to again 6 s later. Every piece of the reply (63, the integers to
+  600) and the final output came then, at once.
+- A conversation is lost when its next turn can only go on another session: when the connection of its session
+  has closed (as idle, after `error_missing_part_datas`, because the session was gone at a reconnect, or
+  because every try to connect to it again failed, though the service can still have it), when the session's
+  anonymous token has less than 10 minutes left or its Entra ID token has run out, when the agent hasn't begun
+  the turn 60 s after its signal, or when the session ends before the turn has begun. The proxy's
+  `OfficeAgentSession` ends such a turn unanswered for a caller that passed `onConversationLost`, and for any
+  other caller the turn opens a new conversation.
+
+**History.** With the pane's flights (`…PowerPointOnline.Augloop.EnablePptAgentV2ConversationPrefix:True`
+and `…EnableServerConversationId:True` among them) a turn's chat is stored with the `copilotReferenceId`
+`PPTAgentV2-<the turn's chatHistoryDocumentId>` (3 chats of 3), and with no `documentConfig` as `PPTAgentV2`
+alone. Without flights the reference was `PptAgent-<the conversation ID that the turn's signal named>`. The
+pane's ID is 64 hex digits that identify the open document, and the pane lists a document's chats by that
+reference. The proxy's conversations have no document: each sends its own ID, the SHA-256 of
+`m365-copilot-proxy:<the proxy's conversation ID>`, so its chat is in no document's list. `GetChats` takes
+`source: "powerpoint"`, `productThreadType: "PowerPoint"` and `threadType: "appchat"`, `DeleteConversation`
+takes that `source`, and both take `X-Scenario: PowerPointSidepaneWorkCopilot`. The proxy deletes the chats
+of its conversations as it deletes those of its conversations with Word's agent and Excel's agent. A
+conversation goes on after the proxy has deleted its chat. In one conversation whose chat the history listed
+after the first turn, and no longer after the deletion, the second turn didn't store the chat again (a premium
+account, 2026-12-29, §85 F261). The proxy asks for the deletion again after a later turn in any case. Each of
+the three turns without parts, which ended `error_missing_presentation_version`, left a chat too (§85 F259).

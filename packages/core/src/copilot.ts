@@ -914,8 +914,11 @@ export interface CopilotStream {
   /** The model's chain of thought this turn (`ChainOfThoughtSummary` messages,
    *  joined by blank lines); empty when the model sent none. */
   reasoning?: string;
-  /** An Office app's agent answered in another conversation than the one the turn
-   *  was sent into: the server no longer had that one, so the turn was read
-   *  without its history (office-agent.ts). */
+  /** The server no longer had the conversation that the turn was sent into: an
+   *  Office app's agent answered in another one, without the history, or the turn
+   *  wasn't answered, because the agent had kept the conversation in a session
+   *  that is gone (office-agent.ts). Where the agent keeps the conversation in
+   *  its session, this stays false for a turn that opened a new conversation
+   *  because its caller passed no `onConversationLost` (model.ts). */
   conversationLost?: boolean;
 }
