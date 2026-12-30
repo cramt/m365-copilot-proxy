@@ -19,13 +19,17 @@ const log = createLogger("office-agent");
 
 // --- The Office apps' Copilot agent ------------------------------------------------
 //
-// The Copilot pane of an Office app for the web runs on AugLoop's OfficeAgent
-// workflow (`AugLoop_OfficeAgent_*`; docs/m365-copilot-api.md §15), over the
-// session that augloop.ts keeps. Each app has a model picker and allowances of
-// its own: a turn on its Opus 5.5 or Sonnet 5.5 entry isn't counted by the
-// priority access of Chathub's models. This file is the workflow as any of the
-// apps uses it; what belongs to one app is an OfficeAgentApp (the one of Word:
-// word-agent.ts, the one of Excel: excel-agent.ts).
+// The Copilot pane of an Office app for the web runs on a workflow of AugLoop,
+// over the session that augloop.ts keeps (docs/m365-copilot-api.md §15): the
+// panes of Word and Excel on the OfficeAgent workflow (`AugLoop_OfficeAgent_*`).
+// Each app has a model picker and allowances of its own: a turn on its Opus 5.5
+// or Sonnet 5.5 entry isn't counted by the priority access of Chathub's models.
+// This file is what any app's agent needs: the session, what a turn on any
+// workflow needs (its timers, its second send and a stop, for example), the
+// model contract, the allowances and the chats in the user's history. What
+// belongs to one app is an OfficeAgentApp (word-agent.ts, excel-agent.ts), and
+// what is particular to a workflow is an OfficeAgentWorkflow: the OfficeAgent
+// workflow is OFFICE_AGENT_WORKFLOW below, and what follows describes it.
 //
 // A turn is one `OfficeAgentSignal`: the message, and an AppContext annotation
 // that names the app, the model (`selectedModel`), its reasoning level and the
@@ -113,16 +117,16 @@ export interface OfficeAgentApp {
   contractApp: string;
   /** False for an app whose pane names the contract's entries by their model ID alone: Excel's entries have no `entryId`. */
   contractEntryIds?: false;
-  /** The chat signal's AppContext fields that are the app's own. */
-  context: {
+  /** The chat signal's AppContext fields that are the app's own (the OfficeAgent workflow). */
+  context?: {
     clientSurface: string;
     /** The pane's mode in which the agent answers in chat and edits no document. */
     interactionMode: string;
     /** What the pane says its client can show. */
     clientFeatures: readonly string[];
   };
-  /** What else the pane's chat signal carries on every turn, as far as it names no document and no value of the tenant. */
-  signal: {
+  /** What else the pane's chat signal carries on every turn, as far as it names no document and no value of the tenant (the OfficeAgent workflow). */
+  signal?: {
     /** The kinds of capability that the signal lists (`capabilities`); the proxy sends each one empty. */
     capabilities: readonly string[];
     /** More fields of the message (`content`). */
@@ -133,11 +137,89 @@ export interface OfficeAgentApp {
   /**
    * What each function the agent asks the client to run is answered with, by
    * `<namespace>.<functionName>`: a text, content of another type, or what a
-   * function gives for the request's `argumentsJson`.
+   * function gives for the request's `argumentsJson` (the OfficeAgent workflow).
    */
-  functions: Readonly<Record<string, OfficeAgentFunctionResult | ((argumentsJson: string) => OfficeAgentFunctionResult)>>;
+  functions?: Readonly<Record<string, OfficeAgentFunctionResult | ((argumentsJson: string) => OfficeAgentFunctionResult)>>;
   /** What the app's history pane sends to list and delete its chats. */
   history: { source: string; productThreadType: string; scenario: string };
+  /** The workflow that the app's pane runs on, for one that isn't the OfficeAgent workflow. */
+  workflow?: OfficeAgentWorkflow;
+}
+
+/** An app whose pane runs on the OfficeAgent workflow: it has the three fields that only that workflow reads (`context`, `signal`, `functions`). */
+export type OfficeAgentWorkflowApp = OfficeAgentApp & Required<Pick<OfficeAgentApp, "context" | "signal" | "functions">>;
+
+/** What ended a turn, in the form of the `chat` backend's `result`: `Success`, `Throttled`, `OutOfCredits`, `InternalError`, and two values that no turn of the `chat` backend has: `Forbidden` and `Disengaged` (resultOfStatus). */
+export type OfficeAgentTurnResult = { value: string; errorCode?: string; message?: string };
+
+/**
+ * What an app's pane and its agent send each other over an AugLoop session: the
+ * types of the signals and annotations, and what a turn's annotations mean. What
+ * else a turn needs (its session, its timers, a stop, the deletion of its chat)
+ * is the same for every workflow: OfficeAgentSession has it.
+ */
+export interface OfficeAgentWorkflow {
+  /** The chat signal: what a turn is sent as, and what its cancel names. */
+  signal: { type: string; bases: readonly string[] };
+  /** The model contract's signal, and the annotation that answers it. */
+  contract: { type: string; bases: readonly string[]; annotation: string };
+  /** Whether a turn reads the items of an annotation of this type. */
+  reads(annotationType: string): boolean;
+  /** Ask what the account may use, as the pane does when it opens. The answer goes to the log, where it can explain a refusal. */
+  askPermissions(app: OfficeAgentApp, c: AugLoopConnection): void;
+  /** One turn: the body of its signal, and what its annotations mean. */
+  turn(t: OfficeAgentTurnContext): OfficeAgentTurnReader;
+}
+
+/** What a workflow's reader has of the turn it reads, and what it tells the session. */
+export interface OfficeAgentTurnContext {
+  app: OfficeAgentApp;
+  model: OfficeAgentModel;
+  /** The reasoning level the turn goes with, when it has one. */
+  effort: string | undefined;
+  /** The turn's text. */
+  text: string;
+  /** Whether the agent may search the web; undefined for the pane's own default. */
+  webSearch: boolean | undefined;
+  /** The turn's stream. */
+  out: OfficeAgentTurn;
+  /** The session that the turn's signal last went on. */
+  connection(): AugLoopConnection;
+  /** The ID of the request that the signal last sent carries. */
+  requestId(): string;
+  /** Whether the turn is stopped: by its caller, or by `cancel`. */
+  stopped(): boolean;
+  /** The agent sent something for the turn's request: the turn is answered from here on. */
+  heard(): void;
+  /** Something of the turn came that isn't the agent's answer to its request. */
+  seen(): void;
+  /** The client sent a message for the turn (a function's result). */
+  sent(): void;
+  /** The conversation that the server names for the turn. */
+  follow(id: unknown): void;
+  /** The conversation takes its next turn (after a stop). */
+  ready(): void;
+  /** End the turn with a result. Text that came is removed unless the result is `Success`. */
+  end(result: OfficeAgentTurnResult, messageType?: string | null): void;
+  /** End the turn's stream without a result: for a turn that the caller stopped. */
+  finish(): void;
+  /** Stop the signal's workflow, as the pane's Stop button does. */
+  cancel(): void;
+}
+
+/** What a workflow gives for one turn. */
+export interface OfficeAgentTurnReader {
+  /** The chat signal's body for one send of the turn. */
+  signal(ids: { requestId: string; conversationId: string; clientConversationId: string }): Json;
+  /** One item of an annotation whose type the workflow reads: the annotation's type, and the item's body. */
+  item(annotationType: string, body: Json): void;
+  /** Whether a message that comes after a stop says that the conversation takes its next turn; absent for a workflow whose conversation takes one at once. */
+  readyAfterStop?(message: Json, requestId: string): boolean;
+}
+
+/** The workflow of an app's pane. */
+export function officeAgentWorkflowOf(app: OfficeAgentApp): OfficeAgentWorkflow {
+  return app.workflow ?? OFFICE_AGENT_WORKFLOW;
 }
 
 /** The picker's first entry: the server chooses the model, and the model contract has no entry for it. */
@@ -330,6 +412,8 @@ export function officeAgentChatSignal(app: OfficeAgentApp, o: {
   /** False sends the turn without the pane's Chat mode (OfficeAgentModel.chatMode). */
   chatMode?: boolean;
 }): Json {
+  const { context, signal } = app;
+  if (!context || !signal) throw new Error(`${app.name} has no context or no signal: the chat signal of the OfficeAgent workflow needs both`);
   const chat = o.chatMode !== false;
   return {
     conversationId: o.conversationId,
@@ -346,24 +430,24 @@ export function officeAgentChatSignal(app: OfficeAgentApp, o: {
         messageAnnotationMetadata: {
           app: app.name,
           selectedModel: o.selectedModel,
-          clientSurface: app.context.clientSurface,
+          clientSurface: context.clientSurface,
           inferenceMode: "standard",
           ...(o.effort ? { reasoningEffort: o.effort } : {}),
           webSearch: o.webSearch !== false,
           enterpriseSearch: false,
           isAgentInChatMode: chat,
-          ...(chat ? { interactionMode: app.context.interactionMode } : {}),
+          ...(chat ? { interactionMode: context.interactionMode } : {}),
           source: ["keyboard"],
-          clientFeatures: [...app.context.clientFeatures],
+          clientFeatures: [...context.clientFeatures],
           isConversationHandoff: false,
         },
       }],
       H_: typeHeader(`${AGENT}OfficeAgentMessage`, [`${AGENT}OfficeAgentRequest`]),
-      ...app.signal.content,
+      ...signal.content,
     },
-    capabilities: Object.fromEntries(app.signal.capabilities.map((kind) => [kind, []])),
+    capabilities: Object.fromEntries(signal.capabilities.map((kind) => [kind, []])),
     isNewConversation: !o.conversationId,
-    ...app.signal.body,
+    ...signal.body,
     isAgentInChatMode: chat,
   };
 }
@@ -396,7 +480,7 @@ export function officeAgentContractSignal(app: OfficeAgentApp, requestId: string
 
 // --- The answer -----------------------------------------------------------------------
 
-type TurnResult = { value: string; errorCode?: string; message?: string };
+type TurnResult = OfficeAgentTurnResult;
 
 /**
  * What a message's `completed` annotation adds to its pieces (the texts of its
@@ -603,9 +687,10 @@ function askContract(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAge
     const timer = setTimeout(() => settle(new Error(`no answer in ${CONTRACT_ANSWER_MS / 1000} s`)), CONTRACT_ANSWER_MS);
     timer.unref?.();
     let messageId = "";
+    const { contract } = officeAgentWorkflowOf(app);
     unlisten = c.listen((m) => {
       if (m.H_?.T_ === `${SESSION_PROTOCOL}ErrorResponse` && m.messageId === messageId) { settle(new Error(`AugLoop refused it (${m.code ?? ""} ${m.error ?? ""})`)); return; }
-      if (m.annotationType !== CONTRACT) return;
+      if (m.annotationType !== contract.annotation) return;
       const body = itemBodies(m).find((b) => b.requestId === requestId);
       if (!body) return;
       if (body.success === false) { settle(new Error("the server answered success: false")); return; }
@@ -623,7 +708,7 @@ function askContract(app: OfficeAgentApp, c: AugLoopConnection, model: OfficeAge
       settle();
     }, () => settle(new Error("the connection closed")));
     try {
-      messageId = c.signal(CONTRACT_SIGNAL, SIGNAL_BASES, officeAgentContractSignal(app, requestId, model), requestId).messageId;
+      messageId = c.signal(contract.type, contract.bases, officeAgentContractSignal(app, requestId, model), requestId).messageId;
     } catch (err: any) {
       settle(err instanceof Error ? err : new Error(String(err)));
     }
@@ -840,7 +925,7 @@ const TURN_ACTIVITY_MS = 5 * 60_000;
 const CANCEL_GRACE_MS = 3_000;
 
 /** One turn of an app's agent as the CopilotStream that a turn of the `chat` backend is. */
-class OfficeAgentTurn implements CopilotStream {
+export class OfficeAgentTurn implements CopilotStream {
   images: CapturedImage[] = [];
   throttle = null;
   scores = null;
@@ -1277,6 +1362,140 @@ export function resetOfficeAgentChatTracking(): void {
   leftoversSwept = null;
 }
 
+// --- The OfficeAgent workflow -----------------------------------------------------------------
+
+/** The workflow of the panes of Word and Excel: what their turns send, and what the agent's annotations mean. */
+export const OFFICE_AGENT_WORKFLOW: OfficeAgentWorkflow = {
+  signal: { type: SIGNAL, bases: SIGNAL_BASES },
+  contract: { type: CONTRACT_SIGNAL, bases: SIGNAL_BASES, annotation: CONTRACT },
+  reads: (annotationType) => annotationType.startsWith(AGENT),
+
+  askPermissions(app, c) {
+    const requestId = randomUUID();
+    const unlisten = c.listen((m) => {
+      if (m.annotationType !== PERMISSIONS) return;
+      const body = itemBodies(m).find((b) => b.requestId === requestId);
+      if (!body) return;
+      unlisten();
+      const flags = Object.entries(body).filter(([k, v]) => typeof v === "boolean" && k.startsWith("is")).map(([k, v]) => `${k}=${v}`).join(", ");
+      log.info(`${app.name}'s agent, the account's permissions: ${flags || "none named"}`);
+    }, () => unlisten());
+    try {
+      c.signal(PERMISSIONS_SIGNAL, SIGNAL_BASES, { requestId, xMetadata: { agentId: app.name } }, requestId);
+    } catch {
+      unlisten();
+    }
+  },
+
+  turn(t) {
+    const { app, model, effort, out } = t;
+
+    const onAnswer = (b: Json) => {
+      t.follow(b.conversationId);
+      const content: Json = b.content ?? {};
+      const status: string = typeof content.status === "string" ? content.status : "";
+      const type: string = content.messageType ?? "";
+      if (type === "Progress" && content.contentType === "ConversationReady") {
+        t.ready();
+        return;
+      }
+      if (type === "Progress" && content.contentType === "ChainOfThought" && typeof content.text === "string" && content.text) {
+        out.thought(content.text, typeof content.messageId === "string" ? content.messageId.trim() : "");
+        return;
+      }
+      if (type === "Progress" && content.contentType === "ChainOfActions" && typeof content.text === "string") {
+        out.actions(content.text);
+        return;
+      }
+      if (type === "Disengaged") {
+        // The workflow's one shape for a stop, a refusal and a failure: its status says which.
+        // One that the service cancelled by itself has failed: what came of its reply isn't the whole.
+        const why = [content.responseStatus, b.responseStatus, content.errorCode].find((s): s is string => typeof s === "string" && s !== "") ?? "";
+        if (t.stopped() && why !== OFFICE_AGENT_USER_THROTTLED) { t.finish(); return; } // the turn budget needs to know of a throttle also when nobody waits for the turn
+        const message = typeof content.text === "string" && content.text ? content.text : undefined;
+        const result = why.startsWith("error_") ? resultOfStatus(app, why, message) : { value: "InternalError", errorCode: why || "Disengaged", ...(message ? { message } : {}) };
+        // The generic failure of a short turn that named a level of its own: the entry doesn't take the level.
+        if (why === GENERIC_FAILURE && effort && effort !== model.effort && !out.hasContent && t.text.length < OFFICE_AGENT_LONG_TURN_CHARS) {
+          refusedEfforts.set(`${app.backend}:${model.selectedModel}:${effort}`, Date.now() + EFFORT_REFUSAL_MS);
+          log.info(`${app.name}'s ${model.selectedModel} failed a turn at reasoningEffort=${effort} (${why}): for ${EFFORT_REFUSAL_MS / 60_000} min its turns go ${model.effort ? `at ${model.effort}` : "without a level"} instead`);
+        }
+        t.end(result, result.value === "Disengaged" ? "Disengaged" : null);
+        return;
+      }
+      if (type === "RequireHumanInTheLoop") {
+        t.cancel();
+        t.end({ value: "InternalError", errorCode: "RequireHumanInTheLoop", message: `${app.name}'s agent asked for an approval, which the proxy can't give.` });
+        return;
+      }
+      if (type === "Chat" && (status === "working" || status === "completed") && typeof content.text === "string" && content.text) {
+        out.chat(content.text, status, typeof content.messageId === "string" ? content.messageId : null);
+      }
+      if (type === "Chat" && status === "completed") {
+        if (model.budget && !contractHasNoAllowances(app)) noteMeteredTurn(model.budget);
+        t.end({ value: "Success" });
+      }
+      else if (status === "failed" || status === "error") t.end(resultOfStatus(app, typeof content.responseStatus === "string" ? content.responseStatus : status, typeof content.text === "string" ? content.text : undefined));
+    };
+
+    return {
+      signal: ({ requestId, conversationId, clientConversationId }) => officeAgentChatSignal(app, {
+        query: t.text,
+        selectedModel: model.selectedModel,
+        effort,
+        requestId,
+        conversationId,
+        clientConversationId,
+        webSearch: t.webSearch,
+        chatMode: model.chatMode,
+      }),
+
+      item(at, b) {
+        const correlation = b.workflowExecutionCorrelation;
+        if (at === ANSWER) {
+          if (b.requestId !== t.requestId()) return;
+          t.heard();
+          onAnswer(b);
+        } else if (at === INVOKE && correlation) {
+          if (b.invokeMetadata?.requestId !== t.requestId()) return;
+          t.heard();
+          t.follow(b.invokeMetadata.conversationId); // a later turn's first annotation is this one
+          const fn = `${b.namespace ?? ""}.${b.functionName ?? ""}`;
+          const known = app.functions?.[fn];
+          const result = typeof known === "function" ? known(String(b.argumentsJson ?? "")) : known;
+          if (result === undefined) log.info(`${app.name}'s agent asked the client to run ${fn} (${trunc(String(b.argumentsJson ?? ""), 200)}) — answered that no document is open`);
+          const item = typeof result === "object" ? result : { contentType: "text/plain", content: result ?? `There is no document open here, so ${fn} has nothing to return.` };
+          t.connection().respond(correlation, { items: [item], H_: typeHeader(`${AGENT}OfficeAgentInvokeFunctionResultResponse`, []) });
+          t.sent();
+        } else if (at === SET_CLP && correlation) {
+          t.seen();
+          t.connection().respond(correlation, { success: true, H_: typeHeader(`${AGENT}OfficeAgentSetClpResponseObject`, []) });
+        } else if (at === ADJUSTED) {
+          if (b.requestId !== t.requestId()) return;
+          t.heard();
+          t.follow(b.conversationId);
+          officeAgentAdjusted(t, b);
+        }
+      },
+
+      readyAfterStop: (m, requestId) => m.annotationType === ANSWER && itemBodies(m).some((b) => b.requestId === requestId && b.content?.contentType === "ConversationReady"),
+    };
+  },
+};
+
+/**
+ * Act on an OfficeAgentModelSelectionAdjustedAnnotation that came for a turn
+ * (adjustmentResult): when another model would answer, the turn is stopped, as
+ * the pane's Stop does, and nothing of it is kept.
+ */
+export function officeAgentAdjusted(t: OfficeAgentTurnContext, b: Json): void {
+  log.info(`${t.app.name}'s agent adjusted the model selection: ${trunc(JSON.stringify(b), 400)}`);
+  const result = adjustmentResult(t.app, b);
+  if (!result || t.out.finished) return;
+  log.info(`${t.app.name}'s agent would answer with ${b.effectiveSelection} in place of ${t.model.selectedModel} — stopping the turn`);
+  t.cancel();
+  t.end(result);
+}
+
 // --- The session --------------------------------------------------------------------------
 
 export interface OfficeAgentSessionOptions {
@@ -1323,6 +1542,7 @@ function endedTurn(result: TurnResult, messageType: string | null = null): Offic
 export class OfficeAgentSession implements TurnSession {
   readonly sessionId: string = randomUUID();
   private readonly opts: OfficeAgentSessionOptions;
+  private readonly workflow: OfficeAgentWorkflow;
   /** Deletes the current conversation's chat; null when the chats are kept. Each conversation
    *  has a deleter of its own, so that no turn waits for another conversation's chat. */
   private deleter: ChatDeleter | null;
@@ -1341,6 +1561,7 @@ export class OfficeAgentSession implements TurnSession {
     options: OfficeAgentSessionOptions = {},
   ) {
     this.opts = options;
+    this.workflow = officeAgentWorkflowOf(app);
     const keep = options.saveHistory ?? envFlag("M365_SAVE_HISTORY");
     const chatToken = options.getChatToken ?? getToken;
     this.newDeleter = () => (keep ? null : new ChatDeleter(async (ids, limit) => deleteOfficeAgentChats(app, await chatToken(), ids, limit), options.deleteDelayMs, (id) => ledger?.remove(id)));
@@ -1399,26 +1620,8 @@ export class OfficeAgentSession implements TurnSession {
     c?.close();
     const opened = await AugLoopConnection.open({ client: this.opts.client ?? this.app.client, getToken: this.opts.getToken, signal, onFrame: this.opts.onFrame });
     this.connection = opened;
-    this.askPermissions(opened);
+    this.workflow.askPermissions(this.app, opened);
     return opened;
-  }
-
-  /** Ask what the account may use, as the pane does when it opens. The answer goes to the log, where it can explain a refusal. */
-  private askPermissions(c: AugLoopConnection): void {
-    const requestId = randomUUID();
-    const unlisten = c.listen((m) => {
-      if (m.annotationType !== PERMISSIONS) return;
-      const body = itemBodies(m).find((b) => b.requestId === requestId);
-      if (!body) return;
-      unlisten();
-      const flags = Object.entries(body).filter(([k, v]) => typeof v === "boolean" && k.startsWith("is")).map(([k, v]) => `${k}=${v}`).join(", ");
-      log.info(`${this.app.name}'s agent, the account's permissions: ${flags || "none named"}`);
-    }, () => unlisten());
-    try {
-      c.signal(PERMISSIONS_SIGNAL, SIGNAL_BASES, { requestId, xMetadata: { agentId: this.app.name } }, requestId);
-    } catch {
-      unlisten();
-    }
   }
 
   /** `waitForBudget` waits until the account's turn budget can afford one more turn: the turn may be sent a second time (sendAgain). */
@@ -1456,6 +1659,7 @@ export class OfficeAgentSession implements TurnSession {
     release: () => void,
   ): Promise<CopilotStream> {
     const app = this.app;
+    const workflow = this.workflow;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const effort = turnEffort(app, model, turn.reasoningEffort);
     const { deleter } = this; // the turn's own conversation's, also when another one begins before the turn has ended
@@ -1528,12 +1732,13 @@ export class OfficeAgentSession implements TurnSession {
       deleter?.turnEnded(this.wasGiven(this.serverId) ? "" : this.serverId);
       out.finish(err);
       // A stopped turn's conversation takes the next turn once the agent says it is ready.
-      if (stopped && !ready && c.alive) {
+      const says = reader.readyAfterStop?.bind(reader);
+      if (stopped && !ready && says && c.alive) {
         const request = requestId;
         const timer = setTimeout(() => { stopListening(); release(); }, CANCEL_GRACE_MS);
         timer.unref?.();
         const stopListening = c.listen((m) => {
-          if (m.annotationType !== ANSWER || !itemBodies(m).some((b) => b.requestId === request && b.content?.contentType === "ConversationReady")) return;
+          if (!says(m, request)) return;
           clearTimeout(timer);
           stopListening();
           release();
@@ -1544,7 +1749,7 @@ export class OfficeAgentSession implements TurnSession {
     const cancel = () => {
       stopped = true;
       cancelDue = false;
-      try { c.cancelSignal(SIGNAL, signalItem); } catch {}
+      try { c.cancelSignal(workflow.signal.type, signalItem); } catch {}
     };
 
     /** Cancel the turn and end its stream: when the agent says it has stopped, or CANCEL_GRACE_MS later. */
@@ -1601,52 +1806,25 @@ export class OfficeAgentSession implements TurnSession {
       try { turn.onConversationLost?.(); } catch (e) { log.error("onConversationLost failed:", (e as Error).message); }
     };
 
-    const onAnswer = (b: Json) => {
-      follow(b.conversationId);
-      const content: Json = b.content ?? {};
-      const status: string = typeof content.status === "string" ? content.status : "";
-      const type: string = content.messageType ?? "";
-      if (type === "Progress" && content.contentType === "ConversationReady") {
-        ready = true;
-        return;
-      }
-      if (type === "Progress" && content.contentType === "ChainOfThought" && typeof content.text === "string" && content.text) {
-        out.thought(content.text, typeof content.messageId === "string" ? content.messageId.trim() : "");
-        return;
-      }
-      if (type === "Progress" && content.contentType === "ChainOfActions" && typeof content.text === "string") {
-        out.actions(content.text);
-        return;
-      }
-      if (type === "Disengaged") {
-        // The workflow's one shape for a stop, a refusal and a failure: its status says which.
-        // One that the service cancelled by itself has failed: what came of its reply isn't the whole.
-        const why = [content.responseStatus, b.responseStatus, content.errorCode].find((s): s is string => typeof s === "string" && s !== "") ?? "";
-        if (stopped && why !== OFFICE_AGENT_USER_THROTTLED) { finish(); return; } // the turn budget needs to know of a throttle also when nobody waits for the turn
-        const message = typeof content.text === "string" && content.text ? content.text : undefined;
-        const result = why.startsWith("error_") ? resultOfStatus(app, why, message) : { value: "InternalError", errorCode: why || "Disengaged", ...(message ? { message } : {}) };
-        // The generic failure of a short turn that named a level of its own: the entry doesn't take the level.
-        if (why === GENERIC_FAILURE && effort && effort !== model.effort && !out.hasContent && text.length < OFFICE_AGENT_LONG_TURN_CHARS) {
-          refusedEfforts.set(`${app.backend}:${model.selectedModel}:${effort}`, Date.now() + EFFORT_REFUSAL_MS);
-          log.info(`${app.name}'s ${model.selectedModel} failed a turn at reasoningEffort=${effort} (${why}): for ${EFFORT_REFUSAL_MS / 60_000} min its turns go ${model.effort ? `at ${model.effort}` : "without a level"} instead`);
-        }
-        end(result, result.value === "Disengaged" ? "Disengaged" : null);
-        return;
-      }
-      if (type === "RequireHumanInTheLoop") {
-        cancel();
-        end({ value: "InternalError", errorCode: "RequireHumanInTheLoop", message: `${app.name}'s agent asked for an approval, which the proxy can't give.` });
-        return;
-      }
-      if (type === "Chat" && (status === "working" || status === "completed") && typeof content.text === "string" && content.text) {
-        out.chat(content.text, status, typeof content.messageId === "string" ? content.messageId : null);
-      }
-      if (type === "Chat" && status === "completed") {
-        if (model.budget && !contractHasNoAllowances(app)) noteMeteredTurn(model.budget);
-        end({ value: "Success" });
-      }
-      else if (status === "failed" || status === "error") end(resultOfStatus(app, typeof content.responseStatus === "string" ? content.responseStatus : status, typeof content.text === "string" ? content.text : undefined));
-    };
+    const reader = workflow.turn({
+      app,
+      model,
+      effort,
+      text,
+      webSearch: this.opts.webSearch,
+      out,
+      connection: () => c,
+      requestId: () => requestId,
+      stopped: () => stopped,
+      heard,
+      seen: () => { lastFrame = Date.now(); },
+      sent: () => { lastSent = Date.now(); },
+      follow,
+      ready: () => { ready = true; },
+      end,
+      finish: () => finish(),
+      cancel,
+    });
 
     const onMessage = (m: Json) => {
       if (m.H_?.T_ === `${SESSION_PROTOCOL}ErrorResponse` && m.messageId === signalMessage) {
@@ -1654,7 +1832,7 @@ export class OfficeAgentSession implements TurnSession {
         return;
       }
       const at: string = typeof m.annotationType === "string" ? m.annotationType : "";
-      if (!at.startsWith(AGENT)) return;
+      if (!workflow.reads(at)) return;
       for (const item of itemsOf(m)) {
         if (out.finished) return; // an item before this one has ended the turn
         // Each item once. A session connected to again has its annotations
@@ -1666,7 +1844,6 @@ export class OfficeAgentSession implements TurnSession {
           if (seenItems.has(key)) continue;
           seenItems.add(key);
         }
-        const correlation = b.workflowExecutionCorrelation;
         // An apology in place of an annotation: the workflow failed the signal it names.
         if (b.H_?.T_ === APOLOGY) {
           const path: unknown = b.scopeItemReference?.referencedPath;
@@ -1684,36 +1861,7 @@ export class OfficeAgentSession implements TurnSession {
           end(reason === "WorkflowExecutionThrottled" ? { value: "Throttled", errorCode: `apology_${reason}`, message } : { value: "InternalError", errorCode: `apology_${reason}`, message });
           return;
         }
-        if (at === ANSWER) {
-          if (b.requestId !== requestId) continue;
-          heard();
-          onAnswer(b);
-        } else if (at === INVOKE && correlation) {
-          if (b.invokeMetadata?.requestId !== requestId) continue;
-          heard();
-          follow(b.invokeMetadata.conversationId); // a later turn's first annotation is this one
-          const fn = `${b.namespace ?? ""}.${b.functionName ?? ""}`;
-          const known = app.functions[fn];
-          const result = typeof known === "function" ? known(String(b.argumentsJson ?? "")) : known;
-          if (result === undefined) log.info(`${app.name}'s agent asked the client to run ${fn} (${trunc(String(b.argumentsJson ?? ""), 200)}) — answered that no document is open`);
-          const item = typeof result === "object" ? result : { contentType: "text/plain", content: result ?? `There is no document open here, so ${fn} has nothing to return.` };
-          c.respond(correlation, { items: [item], H_: typeHeader(`${AGENT}OfficeAgentInvokeFunctionResultResponse`, []) });
-          lastSent = Date.now();
-        } else if (at === SET_CLP && correlation) {
-          lastFrame = Date.now();
-          c.respond(correlation, { success: true, H_: typeHeader(`${AGENT}OfficeAgentSetClpResponseObject`, []) });
-        } else if (at === ADJUSTED) {
-          if (b.requestId !== requestId) continue;
-          heard();
-          follow(b.conversationId);
-          log.info(`${app.name}'s agent adjusted the model selection: ${trunc(JSON.stringify(b), 400)}`);
-          const result = adjustmentResult(app, b);
-          if (!result || out.finished) continue;
-          // Another model would answer: stop the turn, as the pane's Stop does, and keep nothing of it.
-          log.info(`${app.name}'s agent would answer with ${b.effectiveSelection} in place of ${model.selectedModel} — stopping the turn`);
-          cancel();
-          end(result);
-        }
+        reader.item(at, b);
       }
     };
 
@@ -1737,17 +1885,8 @@ export class OfficeAgentSession implements TurnSession {
         // An error also when part of the reply has come: the caller takes a stream that ends without one for the whole.
         finish(stopped ? undefined : new Error("The AugLoop connection closed during the turn"));
       });
-      const sent = c.signal(SIGNAL, SIGNAL_BASES, {
-        ...officeAgentChatSignal(app, {
-          query: text,
-          selectedModel: model.selectedModel,
-          effort,
-          requestId,
-          conversationId: this.serverId,
-          clientConversationId: this.clientId,
-          webSearch: this.opts.webSearch,
-          chatMode: model.chatMode,
-        }),
+      const sent = c.signal(workflow.signal.type, workflow.signal.bases, {
+        ...reader.signal({ requestId, conversationId: this.serverId, clientConversationId: this.clientId }),
         ...this.opts.signalFields,
       });
       signalItem = sent.itemId;
@@ -1776,7 +1915,7 @@ export class OfficeAgentSession implements TurnSession {
       unlisten = () => {};
       letGo = () => {};
       if (anew) {
-        try { c.cancelSignal(SIGNAL, signalItem); } catch {}
+        try { c.cancelSignal(workflow.signal.type, signalItem); } catch {}
         dropSession();
         sessions++;
       }
