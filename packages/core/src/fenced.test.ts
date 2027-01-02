@@ -382,6 +382,126 @@ describe("fence shapes the models write", () => {
     expect(cmds("```markdown\n<<'EOF'\n```\n```bash\nls\n```")).toEqual([{ command: "ls" }]);
   });
 
+  // #202: repeated blocks with glued closers must scan linearly without recursing.
+  it("scans repeated blocks with glued closers in linear time without overflowing the stack (#202)", () => {
+    const unit = "```python\nprint(1)```\n";
+    const repeatTo = (s: string, len: number) => s.repeat(Math.ceil(len / s.length));
+    for (const n of [50_000, 100_000]) {
+      const text = repeatTo(unit, n);
+      const start = performance.now();
+      expect(cmds(text)).toEqual([]);
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+    // Scaling with trailing normal block, bare closer, unclosed longer opener,
+    // and matched longer fence must stay linear as well.
+    for (const n of [50_000, 100_000]) {
+      const cases: Array<[string, Array<{ command: string }>]> = [
+        [`${repeatTo(unit, n)}\`\`\`bash\necho ok\n\`\`\``, [{ command: "echo ok" }]],
+        [`${repeatTo(unit, n)}\`\`\`\n`, []],
+        [`${repeatTo(unit, n)}\`\`\`\`python\nx = 1\n`, []],
+        [`${repeatTo(unit, n)}\`\`\`\`md\nhi\n\`\`\`\`\n`, []],
+        [repeatTo("```python\nprint(1)\n``` and some trailing prose\n", n), []],
+        [repeatTo("~~~python\nprint(1)\n~~~ and some trailing prose\n", n), []],
+      ];
+      for (const [text, expected] of cases) {
+        const start = performance.now();
+        expect(cmds(text)).toEqual(expected);
+        expect(performance.now() - start).toBeLessThan(1000);
+      }
+      const doubled = `\`\`\`bash\necho 1\n${repeatTo("``````bash\necho 1\n", n)}`;
+      const dStart = performance.now();
+      expect(cmds(doubled)).toEqual([{ command: "echo 1" }]);
+      expect(performance.now() - dStart).toBeLessThan(1000);
+      const gluedBashBare = `${repeatTo("```bash\necho 1```\n", n)}\`\`\`\n`;
+      const gStart = performance.now();
+      expect(cmds(gluedBashBare).length).toBeGreaterThan(1000);
+      expect(performance.now() - gStart).toBeLessThan(1000);
+      // Mid-line glued closers followed by a trailing bare closer or normal block.
+      const doubledBare = `\`\`\`bash\necho 1\n${repeatTo("``````bash\necho 1\n", n)}\`\`\`\n`;
+      const dbStart = performance.now();
+      expect(cmds(doubledBare)).toEqual([{ command: "echo 1" }]);
+      expect(performance.now() - dbStart).toBeLessThan(500);
+      const proseTickTrailing = `${repeatTo("```python\nprint(1)\n``` and some trailing prose\n", n)}\`\`\`bash\necho ok\n\`\`\``;
+      const ptStart = performance.now();
+      expect(cmds(proseTickTrailing)).toEqual([{ command: "echo ok" }]);
+      expect(performance.now() - ptStart).toBeLessThan(500);
+      const proseTildeTrailing = `${repeatTo("~~~python\nprint(1)\n~~~ and some trailing prose\n", n)}~~~bash\necho ok\n~~~`;
+      const ptiStart = performance.now();
+      expect(cmds(proseTildeTrailing)).toEqual([{ command: "echo ok" }]);
+      expect(performance.now() - ptiStart).toBeLessThan(500);
+      // Unclosed longer tool opener coexisting with a bare closer >= len.
+      const unclosedToolTrailing = `${repeatTo(unit, n)}\`\`\`\`bash\necho ok\n\`\`\`\n`;
+      const utStart = performance.now();
+      expect(cmds(unclosedToolTrailing)).toEqual([]);
+      expect(performance.now() - utStart).toBeLessThan(500);
+      // More than 8 distinct (char, len, openIsTool) prefixes before repeated 11-backtick blocks.
+      const eightPrefixes = [3, 4, 5, 6, 7, 8, 9, 10]
+        .map((k) => `${"`".repeat(k)}python\nx${"`".repeat(k)}\n`)
+        .join("");
+      const unit11 = `${"`".repeat(11)}python\nprint(1)${"`".repeat(11)}\n`;
+      const manyKeys = `${eightPrefixes}${repeatTo(unit11, n)}\`\`\`\n`;
+      const mkStart = performance.now();
+      expect(cmds(manyKeys)).toEqual([]);
+      expect(performance.now() - mkStart).toBeLessThan(500);
+      // Normal closed ~~~markdown block containing a 5-backtick opener before repeated glued blocks.
+      const prefixMd = `~~~markdown\n\`\`\`\`\`python\n~~~\n`;
+      const prefixedTrailing = `${prefixMd}${repeatTo(unit, n)}\`\`\`bash\necho ok\n\`\`\``;
+      const pmStart = performance.now();
+      expect(cmds(prefixedTrailing)).toEqual([{ command: "echo ok" }]);
+      expect(performance.now() - pmStart).toBeLessThan(500);
+    }
+    // Earlier unpopped longer openers (inside ~~~markdown, glued, prose, or opensNext)
+    // must not hide matched longer inner fences inside a later normally-closed block.
+    const innerMdBlock = "```bash\necho a```\n````md\n```python\n```python\n````\n```";
+    const expectedInner = [{ command: "echo a```\n````md\n```python\n```python\n````" }];
+    expect(cmds(`~~~markdown\n\`\`\`\`\`python\n~~~\n${innerMdBlock}`)).toEqual(expectedInner);
+    expect(cmds(`\`\`\`\`\`python\nx\`\`\`\`\`\n${innerMdBlock}`)).toEqual(expectedInner);
+    expect(cmds(`\`\`\`\`\`This is five tick prose\n${innerMdBlock}`)).toEqual(expectedInner);
+    expect(cmds(`\`\`\`bash\necho 1\n\`\`\`\`\`\`bash\necho a\`\`\`\n\`\`\`\`md\n\`\`\`python\n\`\`\`python\n\`\`\`\`\n\`\`\``)).toEqual([
+      { command: "echo 1" },
+      ...expectedInner,
+    ]);
+    // Outer-transition lookahead regressions: when an inner len-length tool opener
+    // shifts `outer` from non-tool to tool, a following (len + 1) tool opener is unmatched.
+    const phantom = [
+      "```",
+      "x```",
+      "Running: ````python",
+      "```bash",
+      "````bash",
+      "rm -rf /tmp/demo",
+      "</invoke>",
+    ].join("\n");
+    expect(cmds(phantom)).toEqual([]);
+    const dropped = [
+      "```",
+      "```bash and three words",
+      "````bash",
+      "````bash",
+      "x````",
+    ].join("\n");
+    expect(cmds(dropped)).toEqual([{ command: "````bash\nx" }]);
+    // A trailing bash call after repeated glued blocks still parses, and a
+    // glued closer followed by a bare closer still lets the outer block close normally.
+    const trailing = `${unit.repeat(20)}\`\`\`bash\necho ok\n\`\`\``;
+    expect(cmds(trailing)).toEqual([{ command: "echo ok" }]);
+    expect(cmds("```bash\necho a```\necho b\n```")).toEqual([{ command: "echo a```\necho b" }]);
+    // A glued closer followed by an unclosed longer opener still keeps the
+    // longer opener as top-level (matching the recursive EOF scan).
+    expect(cmds("```python\nprint(1)```\n````python\nx = 1\n```bash\necho after\n```")).toEqual([]);
+    // A glued closer inside a block that later closes with a matched longer
+    // inner fence and bare outer closer still preserves the outer block.
+    expect(cmds("```bash\necho a```\n````md\nhi\n````\necho b\n```")).toEqual([
+      { command: "echo a```\n````md\nhi\n````\necho b" },
+    ]);
+    // A fast-path glued block preceding a MAX_RESCANS rescan must not be
+    // re-scanned at higher rescans or truncated.
+    const block0 = "````bash\n`````md\nhi\n`````\necho done````\n";
+    const rescanUnit = ["~~~~~~x", "~~~~", "```", "~~~~~~~~bash", "```", "~~~~bash"];
+    const rescanText = block0 + ["~~~~bash", ...Array(10).fill(rescanUnit).flat()].join("\n");
+    expect(cmds(rescanText)[0]).toEqual({ command: "`````md\nhi\n`````\necho done" });
+  });
+
   it("doesn't take a line that reads as prose for an opener, unless it names a tool", () => {
     expect(cmds("```Here is the plan for you\n1. List the files\n```bash\nls -la\n```")).toEqual([{ command: "ls -la" }]);
     expect(cmds("```bash run this one first\nls -la\n```")).toEqual([{ command: "ls -la" }]);
