@@ -761,7 +761,10 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   account is E-CONCURRENT in `docs/experiments.md`. It begins several conversations at the same moment, where
   operating principle 1 has experiments run one conversation at a time: read its entry before a run.
   In two conversations with PowerPoint's agent that were asked at the same moment, each on its own session,
-  each reply had the history of its own conversation (§85 F262).
+  each reply had the history of its own conversation (§85 F262). The budget reads each turn from its line
+  in the debug log. The lines of two turns that begin in the same millisecond can have the same time and
+  the same first words: the budget numbers such lines, and each of them counts (`nth` in `turn-budget.ts`,
+  §86 F271).
 - **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
   ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
   `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents

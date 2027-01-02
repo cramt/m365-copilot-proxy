@@ -37,6 +37,33 @@ describe("turn-budget", () => {
     expect(replay(evs, T0 + 7 * 3_600_000, cfg).turns).toBe(0);
   });
 
+  // The lines of the turns of several conversations: alike up to the turn's number.
+  const chatLine = (ms, who) => `[${iso(ms)}] [INFO] [session] Chat turn 0: model=gpt-5.5, isFirst=true, text="<conversation_id>${who}</conversation_id>"`;
+
+  it("counts each of the lines of one millisecond that begin alike: turns that began in the same millisecond (§86 F271)", () => {
+    const text = [chatLine(T0, "a"), chatLine(T0, "b"), chatLine(T0, "c"), chatLine(T0 + 1000, "d")].join("\n");
+    const evs = parseEvents(text);
+    expect(evs.map((e) => e.nth ?? 0)).toEqual([0, 1, 2, 0]);
+    expect(replay(evs, T0 + 10_000, cfg).turns).toBe(4);
+    // The same text as a second file has it: its lines are numbered as the first file's lines are.
+    expect(replay([...evs, ...parseEvents(text)], T0 + 10_000, cfg).turns).toBe(4);
+  });
+
+  it("counts a turn's line once when a later text of the log has a copy of it: a logged prompt that has lines of a debug log", () => {
+    const prompt = `[${iso(T0 + 60_000)}] [DEBUG] [handler] Formatted prompt: <user>\n${chatLine(T0, "a")}\n${chatLine(T0, "b")}\n</user>`;
+    const evs = parseEvents([chatLine(T0, "a"), chatLine(T0, "b"), prompt, chatLine(T0 + 61_000, "c")].join("\n"));
+    expect(evs.map((e) => e.nth ?? 0)).toEqual([0, 1, 0, 1, 0]);
+    expect(replay(evs, T0 + 70_000, cfg).turns).toBe(3);
+  });
+
+  it("goes on with the numbering in the text that follows, from what `read` has", () => {
+    const read = { stamp: "", counts: new Map(), last: "" };
+    expect(parseEvents(`${chatLine(T0, "a")}\n${chatLine(T0, "b")}\n`, read).map((e) => e.nth ?? 0)).toEqual([0, 1]);
+    expect(read).toMatchObject({ stamp: iso(T0), last: chatLine(T0, "b") });
+    // The same whole line again is the line written twice, and the next one of that millisecond is the third turn.
+    expect(parseEvents(`${chatLine(T0, "b")}\n${chatLine(T0, "c")}\n${chatLine(T0 + 1, "d")}\n`, read).map((e) => e.nth ?? 0)).toEqual([1, 2, 0]);
+  });
+
   it("empties the bucket on a throttled turn and holds for HOLD minutes after it", () => {
     const evs = [...turns(5, T0, 1000), { t: T0 + 10_000, kind: "throttled", line: "thr" }];
     const st = replay(evs, T0 + 20 * 60_000, cfg);

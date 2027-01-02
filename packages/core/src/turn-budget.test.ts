@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   awaitTurnBudget,
   budgetConfig,
+  parseEvents,
   proxyBudgetStatus,
   readLogEvents,
   recordThrottle,
@@ -13,6 +14,7 @@ import {
   spareTurn,
   TurnBudgetHold,
   type BudgetConfig,
+  type LinesRead,
 } from "./turn-budget.js";
 
 // The model itself (replay, decide, the window search) is tested in
@@ -88,6 +90,183 @@ describe("readLogEvents", () => {
     expect(readLogEvents(file)).toHaveLength(1);
     rmSync(dir, { recursive: true });
     expect(readLogEvents(file)).toEqual([]);
+  });
+
+  // The lines of the turns of several conversations, as the proxy writes them: alike up to the turn's number.
+  const chat = (ms: number, who: string) => `[${iso(ms)}] [INFO] [session] Chat turn 0: model=gpt-5.5, isFirst=true, text="<conversation_id>${who}</conversation_id>"\n`;
+  const routing = (ms: number) => `[${iso(ms)}] [INFO] [session] Routing: tone=Gpt_5_5_Chat, scenario=OfficeWebIncludedCopilot, licenseType=Starter, transport=chathub\n`;
+  const word = (ms: number, who: string) => `[${iso(ms)}] [INFO] [office-agent] Word turn 0: selectedModel=Auto, cid=new, text="${who}" (1 chars)\n`;
+  const nths = (file: string) => readLogEvents(file).map((e) => e.nth ?? 0);
+
+  it("numbers the lines of one millisecond that begin alike, also over two reads (§86 F271)", () => {
+    const { file } = logDir([chat(T0, "a"), routing(T0), chat(T0, "b"), routing(T0), word(T0, "c"), chat(T0 + 5000, "d")]);
+    expect(nths(file)).toEqual([0, 1, 0, 0]);
+    // An event that is the first with its line has no `nth`.
+    expect(readLogEvents(file).map((e) => "nth" in e)).toEqual([false, true, false, false]);
+    // The second read begins among the lines of one millisecond.
+    appendFileSync(file, routing(T0 + 5000) + chat(T0 + 5000, "e") + chat(T0 + 5000, "f") + word(T0 + 5001, "g") + word(T0 + 5001, "h"));
+    expect(nths(file)).toEqual([0, 1, 0, 0, 1, 2, 0, 1]);
+  });
+
+  it("counts a copy of lines in a logged text with the lines that it copies: a prompt or a reply that has lines of a debug log", () => {
+    // A client sends what `grep "Chat turn" debug.log` printed, and the proxy logs the prompt and the reply.
+    // The prompt has the lines in a message and again in a reply that quotes them, so the second copy
+    // begins at a line with an earlier time than the last line with a time before it.
+    const quoted = chat(T0, "a") + chat(T0, "b") + chat(T0 + 1000, "c");
+    const prompt = `[${iso(T0 + 60_000)}] [DEBUG] [handler] Formatted prompt: <user>\n${quoted}</user>\n<assistant>\nThe lines are:\n${quoted}</assistant>\n`;
+    const reply = `[${iso(T0 + 70_000)}] [DEBUG] [session] Final response: These are the lines:\n${quoted}`;
+    const lines = [chat(T0, "a"), routing(T0), chat(T0, "b"), chat(T0 + 1000, "c"), prompt, chat(T0 + 60_000, "d"), reply];
+    const { dir, file } = logDir(lines);
+    // The 4 turns, 2 of them of one millisecond, and the 9 copies, each with the number of the line that it copies.
+    expect(nths(file)).toEqual([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0]);
+    expect(proxyBudgetStatus(T0 + 80_000, cfgFor(dir), false).turns).toBe(4);
+    // The same when the texts come in a later read, with two turns of that read's own millisecond.
+    resetTurnBudget();
+    const grown = logDir(lines.slice(0, 4));
+    expect(readLogEvents(grown.file)).toHaveLength(3);
+    appendFileSync(grown.file, prompt + chat(T0 + 60_000, "d") + chat(T0 + 60_000, "e") + reply);
+    expect(nths(grown.file)).toEqual([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0]);
+    expect(proxyBudgetStatus(T0 + 80_000, cfgFor(grown.dir), false).turns).toBe(5);
+  });
+
+  it("counts a copy with its line also when the log has it less than a second after the line", () => {
+    const prompt = `[${iso(T0 + 200)}] [DEBUG] [handler] Formatted prompt: <user>\n${chat(T0, "a")}${chat(T0, "b")}</user>\n`;
+    const { dir, file } = logDir([chat(T0, "a"), chat(T0, "b"), prompt, chat(T0 + 300, "c")]);
+    expect(nths(file)).toEqual([0, 1, 0, 1, 0]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(3);
+  });
+
+  it("numbers the lines after a logged text as before it, whatever times the text's lines begin with", () => {
+    // A text with a line whose time is no time, and one with a time of a later year.
+    const odd = `[${iso(T0 + 1000)}] [DEBUG] [handler] Formatted prompt: <user>\n` +
+      `[2026-99-99T00:00:00.000Z] [INFO] [session] Chat turn 0: model=x, isFirst=true, text="p"\n` +
+      `[2099-01-01T00:00:00.000Z] [INFO] [session] Chat turn 0: model=x, isFirst=true, text="q"\n</user>\n`;
+    const old = `[${iso(T0 + 3000)}] [DEBUG] [session] Final response: the lines were:\n${chat(T0, "a")}${chat(T0, "b")}`;
+    const { dir, file } = logDir([chat(T0, "a"), chat(T0, "b"), odd, chat(T0 + 2000, "c"), chat(T0 + 2000, "d"), old]);
+    // The line whose time is no time is no event, and the one of a later year is one that no window has.
+    expect(nths(file)).toEqual([0, 1, 0, 0, 1, 0, 1]);
+    expect(proxyBudgetStatus(T0 + 4000, cfgFor(dir), false).turns).toBe(4);
+    // A line of a text that begins with a time and not as the proxy's lines do doesn't end the numbering.
+    const other = `[${iso(T0)}] [DEBUG] [session] Final response: the log says:\n[${iso(T0 - 60_000)}] started\n`;
+    expect(nths(logDir([chat(T0, "a"), other, chat(T0, "b")]).file)).toEqual([0, 1]);
+  });
+
+  it("counts two turns of one millisecond whose whole lines are the same: the same text in two conversations", () => {
+    // A conversation's later turn has no conversation's ID in its line, and the first one's `Routing:` line is between the two.
+    const again = (ms: number) => `[${iso(ms)}] [INFO] [session] Chat turn 1: model=gpt-5.5, isFirst=false, text="<user>\\nAdd 7.\\n</user>"\n`;
+    const { dir, file } = logDir([again(T0), routing(T0), again(T0), routing(T0), again(T0), routing(T0)]);
+    expect(nths(file)).toEqual([0, 1, 2]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(3);
+    // Two first turns on Word's agent with the same text: the line of the first one's signal is between the two.
+    resetTurnBudget();
+    const signal = (ms: number) => `[${iso(ms)}] [DEBUG] [augloop] WS send: {"cv":"x.1","ops":[{"parentPath":["Signal","AugLoop_OfficeAgent_OfficeAgentSignal"]}]}\n`;
+    const agents = logDir([word(T0, "c"), signal(T0), word(T0, "c"), signal(T0)]);
+    expect(nths(agents.file)).toEqual([0, 1]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(agents.dir), false).turns).toBe(2);
+  });
+
+  // Two turns of one millisecond with the same whole line and no line between them count as one in the same way.
+  it("gives one number to a whole line that comes twice in a row: a line that was written twice", () => {
+    const twice = [chat(T0, "a"), chat(T0, "a"), routing(T0), routing(T0), chat(T0, "é…"), chat(T0, "é…")];
+    const { dir, file } = logDir(twice);
+    expect(nths(file)).toEqual([0, 0, 1, 1]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(2);
+    // Also when the second of the two comes in the next read: the cache keeps the first one, whose
+    // text has characters outside ASCII, as the file has it.
+    resetTurnBudget();
+    const grown = logDir(twice.slice(0, 5));
+    expect(nths(grown.file)).toEqual([0, 0, 1]);
+    appendFileSync(grown.file, chat(T0, "é…") + chat(T0, "c"));
+    expect(nths(grown.file)).toEqual([0, 0, 1, 1, 2]);
+    // A line that only begins with the whole line before it, or that is the beginning of that line, is another line.
+    const one = chat(T0, "a").slice(0, -1);
+    expect(nths(logDir([`${one} and more\n`, `${one}\n`, `${one} and more\n`]).file)).toEqual([0, 1, 2]);
+  });
+
+  it("ends the numbering at a line with another time, so two lines of one millisecond around such a line count as one", () => {
+    // Two proxies that write to one file can write their lines in this order.
+    const { dir, file } = logDir([chat(T0, "a"), routing(T0 + 1), chat(T0, "b")]);
+    expect(nths(file)).toEqual([0, 0]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(1);
+    // Also when the line with the other time is the last line of a read.
+    resetTurnBudget();
+    const grown = logDir([chat(T0, "a"), routing(T0 + 1)]);
+    expect(nths(grown.file)).toEqual([0]);
+    appendFileSync(grown.file, chat(T0, "b"));
+    expect(nths(grown.file)).toEqual([0, 0]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(grown.dir), false).turns).toBe(1);
+  });
+
+  it("counts a copy as one more turn when a logged text has a line twice, with no line of another time between, and the log had it once", () => {
+    // A prompt that has the line in a message and again in a reply that quotes it. The log had the line once.
+    const prompt = `[${iso(T0 + 60_000)}] [DEBUG] [handler] Formatted prompt: <user>\n${chat(T0, "a")}</user>\n<assistant>\nThe line is:\n${chat(T0, "a")}</assistant>\n`;
+    const { dir, file } = logDir([chat(T0, "a"), routing(T0), prompt]);
+    expect(nths(file)).toEqual([0, 0, 1]);
+    expect(proxyBudgetStatus(T0 + 70_000, cfgFor(dir), false).turns).toBe(2);
+  });
+
+  it("keeps the last line of a text whole, with and without a line end after it", () => {
+    const line = chat(T0, "a").slice(0, -1);
+    for (const text of [line, `${line}\n`, `${routing(T0)}${line}`]) {
+      const read: LinesRead = { stamp: "", counts: new Map(), last: "" };
+      parseEvents(text, read);
+      expect(read.last).toBe(line);
+    }
+    // A line that was written twice is one line also where the text ends without a line end.
+    expect(parseEvents(`${line}\n${line}`).map((e) => e.nth ?? 0)).toEqual([0, 0]);
+  });
+
+  it("keeps the file's last line over a read that ends before the next line does", () => {
+    const { dir, file } = logDir([chat(T0, "a")]);
+    expect(nths(file)).toEqual([0]);
+    // The same line again, a line that was written twice, in two writes: the read between them has none of it.
+    appendFileSync(file, chat(T0, "a").slice(0, 40));
+    expect(nths(file)).toEqual([0]);
+    appendFileSync(file, chat(T0, "a").slice(40));
+    expect(nths(file)).toEqual([0, 0]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(1);
+  });
+
+  it("numbers a file's lines from the file's start again when the file is read again for earlier events", () => {
+    const { file } = logDir([chat(T0, "a"), chat(T0, "b")]);
+    expect(readLogEvents(file, T0 + 1)).toEqual([]);
+    expect(nths(file)).toEqual([0, 1]);
+  });
+
+  it("numbers a file's lines from the file's start again when the file shrank, and when another file has taken its name", () => {
+    const { dir, file } = logDir([chat(T0, "a"), chat(T0, "b"), chat(T0, "c")]);
+    writeFileSync(join(dir, "debug-copy.log"), chat(T0, "a"));
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(3);
+    // The file now has only its first line, which the second file has too.
+    writeFileSync(file, chat(T0, "a"));
+    expect(nths(file)).toEqual([0]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(1);
+    // Also when another file takes its name, as when the logger cuts the oldest lines from its log. The file
+    // here is longer than what was read of the first one: its lines from where that read stopped would otherwise
+    // be read with the old numbering.
+    const cut = logDir([chat(T0 - 1000, "x"), chat(T0, "a")]).file;
+    expect(nths(cut)).toEqual([0, 0]);
+    writeFileSync(`${cut}.tmp`, chat(T0, "b") + chat(T0, "c") + chat(T0, "d"));
+    renameSync(`${cut}.tmp`, cut);
+    expect(nths(cut)).toEqual([0, 1, 2]);
+  });
+});
+
+describe("turns that begin in the same millisecond (§86 F271)", () => {
+  const chat = (ms: number, who: string) => `[${iso(ms)}] [INFO] [session] Chat turn 0: model=gpt-5.5, isFirst=true, text="<conversation_id>${who}</conversation_id>"\n`;
+
+  it("count once each, and once each too when a second file has the same lines", () => {
+    // Seven conversations: the turns of four began in one millisecond, and those of two in the next.
+    const { dir, file } = logDir([chat(T0, "a"), chat(T0, "b"), chat(T0, "c"), chat(T0, "g"), chat(T0 + 1, "d"), chat(T0 + 1, "e"), chat(T0 + 500, "f")]);
+    expect(proxyBudgetStatus(T0 + 1000, cfgFor(dir), false).turns).toBe(7);
+    // The same log under another name, and a part of it under a third name.
+    copyFileSync(file, join(dir, "debug-copy.log"));
+    writeFileSync(join(dir, "debug-part.log"), chat(T0, "a") + chat(T0 + 500, "f"));
+    resetTurnBudget();
+    const st = proxyBudgetStatus(T0 + 1000, cfgFor(dir), false);
+    expect(st.logs).toBe(3);
+    expect(st.turns).toBe(7);
+    expect(Math.round(st.level)).toBe(93);
   });
 });
 

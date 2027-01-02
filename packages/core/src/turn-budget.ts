@@ -34,6 +34,9 @@ const log = createLogger("turn-budget");
 // ~/.config/opencode-m365 (archives included), plus M365_LOG_FILE, so every
 // process on the account that logs agrees on the bucket: the bench, its proxies,
 // a pi session's proxy. A proxy that doesn't log counts its own turns in memory.
+// A line that is in two files counts once. The turns of several conversations can
+// begin in the same millisecond, and their lines can then begin with the same time
+// and the same words: each of those lines of one file counts (hypotheses §86 F271).
 // The replay starts full only where the bucket was provably full: after a quiet
 // stretch of capacity/refill minutes (~1 h). It reads back 6 h, then 24 h, then
 // 72 h until it finds one, and starts EMPTY if it doesn't. (Starting full 6 h
@@ -84,8 +87,31 @@ export interface BudgetConfig {
 export interface BudgetEvent {
   t: number;
   kind: "turn" | "throttled";
-  /** Identifies the event across files: the same log line seen twice counts once. */
+  /** With `nth`, identifies the event across files: the same log line seen in two files counts once. */
   line: string;
+  /**
+   * Which one this is of the lines with this `line` that follow each other among a file's lines of
+   * one time, when it isn't the first: 1 for the second, and so on (parseEvents). `line` is the start
+   * of the turn's log line, its time and its first words, so two turns that begin in the same
+   * millisecond can have the same one: two turns of the `chat` backend do, and so do two turns of one
+   * Office app's agent with the same number. Each of them is a turn (§86 F271). Two such turns that
+   * two proxies, each with a log file, begin in the same millisecond still count as one turn: the
+   * two files then have the same `line` with the same number, as they do for one line that is in
+   * both.
+   */
+  nth?: number;
+}
+
+/**
+ * What the numbering of a file's lines (`nth`) needs of the part of the file that was read before:
+ * the time at the start of the last line that had one, as the log writes it; how many of the lines
+ * of that time began with each event's `line`, a line that was written twice counted once; and the
+ * file's last line, whole.
+ */
+export interface LinesRead {
+  stamp: string;
+  counts: Map<string, number>;
+  last: string;
 }
 
 export interface BudgetState {
@@ -131,11 +157,70 @@ const EVENT = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] \[\w+\] \[(?:session\] (?:(Chat t
 const LOG_FILE = /debug.*\.log$/;
 const SKIP_DIR = /^(browser-profile|node_modules)$|frames/;
 
-/** Turn and throttle events in log text. */
-export function parseEvents(text: string): BudgetEvent[] {
+// The start of any line that begins as the proxy's lines do. Its first group is the line's time.
+const STAMP = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] \[\w+\] \[/gm;
+
+/**
+ * Turn and throttle events in log text. `read` has what the numbering needs of the same file's text
+ * before this one, and is updated to the end of this text.
+ *
+ * The proxy writes its lines in the order of their times, so the lines of one millisecond follow
+ * each other. Among such lines, each line that the event pattern matches is numbered on from the
+ * first with the same matched text (`nth`): of the lines of turns, those are the turns of several
+ * conversations that began in that millisecond. A line with another time ends the numbering. The
+ * debug log also has texts of several lines, a prompt or a reply, and a client that sends lines of
+ * a debug log has them copied there: a copy gets its number by its place among the text's lines of
+ * its time, one of the log's own lines of that time has the same number, and the replay counts the
+ * two as one. The same whole line twice in a row counts as one line that was written twice, and
+ * gets one number: a proxy writes each line twice when `M365_LOG_STDOUT=1` is set and its standard
+ * output is appended to its log file. Two turns of one millisecond can have the same whole line,
+ * with the same text in two conversations: a line of the first turn is then between the two, the
+ * `Routing:` line of a turn of the `chat` backend or the line of the signal of an agent's turn
+ * (`WS send:`), and each of the two turns counts.
+ *
+ * Known cases that are counted wrong:
+ * - A logged text can have more lines with the same time and words, with no line of another time
+ *   between them, than the log had, as a prompt can that has a line in a message and again in a
+ *   reply that quotes it. The budget then counts as many turns as the text has such lines there,
+ *   the same line twice in a row counted as one.
+ * - A copy, in a logged text, of a turn's line that none of the logs has, as a line of another
+ *   account's log, counts as a turn, and such a copy of a throttled turn's line as a throttle.
+ * - Two lines of one millisecond with the same matched text and a line of another time between them
+ *   count as one: two proxies that write to one file can write their lines in that order, and a
+ *   logged text can have such a line in it.
+ * - Two turns of one millisecond with the same whole line and no line between them count as one.
+ * - A line that was written twice counts as two turns where another line of its time is between the
+ *   two copies: standard output that reaches the log file through a pipe (`| tee -a`) can arrive
+ *   after the log's next line.
+ */
+export function parseEvents(text: string, read: LinesRead = { stamp: "", counts: new Map(), last: "" }): BudgetEvent[] {
   const out: BudgetEvent[] = [];
+  const stamps = text.matchAll(STAMP);
+  let stamp = stamps.next();
+  // Updates `read` with the times of the lines up to the one at `index`, that line included.
+  const readLinesTo = (index: number) => {
+    for (; !stamp.done && (stamp.value.index ?? 0) <= index; stamp = stamps.next()) {
+      if (stamp.value[1] === read.stamp) continue;
+      read.stamp = stamp.value[1]!;
+      read.counts.clear();
+    }
+  };
   for (const m of text.matchAll(EVENT)) {
-    out.push({ t: Date.parse(m[1]!), kind: m[2] ?? m[3] ? "turn" : "throttled", line: m[0] });
+    const at = m.index ?? 0;
+    readLinesTo(at);
+    const lineEnd = text.indexOf("\n", at);
+    const whole = text.slice(at, lineEnd < 0 ? text.length : lineEnd);
+    const lineBefore = at === 0 ? read.last : text.slice(text.lastIndexOf("\n", at - 2) + 1, at - 1);
+    const had = read.counts.get(m[0]) ?? 0;
+    const writtenTwice = had > 0 && whole === lineBefore;
+    const nth = writtenTwice ? had - 1 : had;
+    if (!writtenTwice) read.counts.set(m[0], had + 1);
+    out.push({ t: Date.parse(m[1]!), kind: m[2] ?? m[3] ? "turn" : "throttled", line: m[0], ...(nth ? { nth } : {}) });
+  }
+  readLinesTo(text.length);
+  if (text) {
+    const end = text.endsWith("\n") ? text.length - 1 : text.length;
+    read.last = text.slice(text.lastIndexOf("\n", end - 1) + 1, end);
   }
   return out;
 }
@@ -167,9 +252,22 @@ export function findLogs(dirs: string[], sinceMs: number, depth = 3): string[] {
   return [...new Set(out)];
 }
 
+// The cache keeps copies of the strings that it needs of a read. Each string that parseEvents returns
+// or leaves in `read` is a part of the text that it read, and the engine keeps a whole text for as
+// long as a part of it is in use. Without the copies the cache would hold the text of each file's
+// last read, also of a read without an event, and the text of each read that has an event which the
+// cache still keeps: after a file's first read that is the whole file.
+const ownString = (s: string) => Buffer.from(s, "utf8").toString("utf8");
+const ownStrings = (read: LinesRead): LinesRead => ({
+  stamp: ownString(read.stamp),
+  counts: new Map([...read.counts].map(([line, n]) => [ownString(line), n])),
+  last: ownString(read.last),
+});
+const ownEvent = (event: BudgetEvent): BudgetEvent => ({ ...event, line: ownString(event.line) });
+
 // The proxy replays the logs before every turn, and a debug log only grows, so
 // each file is read once and then only from where the last read stopped.
-interface CachedLog { ino: number; size: number; mtimeMs: number; offset: number; keptFrom: number; events: BudgetEvent[] }
+interface CachedLog { ino: number; size: number; mtimeMs: number; offset: number; keptFrom: number; read: LinesRead; events: BudgetEvent[] }
 const logCache = new Map<string, CachedLog>();
 
 /**
@@ -185,7 +283,7 @@ export function readLogEvents(path: string, keepFrom = 0): BudgetEvent[] {
     return c.events.filter((e) => e.t >= keepFrom);
   }
   if (!c || c.ino !== st.ino || st.size < c.offset || keepFrom < c.keptFrom) {
-    c = { ino: st.ino, size: 0, mtimeMs: 0, offset: 0, keptFrom: keepFrom, events: [] };
+    c = { ino: st.ino, size: 0, mtimeMs: 0, offset: 0, keptFrom: keepFrom, read: { stamp: "", counts: new Map(), last: "" }, events: [] };
   }
   let fd: number | undefined;
   try {
@@ -193,9 +291,12 @@ export function readLogEvents(path: string, keepFrom = 0): BudgetEvent[] {
     const buf = Buffer.alloc(st.size - c.offset);
     const n = readSync(fd, buf, 0, buf.length, c.offset);
     const end = buf.subarray(0, n).lastIndexOf(0x0a) + 1;
-    const fresh = parseEvents(buf.toString("utf8", 0, end));
+    // The numbering goes on from where the last read stopped. It works on a copy of what that read
+    // left, so the cache changes only once the whole part is parsed.
+    const read: LinesRead = { stamp: c.read.stamp, counts: new Map(c.read.counts), last: c.read.last };
+    const fresh = parseEvents(buf.toString("utf8", 0, end), read).map(ownEvent);
     c = {
-      ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, offset: c.offset + end, keptFrom: keepFrom,
+      ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, offset: c.offset + end, keptFrom: keepFrom, read: ownStrings(read),
       events: [...c.events, ...fresh].filter((e) => e.t >= keepFrom),
     };
   } catch {
@@ -215,14 +316,16 @@ export function readLogEvents(path: string, keepFrom = 0): BudgetEvent[] {
  * (`settled`). A window busy throughout says nothing about where the bucket
  * stood when it opened, so the replay then starts there EMPTY, and
  * `settled: false` asks for a longer window. The same log line seen in two
- * files counts once.
+ * files counts once, and each of the lines that a file has for the turns of one
+ * millisecond counts (`nth`).
  */
 export function replay(events: BudgetEvent[], nowMs: number, cfg: Pick<BudgetConfig, "windowMin" | "capacity" | "refillPerMin">): BudgetState {
   const start = nowMs - cfg.windowMin * 60_000;
   const fullAfterMs = (cfg.capacity / cfg.refillPerMin) * 60_000;
   const seen = new Set<string>();
+  const key = (e: BudgetEvent) => (e.nth ? `${e.line}\n${e.nth}` : e.line);
   const evs = events
-    .filter((e) => e.t >= start && e.t <= nowMs && !seen.has(e.line) && seen.add(e.line))
+    .filter((e) => e.t >= start && e.t <= nowMs && !seen.has(key(e)) && seen.add(key(e)))
     .sort((a, b) => a.t - b.t);
   // A throttle before the quiet stretch still holds: the hold outlasts the refill.
   const lastThrottle = evs.reduce<number | null>((t, e) => (e.kind === "throttled" ? e.t : t), null);
