@@ -443,7 +443,7 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Last run:** 2026-12-29 on Word's agent (one needle turn of 3.0M characters, §85 F267; before that
   2026-12-26, hypotheses §78), 2026-12-28 on Excel's agent (§82), 2026-12-29 on PowerPoint's agent (§85).
 
-### E-CONCURRENT — does one proxy answer clients on the `chat` backend and on the Office apps' agents at once? (§83 F257, §85 F262)
+### E-CONCURRENT — does one proxy answer clients on the `chat` backend and on the Office apps' agents at once, and how many? (§83 F257, §85 F262, §86)
 - **Hypothesis:** each conversation has a session and a connection of its own, so requests on several
   backends, and several conversations on one, don't wait for each other and don't get each other's replies.
 - **Before a run:** this experiment begins several conversations at the same moment, where operating
@@ -466,6 +466,24 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   had `M365_HARNESS_PROMPT=lean`. For PowerPoint's agent, whose conversations each keep a session, name a
   `(ppt)` model twice: `node scripts/concurrent-turns.mjs --port 4141 --rounds 2 "gpt-6.2-sol(ppt)"
   "gpt-6.2-sol(ppt)"` (§85 F262).
+- **How many at once (§86):** name the number of clients on a model with `<model>*<n>`, run two rounds in
+  which all clients send at the same moment, leave out the round in which they send one after another, and
+  have the script read the proxy's log. One such command is a stage:
+  ```bash
+  node scripts/concurrent-turns.mjs --port 4141 --rounds 2 --no-sequential \
+    --log ~/.config/opencode-m365/debug.log "gpt-5.5*8" "auto(word)*3" "auto(excel)*3" "gpt-6.2-sol(ppt)*2"
+  ```
+  In the first round every client sends its conversation's first request at the same moment, and in the
+  second its next one. Before a stage, `node scripts/bench/turn-budget.mjs status --need <n>` has to say
+  `a task may start`, with the stage's turns as `<n>`, which is 32 for the command above: the proxy delays
+  the requests that the turn budget doesn't allow yet, for up to 15 minutes (one that would wait longer gets
+  an error), and the turns then don't begin together. The budget is a model of the account's throttle as a
+  bucket of 100 turns that gains 1.6 a minute, and it keeps 20 as a reserve: a full bucket allows 80 turns
+  at one moment, so a stage of more than 40 clients has one round. During a stage no other client may use
+  the proxy, and no other proxy may write to its log file: the script counts every turn that the file gets.
+  Double the numbers from stage to stage, run one stage at a time over all accounts, and stop at the first
+  turn that M365 refuses. A non-premium account's turns on `gpt-5.5` also count on its allowance of the day,
+  and the turns of the three agents don't (§86 F272).
 - **Read:** each round's time against the time of the last round, in which the clients send one after another,
   and the count of right replies: a reply is the running total of its own conversation, so one from another
   conversation or without the history is wrong. A round at once takes as long as its longest request whatever
@@ -476,8 +494,17 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
   turns that it prints from all that the proxy's log got during its run: the turns and threads of the `chat`
   backend alone, and the Disengaged turns of every backend. So with three runs at once take from it whether a
   task was solved and how long that took, and count each client's turns by their lines in the proxy's log.
-- **Cost:** 4 turns a client with the default 3 rounds, and 3 turns for each real client in F257's run;
-  `auto(word)`, `auto(excel)` and `gpt-6.2-sol(ppt)` count on no allowance.
+  With `--log`, `concurrent-turns.mjs` reads those lines itself: for each round at once it prints within how
+  long the proxy began the turns, how many turns ran at one moment and for how long all of them did, and
+  each turn that the log has with another status than `Success`. A turn of the `chat` backend counts there
+  from its `Routing:` line to its `Turn <n> ended` line, which the proxy writes at the frame or the event
+  that ends the turn. Where the log has no such line, as with a proxy that doesn't write it yet, the script
+  counts each `chat` turn to the close of its socket (`WS closed`), and says so once the log has such a
+  close. The close came 0.02 to 0.57 s after the turn's last frame, and 30 s after it for 2 of 259 sockets
+  (§86 F273), so the count of turns at one moment and the time for which all ran can then be too high.
+- **Cost:** one turn for each client in each round, which is 4 turns a client with the default 3 rounds and
+  the round one after another, and 3 turns for each real client in F257's run; `auto(word)`, `auto(excel)`
+  and `gpt-6.2-sol(ppt)` count on no allowance.
 
 ### E-HISTORY — what does the account's Copilot history hold, and what does deleting a chat do? (§83 F258)
 - **Run:** `node scripts/delete-conversations.mjs --dry-run` reads the history and deletes nothing: the

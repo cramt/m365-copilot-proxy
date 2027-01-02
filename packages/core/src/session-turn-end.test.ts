@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The line that the session writes to the debug log when a turn of the `chat`
-// backend ends (hypotheses §86 F273). The turn budget must not read it as a turn
-// that was sent.
+// backend ends (hypotheses §86 F273). `scripts/concurrent-turns.mjs` reads it as
+// the turn's end, and the turn budget must not read it as a turn that was sent.
 
 // In place of `ws`: it answers the SignalR handshake and sends the scripted
 // server frames once the chat request is sent. A script entry `"error"` is a socket error.
