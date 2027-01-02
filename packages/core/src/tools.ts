@@ -5,6 +5,7 @@ import {
   currentFramingVariant,
   deriveFencedSpec,
   fencedCallNames,
+  fencedExampleSpans,
   findFirstToolFence,
   indexFencedToolCalls,
   offsetInWritten,
@@ -13,6 +14,7 @@ import {
   formatFencedToolDefinitions,
   parseFencedToolCalls,
   renderFencedCall,
+  resolveSpec,
   textAfterFirstToolFence,
   textAheadOfFirstToolFence,
   textAroundToolCalls,
@@ -20,6 +22,7 @@ import {
   unwrapCodeModeShellScript,
   unwrapToolTextBlocks,
   withToolTextOpenersAlone,
+  type FencedToolSpec,
   type LeftOutBlock,
 } from "./fenced.js";
 
@@ -718,9 +721,80 @@ export function truncateAtFabricatedToolResponse(text: string, tools?: ToolDef[]
   return i < 0 ? text : text.slice(0, i).trimEnd();
 }
 
+/** Resolve a JSON or legacy ```tool_call tool name the same way fenced blocks do:
+ *  exact match, shell alias, or the single name matching ignoring case. Unknown or
+ *  ambiguous names return undefined so quoted JSON examples stay text (#188).
+ *  Lowercase `reply` stays synthetic only when the request has no `reply` tool of
+ *  its own (in any letter case). */
+function resolveJsonToolName(
+  raw: unknown,
+  specMap: Map<string, FencedToolSpec> | null,
+  allowSyntheticReply: boolean,
+): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  if (!specMap) return raw;
+  const resolved = resolveSpec(specMap, raw);
+  if (resolved) return resolved.name;
+  return raw === REPLY_TOOL && allowSyntheticReply ? REPLY_TOOL : undefined;
+}
+
+const EMPTY_JSON_FENCE_PAIR = /^[ \t]*```(?:json|tool_call)?\s*```[ \t]*\r?\n?$/;
+const EMPTY_UNCLOSED_JSON_FENCE = /^[ \t]*```(?:json|tool_call)?[ \t]*\r?\n\s*$/;
+
+/** Expand matched raw JSON spans to include enclosing ``` / ```json / ```tool_call
+ *  fence wrappers that become empty once those calls are removed, leaving unrelated
+ *  or non-empty fences intact. */
+function expandEmptyJsonFences(text: string, matchedSpans: Array<[number, number]>): Array<[number, number]> {
+  if (!text.includes("```")) return matchedSpans;
+  const fences = fencedExampleSpans(text);
+  if (fences.length === 0) return matchedSpans;
+
+  const extra: Array<[number, number]> = [];
+  let spanIdx = 0;
+  for (const fence of fences) {
+    while (spanIdx < matchedSpans.length && matchedSpans[spanIdx][1] <= fence.start) spanIdx++;
+    const inside: Array<[number, number]> = [];
+    let j = spanIdx;
+    while (j < matchedSpans.length && matchedSpans[j][0] < fence.end) {
+      if (matchedSpans[j][0] >= fence.start && matchedSpans[j][1] <= fence.end) {
+        inside.push(matchedSpans[j]);
+      }
+      j++;
+    }
+    if (inside.length === 0) continue;
+
+    let leftover = "";
+    let cursor = fence.start;
+    for (const [s, e] of inside) {
+      leftover += text.slice(cursor, s);
+      cursor = e;
+    }
+    leftover += text.slice(cursor, fence.end);
+
+    if (EMPTY_JSON_FENCE_PAIR.test(leftover) || EMPTY_UNCLOSED_JSON_FENCE.test(leftover)) {
+      extra.push([fence.start, fence.end]);
+    }
+  }
+  if (extra.length === 0) return matchedSpans;
+
+  const all = [...matchedSpans, ...extra].sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of all) {
+    const prev = merged[merged.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else merged.push([s, e]);
+  }
+  return merged;
+}
+
 /** Earliest end offset in `text` of a fallback JSON or legacy ```tool_call
  *  tool call ahead of `limit`, or Infinity when none exists. */
-function earliestJsonToolCallEnd(text: string, limit: number): number {
+function earliestJsonToolCallEnd(
+  text: string,
+  limit: number,
+  specMap: Map<string, FencedToolSpec>,
+  allowSyntheticReply: boolean,
+): number {
   let earliest = limit;
   if (text.includes('"tool"')) {
     const jsonRegex = new RegExp(TOOL_CALL_REGEX.source, "g");
@@ -730,7 +804,7 @@ function earliestJsonToolCallEnd(text: string, limit: number): number {
       if (end >= earliest) break;
       try {
         const parsed = JSON.parse(match[0]);
-        if (typeof parsed.tool === "string" && parsed.tool) {
+        if (resolveJsonToolName(parsed.tool, specMap, allowSyntheticReply)) {
           earliest = end;
           break;
         }
@@ -747,8 +821,7 @@ function earliestJsonToolCallEnd(text: string, limit: number): number {
       if (end >= earliest) break;
       try {
         const parsed = JSON.parse(match[1]);
-        const raw = parsed.tool || parsed.name;
-        if (typeof raw === "string" && raw) {
+        if (resolveJsonToolName(parsed.tool || parsed.name, specMap, allowSyntheticReply)) {
           earliest = end;
           break;
         }
@@ -761,7 +834,11 @@ function earliestJsonToolCallEnd(text: string, limit: number): number {
 }
 
 /** Sorted end offsets in `text` of all valid fallback JSON and legacy ```tool_call calls. */
-function jsonToolCallEnds(text: string): number[] {
+function jsonToolCallEnds(
+  text: string,
+  specMap: Map<string, FencedToolSpec>,
+  allowSyntheticReply: boolean,
+): number[] {
   const ends: number[] = [];
   if (text.includes('"tool"')) {
     const jsonRegex = new RegExp(TOOL_CALL_REGEX.source, "g");
@@ -769,7 +846,9 @@ function jsonToolCallEnds(text: string): number[] {
     while ((match = jsonRegex.exec(text)) !== null) {
       try {
         const parsed = JSON.parse(match[0]);
-        if (typeof parsed.tool === "string" && parsed.tool) ends.push(match.index + match[0].length);
+        if (resolveJsonToolName(parsed.tool, specMap, allowSyntheticReply)) {
+          ends.push(match.index + match[0].length);
+        }
       } catch {
         // ignore invalid JSON
       }
@@ -781,8 +860,9 @@ function jsonToolCallEnds(text: string): number[] {
     while ((match = fencedRegex.exec(text)) !== null) {
       try {
         const parsed = JSON.parse(match[1]);
-        const raw = parsed.tool || parsed.name;
-        if (typeof raw === "string" && raw) ends.push(match.index + match[0].length);
+        if (resolveJsonToolName(parsed.tool || parsed.name, specMap, allowSyntheticReply)) {
+          ends.push(match.index + match[0].length);
+        }
       } catch {
         // ignore invalid JSON
       }
@@ -829,9 +909,10 @@ export function fabricatedToolResponseAt(text: string, tools?: ToolDef[], shown?
   const acted = mayHaveReplyBlocks ? withoutReplyBlocks(text, tools, effectiveShown, undefined, lineOf) : text;
   if (acted !== text && acted.search(SELF_WRITTEN_RESULT) < 0) return -1;
 
+  const allowSyntheticReply = replyIsSynthetic(tools);
   const specMap = buildSpecMap(tools);
   const fenced = indexFencedToolCalls(acted, specMap);
-  const jsonEnd = earliestJsonToolCallEnd(acted, fenced.unconditionalClosedEnd);
+  const jsonEnd = earliestJsonToolCallEnd(acted, fenced.unconditionalClosedEnd, specMap, allowSyntheticReply);
   if (fenced.unconditionalClosedEnd === Infinity && jsonEnd === Infinity && !fenced.unclosedCallAt) return -1;
 
   // When a prefix re-check under synthetic reply blocks finds no call, later tags
@@ -871,7 +952,7 @@ export function fabricatedToolResponseAt(text: string, tools?: ToolDef[], shown?
       const lastFence = Math.max(text.lastIndexOf("```", cut - 1), text.lastIndexOf("~~~", cut - 1));
       needsResultClose = lastFence >= 0 && !SELF_WRITTEN_RESULT_CLOSE.test(text.slice(lastFence, cut));
       openToolCloserAt = indexFencedToolCalls(head, specMap).openToolCloserAt;
-      if (allJsonEnds === null) allJsonEnds = jsonToolCallEnds(text);
+      if (allJsonEnds === null) allJsonEnds = jsonToolCallEnds(text, specMap, allowSyntheticReply);
     }
   }
   return -1;
@@ -1179,21 +1260,10 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
 
   // The spec map carries the shell aliases too, so a JSON call naming a leaked
   // runtime tool (`container.exec`) resolves to the harness shell tool here.
-  // The name `reply` is that of the request's own tool of that name in another
-  // letter case (`Reply`), as a ```reply fence is (fenced.ts, resolveSpec): the
-  // handler leaves the name to such a request (isSyntheticReply), and under
-  // the name as the model wrote it the call would reach the client as one to
-  // a tool that it doesn't have (hypotheses §69 F192). Two such tools leave
-  // the name as written.
-  const ownReply = (tools ?? []).filter((t) => namesReply(t.function.name));
-  const resolveName = (raw: unknown): string | undefined => {
-    if (typeof raw !== "string") return undefined;
-    const exact = specMap?.get(raw)?.name;
-    if (exact !== undefined) return exact;
-    return raw === REPLY_TOOL && ownReply.length === 1 ? ownReply[0].function.name : raw;
-  };
-
+  const allowSyntheticReply = replyIsSynthetic(tools);
   const toolCalls: ParsedToolCall[] = [];
+  const matchedSpans: Array<[number, number]> = [];
+  let matchedRawJson = false;
 
   // Tolerance fallback: a stray JSON tool call {"tool": "...", "arguments": {...}}
   const jsonRegex = new RegExp(TOOL_CALL_REGEX.source, "g");
@@ -1202,8 +1272,10 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
   while ((match = jsonRegex.exec(text)) !== null) {
     try {
       const parsed = JSON.parse(match[0]);
-      const name = resolveName(parsed.tool);
+      const name = resolveJsonToolName(parsed.tool, specMap, allowSyntheticReply);
       if (name) {
+        matchedRawJson = true;
+        matchedSpans.push([match.index, match.index + match[0].length]);
         toolCalls.push({
           id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
           type: "function",
@@ -1226,8 +1298,9 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
     while ((match = fencedRegex.exec(text)) !== null) {
       try {
         const parsed = JSON.parse(match[1]);
-        const name = resolveName(parsed.tool || parsed.name);
+        const name = resolveJsonToolName(parsed.tool || parsed.name, specMap, allowSyntheticReply);
         if (name) {
+          matchedSpans.push([match.index, match.index + match[0].length]);
           toolCalls.push({
             id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
             type: "function",
@@ -1249,19 +1322,24 @@ export function parseToolCalls(text: string, tools?: ToolDef[], leftOut?: readon
     return { hasToolCalls: false, toolCalls: [], textContent: cleanLooseText(text) };
   }
 
-  // Strip matched tool calls from text to get remaining content.
-  // M365 is a markdown model and often wraps the JSON in a ```json / ```tool_call
-  // fence even when told not to; remove the now-empty fence markers it leaves
-  // behind so they aren't mistaken for real assistant prose. Also drop the
-  // invented confidence/final objects so a premature "✅ SUCCESS" never reaches
-  // the client and a junk-only leftover isn't flagged as mixed output.
-  let remaining = text
-    .replace(jsonRegex, "")
-    .replace(new RegExp(FENCED_TOOL_CALL_REGEX.source, "g"), "")
+  // Strip only the matched tool call spans (and any enclosing ``` / ```json /
+  // ```tool_call fence wrapper that becomes empty when raw JSON calls are
+  // removed) so unaccepted JSON and fenced examples quoted in prose stay
+  // intact. Also drop the invented confidence/final objects so a premature
+  // "✅ SUCCESS" never reaches the client and a junk-only leftover isn't
+  // flagged as mixed output.
+  const spansToRemove = matchedRawJson ? expandEmptyJsonFences(text, matchedSpans) : matchedSpans;
+  let withoutCalls = "";
+  let cursor = 0;
+  for (const [start, end] of spansToRemove) {
+    withoutCalls += text.slice(cursor, start);
+    cursor = end;
+  }
+  withoutCalls += text.slice(cursor);
+
+  const remaining = withoutCalls
     .replace(CONFIDENCE_REGEX, "")
     .replace(FINAL_OBJECT_REGEX, "")
-    .replace(/```(?:json|tool_call)?\s*```/g, "") // empty fence pair
-    .replace(/```(?:json|tool_call)?/g, "") // dangling opening/closing fence
     .trim();
 
   return {

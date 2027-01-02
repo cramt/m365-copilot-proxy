@@ -1633,7 +1633,7 @@ export function fencedExampleSpans(text: string): { start: number; end: number }
 
 /** The spec a fence's info word names: exact, else the one name that matches it
  *  ignoring case (```Bash, ```PowerShell). */
-function resolveSpec(specs: Map<string, FencedToolSpec>, info: string): FencedToolSpec | undefined {
+export function resolveSpec(specs: Map<string, FencedToolSpec>, info: string): FencedToolSpec | undefined {
   if (!info) return undefined;
   const exact = specs.get(info);
   if (exact) return exact;
