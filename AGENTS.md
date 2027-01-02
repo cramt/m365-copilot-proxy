@@ -766,7 +766,18 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   the same first words: the budget numbers such lines, and each of them counts (`nth` in `turn-budget.ts`,
   §86 F271). The proxy writes `Turn <n> ended` to the log at the frame or the event that ends a turn of
   the `chat` backend; for a turn that a frame ends, the close of its socket (`WS closed`) comes later, so
-  read a turn's end from the first of the two (§86 F273).
+  read a turn's end from the first of the two (§86 F273). With 32 conversations on `gpt-5.5` over Chathub
+  and 32 on the three agents that began at the same moment, on a premium account, and 30 with 32 on a
+  non-premium account, every reply was right and no turn was refused. From the first frame of its socket to
+  the last, M365 answered a Chathub turn in about the time of the turn of a conversation that ran alone; for
+  two of the 62 conversations on a non-premium account the proxy opened a second session. Larger numbers,
+  and turns that take minutes in such numbers, were not tried. Up to these numbers, the limits on an
+  account's turns and conversations count them over time, and not at one moment: besides the allowances of
+  single models by day and week (§24 F55), on which no model of these runs counts, its turns, which the turn
+  budget counts; on a non-premium account also the allowance of the day, which its turns over Chathub lower
+  and which is no part of the budget; and the conversations that an account starts on the `chat` backend,
+  with an onset at about 75 in 35 minutes (§9 F13), which these runs, with at most 36 over Chathub, don't
+  test (§86 F269, F270, F272).
 - **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
   ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
   `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents

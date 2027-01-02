@@ -277,6 +277,21 @@ than "we eyeballed one run." See §M (Methods) for the experimental rig.
   `error_container_session_execution_error` on a short turn depends on the turn's session (H85h) and whether
   the remark comes as the reply to a request without tools (H85i), open; the agent kept nothing of a change to
   the presentation that no client applied, in one conversation (H85c)
+- §86 — how many conversations over Chathub and how many AugLoop sessions at the same moment: 32
+  conversations on `gpt-5.5` over Chathub and 32 on the Office apps' agents that began at the same moment on
+  one proxy, on a premium account, and 30 with 32 on a non-premium account, were each answered right, with
+  no turn refused, and so were 32 conversations on one agent alone, for each of the three agents, each on a
+  non-premium account (F269); a Chathub turn among 32 on a premium account, and among 30 on a non-premium
+  account, took about as long as the turn of a conversation that ran alone, and the time of a request on an
+  agent didn't grow as a queue would make it grow, from 1 to 32 conversations with one agent on a
+  non-premium account and from 1 to 10 or 11 on a premium account (F270); the turn budget counted turns that
+  began in the same millisecond as one, and now counts each (F271); the limits on an account's turns and
+  conversations that are on record count them over time: besides the allowances of single models, its
+  bucket's turns, a non-premium account's allowance of the day, which was 30 on every such account probed,
+  and, by §9 F13, the conversations that an account starts (F272); 8 pi sessions at once each solved their
+  task, on each kind of account, and the proxy now writes a `chat` turn's end to its log when the turn ends
+  (F273); whether M365 refuses a larger number at one moment (H86a), turns that take minutes (H86b) and what
+  sets the allowance of the day (H86c), open
 
 ---
 
@@ -7692,6 +7707,9 @@ The probe: one turn through `_probe-chat.mjs` (Chathub, `OfficeWebIncludedCopilo
 So 50 is the study account's allowance, not M365's: the allowance differs between accounts, and a premium
 account's turns don't report one.
 
+**Update (Jan 2 2027, §86 F272):** that non-premium account no longer gets 999. The highest reading of a day
+in its frame dumps was 49 on Nov 29 and 29 on Dec 27, so it got 50 turns a day by Nov 29 and 30 by Dec 27.
+
 ### F168 — why the debug logs never showed the key 🟢
 Three reasons, and any one of them is enough:
 - `M365_DEBUG=1` writes every WS frame cut to 500 characters (`trunc(raw, 500)` in `session.ts`). The
@@ -7711,6 +7729,9 @@ Not settled. A run that spent the F167 account's allowance through the proxy (`M
 2026-11-23 after 120 turns, every one answered, with the counter at 879. In its last 30 turns the
 proxy's pacing allowed one turn every ~37 s, so reaching 0 takes about 9 more hours, and if H61a holds
 the account then has no chat until 00:00 UTC.
+
+**Update (Jan 2 2027, §86 F272):** no account on record gets 999 now. The F167 account got 50 turns a day by
+Nov 29 and 30 by Dec 27, when it was refused at 0 (§82 F250).
 
 ### F169 — StreamHub's included scenario serves a non-premium account in either tenant 🟢 (n=1 per tenant)
 Does StreamHub separate the study's tenant from the F167 account's? On the study's account, at 0, a
@@ -7810,6 +7831,10 @@ and its Basic account gets 50 turns a day. The F167 account, in another tenant, 
 those flags what turn it on? Falsified if an account in a tenant with the flags off gets 50, or an
 account in a tenant with them on gets 999. Probe: read the same three flags in the loki config of a
 tenant whose account gets 999.
+
+**Update (Jan 2 2027, §86 F272):** the F167 account got 50 turns a day by Nov 29 and 30 by Dec 27, so no
+account on record gets 999 now, and the probe has no such tenant to read. The three flags can still be read
+for the tenant of that account, which had 999, then 50 and then 30 turns a day (§86 H86c).
 
 ## 62. Nov 23 2026 — `Claude_Auto`: Opus 5.5 by self-ID, and M365 doesn't charge its StreamHub turns to Opus's budget
 
@@ -13195,3 +13220,371 @@ request for a summary does. **Probe:** through the proxy with `M365_NO_CONFAB_RE
 on `gpt-6.2-sol(ppt)`, each a bench task with its tools and then a request without tools for a summary of the
 conversation. **Answered** by how many of the twenty replies `documentRemark` takes for the remark; the
 handler could then ask once more after such a reply.
+
+---
+
+## 86. Jan 1–2 2027 — how many conversations over Chathub and how many AugLoop sessions at the same moment
+
+**Question.** §83 F257 found that one proxy's conversations on the `chat` backend, on Word's agent and on
+Excel's agent don't wait for each other. Its runs had 6 conversations at most, and in none of them did two
+turns over Chathub run at the same moment. How many conversations of the `chat` backend over Chathub can
+have a turn running at the same moment, together with how many conversations of the Office apps' agents,
+each of which has its own AugLoop session? Does M365 refuse or delay turns from some number on, and is that
+number another one on a non-premium account than on a premium account?
+
+**On record before.** The most turns over Chathub at one moment was 6, on a non-premium account that had one
+turn left of its day: five were answered, and the one that started last was refused for the day's allowance
+(Nov 23, API doc §7). The most turns on the agents of Word and Excel was 4, on a premium account (§83 F257).
+The limits on an account's turns and conversations that are on record count them over time: besides the
+allowances of single models by day and week (§24 F55), on which no model of these runs counts, a bucket of
+about 100 turns that gains about 1.6 a minute, from which the turns of the `chat` backend and of Word's
+agent both take (§24 F58, §78 F238); on a non-premium account the Chathub turns of a UTC day (API doc §7);
+and, by §9 F13, the conversations that an account starts.
+
+**Method.** `scripts/concurrent-turns.mjs`, the running total of §83 F257, against one proxy on each account
+(`M365_AVOID_THROTTLING=1`, `M365_NO_CONFAB_RETRY=1`, every backend on, the build after #279), on Jan 1 and
+Jan 2; service `1.0.03642.75780`. A stage names N clients on `gpt-5.5`, whose requests the proxy sent over
+Chathub as `Gpt_5_5_Chat` on the included scenario, each in a temporary conversation without an agent, and M
+clients on the Office apps' agents: on `auto(word)`, `auto(excel)` and `gpt-6.2-sol(ppt)`, none of which
+counts on an allowance. Below, "4, and 2, 1, 1" is a stage of 4 conversations on `gpt-5.5` and of 2, 1 and 1
+on the agents of Word, Excel and PowerPoint. In a stage's first round every client sends the first request
+of a new conversation at the same moment, and in its second round every client sends its conversation's next
+request at the same moment. One stage ran at a time over all accounts, each when the account's turn budget
+allowed all of its turns, so that the budget delayed no request: no proxy's log has a `Turn budget:` line.
+Stages with one conversation of each of the four kinds ran first, as checks, and their replies were right.
+The counts of turns that ran at one moment are the script's reading of the proxy's debug log (`--log`), with
+the end of each Chathub turn at the last frame of its socket's frame dump: that build doesn't write the line
+`Turn <n> ended` of F273, and the script then counts a Chathub turn to the close of its socket, which came
+0.02 to 0.57 s after that frame in these stages (F273). The times of a Chathub socket are those of the first
+and the last frame of its dump. Five more stages ran on a premium account, and every reply of them was
+right: two on Jan 1, with 4 and with 2 conversations on `gpt-5.5` and conversations on the agents, and three
+on Jan 2 on a proxy with the changes of this section, with 4 conversations on `gpt-5.5` alone, with 2 and
+conversations on the agents, and with 32 on `gpt-5.5` alone. On Jan 2 one conversation of each of the four
+kinds ran with no other turn on its proxy, its first turn and then its second, on each kind of account
+(F270); on a premium account that proxy had the changes of this section too.
+
+### F269 — 32 conversations over Chathub and 32 AugLoop sessions began at the same moment on one proxy on a premium account, and 30 and 32 on a non-premium account, and every reply was right: M365 refused no turn at any number that was tried 🟢 (474 turns)
+The conversations of a stage, and for each round how many replies were the total of their own conversation,
+within how long the proxy began the round's turns, and how many turns ran at one moment:
+
+| account | conversations on `gpt-5.5` over Chathub, and on the agents of Word, Excel and PowerPoint | first round: all begin | second round: all go on |
+|---|---|---|---|
+| premium | 4, and 2, 1, 1 | 8 of 8; 5.4 s; at most 7 | 8 of 8; 0.1 s; all 8 for 3.2 s |
+| premium | 8, and 3, 3, 2 | 16 of 16; 4.0 s; at most 15 | 16 of 16; 1.2 s; all 16 for 2.1 s |
+| premium | 16, and 6, 5, 5 | 32 of 32; 7.7 s; at most 29 | 32 of 32; 0.8 s; all 32 for 2.6 s |
+| premium | 32, and 11, 11, 10 | 64 of 64; 3.5 s; at most 61 | not run |
+| non-premium | 4, and 2, 1, 1 | 8 of 8; 2.7 s; all 8 for 0.4 s | 8 of 8; 0.3 s; all 8 for 3.1 s |
+| non-premium | 8, and 3, 3, 2 | 16 of 16; 3.0 s; all 16 for under 0.1 s | 16 of 16; 0.6 s; all 16 for 2.4 s |
+| non-premium | 14, and 6, 5, 5 | 30 of 30; 3.7 s; at most 29 | 30 of 30; 0.5 s; all 30 for 3.2 s |
+| non-premium | 30, and 11, 11, 10 | 62 of 62; 5.0 s; at most 61 | not run |
+| non-premium | none, and 11, 11, 10 | 32 of 32; 1.8 s; all 32 for 8.5 s | not run |
+| non-premium | none, and 32 on Word's agent | 32 of 32; 0.4 s; all 32 for 9.2 s | not run |
+| non-premium | none, and 32 on Excel's agent | 32 of 32; 0.3 s; all 32 for 11.3 s | not run |
+| non-premium | none, and 32 on PowerPoint's agent | 32 of 32; 1.5 s; all 32 for 11.3 s | not run |
+
+Every reply of these stages was right, and the logs have no turn with another result than `Success` and no
+error of a Chathub socket. The stage of 30 and 32 and the stage of 11, 11 and 10 on the agents alone ran on
+Jan 2, and the others on Jan 1. The non-premium stages are not all of one account: F270 says which ran on
+which. A stage of 64 turns takes most of what the turn budget allows at one moment (F272), so the two
+largest stages have one round, and the stage of 30 and 32 took every Chathub turn that its account had for
+the day. In a first round the turns of PowerPoint's agent began 3.1 to 7.7 s after the requests on a premium
+account (18 turns) and 2.3 to 5.9 s after them on a non-premium account (60 turns): a new PowerPoint session
+was ready 2.1 to 3.3 s after the requests on a premium account and 2.0 to 2.8 s after them on a non-premium
+account, but for the one that the proxy opened after an HTTP 502 (below), which was ready after 5.2 s, and a
+session then takes the blank presentation (§85 F260). The socket of a Chathub turn is open for about 3 s. So
+in 6 of the 8 first rounds with Chathub turns fewer turns ran at one moment than the stage has
+conversations, and the sockets show what was open together. In the stage of 32 and 32 all 32 Chathub sockets
+were open at the same moment for 2.5 s, and the first frames of the 32 new AugLoop sessions had gone in the
+0.13 s before that. The proxy then had 39 connections to AugLoop open, 7 of them of PowerPoint conversations
+of earlier stages, whose sessions it keeps for an hour (§85 F262), and 32 to Chathub. In the stage of 30 and
+32 all 30 Chathub sockets were open at the same moment for 2.7 s, and the first frames of the 32 new AugLoop
+sessions had gone within 0.11 s, 1.2 s before that. AugLoop put the 32 sessions of a stage on 19 hosts on a
+premium account (one stage) and on 15 to 20 hosts on a non-premium account (five stages), by the
+`sessionUrlBase` of each session's answer.
+
+In the stage of 30 and 32 the proxy opened a second session for two of the 32 conversations on the agents.
+The upload of the blank presentation to one PowerPoint session was answered with HTTP 502 at each of its
+three tries, the last 2.7 s after the session's first frame, and the upload to the session that the proxy
+then opened was answered at the first try (§85 F260): that turn began 5.9 s after the requests, and the
+other nine after 2.7 to 3.6 s. One Word session sent no annotation for its turn in 60 s, and the proxy sent
+the turn again on a new session (§78 F233): its request took 74.0 s, and the other ten took 11.5 to 13.4 s.
+Each of the two hosts had another session of that stage, which answered a Word turn in the usual time. These
+are the only two of the 304 turns on the agents in these stages for which the proxy needed a second session,
+and one stage doesn't show whether either depends on how many sessions open together. For the Word session,
+§78 F233 has four sessions that didn't answer a chat signal, and nine of the 1,122 chat signals of Dec 23
+that got no annotation in 60 s.
+
+### F270 — a Chathub turn among 32 (a premium account) or 30 (a non-premium account) takes about as long as one of a conversation that runs alone, and a request on an agent doesn't take longer as a queue would make it, at any number that was tried; whether a turn on PowerPoint's agent takes longer while other conversations have a turn running is open 🟢 (233 Chathub turns, 325 requests on the agents)
+How long a Chathub socket was open, from its first frame to its last, in seconds, in the stages of F269, the
+checks and the runs alone: the shortest, the median and the longest of a round, for two rounds where a stage
+had two, and one time for a single socket. The non-premium figures of this finding are not all of one
+account. The runs alone, the stages of 4 and of 8 and the 32 on Excel's agent ran on one non-premium
+account, and the stages of 14 and of 30, the 32 on Word's agent, the 32 on PowerPoint's agent and the 11, 11
+and 10 on the agents alone ran on another. Each of them ran one of the checks.
+
+| conversations over Chathub at the same moment | premium | non-premium |
+|---|---|---|
+| 1, with no other turn on the proxy: its first and its second turn | 3.3 and 3.2 | 3.2 and 3.0 |
+| 1, with one conversation on each of the three agents | 3.3 | 4.1, and 4.1 on another non-premium account |
+| 4 | 2.9 / 3.6 / 4.1 and 2.7 / 3.3 / 3.3 | 2.7 / 3.0 / 3.2 and 2.8 / 3.0 / 3.1 |
+| 8 | 2.9 / 3.2 / 8.5 and 2.7 / 2.8 / 3.2 | 2.6 / 3.0 / 3.4 and 2.5 / 3.1 / 3.7 |
+| 14 | | 2.8 / 3.4 / 4.4 and 2.8 / 3.3 / 3.9 |
+| 16 | 2.8 / 3.2 / 3.6 and 2.7 / 2.9 / 4.6 | |
+| 30 | | 2.8 / 3.3 / 4.2 |
+| 32 | 2.6 / 3.2 / 4.0 | |
+
+The median time of a request on an Office app's agent, in seconds, by how many conversations with that agent
+began or went on at the same moment, in the stages of F269 and in the checks with one conversation of each
+kind; a cell has one time for each stage of that size. In the column "alone" the conversation ran with no
+other turn on its proxy (Jan 2):
+
+| agent, turn, account | alone | 1 | 2 or 3 | 5 or 6 | 10 or 11 | 32 |
+|---|---|---|---|---|---|---|
+| Word, first turn, premium | 10.3 | 10.2 | 10.0, 11.0 | 10.9 | 11.5 | |
+| Word, first turn, non-premium | 14.2 | 13.0, 18.0 | 12.7, 12.5 | 12.4 | 12.0, 14.0 | 13.0 |
+| Word, second turn, premium | 6.3 | | 4.0, 4.0 | 4.2 | | |
+| Word, second turn, non-premium | 6.2 | | 7.1, 5.8 | 5.5 | | |
+| Excel, first turn, premium | 16.3 | 15.7, 22.9 | 14.6 | 16.6 | 17.1 | |
+| Excel, first turn, non-premium | 14.3 | 16.3, 14.9, 16.1 | 14.6 | 15.5 | 16.0, 18.8 | 15.4 |
+| Excel, second turn, premium | 6.9 | 7.5 | 6.7 | 7.1 | | |
+| Excel, second turn, non-premium | 7.4 | 5.8 | 6.2 | 6.7 | | |
+| PowerPoint, first turn, premium | 14.8 | 15.3, 21.4 | 17.4 | 18.7 | 17.8 | |
+| PowerPoint, first turn, non-premium | 15.9 | 18.0, 17.7, 17.9 | 17.8 | 17.7 | 16.8, 16.9 | 17.2 |
+| PowerPoint, second turn, premium | 8.1 | 10.5 | 10.0 | 9.7 | | |
+| PowerPoint, second turn, non-premium | 9.5 | 9.4 | 9.8 | 10.1 | | |
+
+The times don't grow with the number as a queue in M365 would make them grow. When its conversation ran
+alone, a Chathub socket was open for 3.3 and 3.2 s on a premium account and for 3.2 and 3.0 s on a
+non-premium account, and the median of a round was 2.8 to 3.6 s on a premium account (rounds of 4 to 32
+sockets) and 3.0 to 3.4 s on a non-premium account (rounds of 4 to 30). On a premium account the longest of
+the 32 sockets of one round was open for 4.0 s, where a queue would keep the last of the 32 sockets open
+many times as long as the first. In the five more stages of the Method, on a premium account, which the
+table doesn't have, the sockets of a round of 2, 4 or 32 were open for 2.6 to 4.3 s, with medians of 3.0 to
+3.8 s, and the 32 of the stage without conversations on the agents for 2.6 to 3.5 s, with a median of 3.1 s.
+One socket among 8, on a premium account, was open for 8.5 s: the first text of its reply came 6.8 s after
+its first frame, and that of the other seven of its round after 1.0 to 1.7 s. The first requests of 32
+conversations with one agent took a median of 13.0 s on Word's agent, 15.4 s on Excel's agent and 17.2 s on
+PowerPoint's agent, each stage on a non-premium account. The first request of one conversation alone took
+14.2 s on Word's agent, 14.3 s on Excel's agent and 15.9 s on PowerPoint's agent, on the account that ran
+the 32 on Excel's agent. On the account that ran the 32 on Word's agent and the 32 on PowerPoint's agent,
+the first request of the one conversation with each of those agents in the check took 18.0 and 17.9 s. In a
+row the longest time is 0.7 to 8.3 s above the shortest. The times of two stages of the table with the same
+number of conversations on one agent, on one account, differ by up to 7.2 s, and the larger stage is not
+always the slower one: on a premium account a first request on Excel's agent took 15.7 s in the check and
+22.9 s in the stage of 4 and 4, and one on PowerPoint's agent 15.3 and 21.4 s; on a non-premium account the
+first requests among 11 on Excel's agent took a median of 16.0 s in the stage of 30 and 32 and of 18.8 s in
+the stage of 11, 11 and 10 on the agents alone. On PowerPoint's agent the request of the conversation that
+ran alone is the shortest of its row in three of the four rows, 14.8 s against 15.3 to 21.4 s for a first
+request on a premium account. Each of those is one request, so the rows don't show whether a turn on that
+agent takes longer while other conversations have a turn running. On a premium account a PowerPoint
+conversation's first turn began 3.2 s after its request when it ran alone, and 3.5 to 4.8 s after the
+requests among 10, in the stage whose Chathub turns the proxy began 1.3 s after the requests (below). On a
+non-premium account it began 2.4 s after its request alone, and on another 2.3 to 3.9 s after the requests
+among 10 and among 32, but for the one whose upload was answered with HTTP 502 (F269).
+
+A client waits for its request, which also has the time before the proxy begins the turn and the time to
+connect. The requests of the stage of 32 and 32 took 4.3 to 5.7 s on `gpt-5.5`: the proxy began the 32
+Chathub turns within 0.02 s of each other, 1.3 s after the requests. Those of the stage of 30 and 32 took
+5.6 to 7.0 s: the proxy began the 30 Chathub turns within 0.04 s of each other, 0.9 s after the requests,
+and the 30 sockets then took a mean of 1.6 s to connect. The 1.3 s and the 0.9 s were each one wait before
+all the Chathub turns of a stage, and the other stages with `gpt-5.5` began their Chathub turns within 0.4 s
+of the requests, the one of 32 on `gpt-5.5` alone too. The request of a conversation that ran alone took 4.6
+and 4.5 s on a premium account, and 4.4 and 4.2 s on a non-premium account, which is another one than the
+account of the stage of 30 and 32.
+
+The time to connect changed over the hours of the runs and differed between accounts. Within each of the
+groups of rounds below that has a round of one socket, the rounds with the most sockets took on average at
+most 0.1 s longer to connect than the rounds of one socket. The figures are a round's mean time from a
+turn's `Routing:` line to the `WS connected` line of its socket; the turns of the pi sessions, which began
+in no rounds, are taken in groups of turns that began within 3 s of each other. On a premium account the
+mean was 0.35 to 0.59 s in the check and the four stages of F269, with 1 to 32 sockets at once, and the
+round of 32 had the lowest; 1.73 to 2.20 s in the runs that came after them on Jan 1, which are the 8 pi
+sessions of F273 and the two further stages of the Method, with 1 to 4 sockets at once; and on Jan 2 0.99 to
+1.12 s with 1 to 4 sockets at once and 1.05 s with 32. On a non-premium account it was 0.39 to 0.44 s on Jan
+1, with 1 to 8 sockets at once, and 0.91 to 1.01 s on Jan 2, with 1 to 4. On another it was 0.62 to 0.68 s
+on Jan 1, with 1 and with 14, and 1.57 s on Jan 2, with 30: that was the account's only round with Chathub
+sockets on that day, so it doesn't show whether the number or the hour made the time longer.
+
+### F271 — the turn budget counted turns that began in the same millisecond as one turn; it now counts each 🟢 (54 of 64 turns counted)
+The budget reads the account's turns from the debug logs, and it identified a turn by the time and the first
+words of its line (`[<time>] [INFO] [session] Chat turn`, `[<time>] [INFO] [office-agent] Word turn 0:`), so
+that a line that is in two log files counts once. The lines of two turns that begin in the same millisecond
+can have the same time and the same words: those of two turns of the `chat` backend do, and so do those of
+two turns of one app's agent with the same number. In the stage of 32 and 32, on a premium account, the
+proxy began the 32 Chathub turns within 0.02 s, and the replay counted 54 of that stage's 64 turns. It
+missed 1 of the 16 turns of the stage of 4 and 4 of F269 on a premium account, 2 of the 32 turns on Excel's
+agent and 2 of the 32 on PowerPoint's agent, each on a non-premium account, and 1 of the 25 turns of the 8
+pi sessions on a non-premium account (F273): 16 of the 625 turns that the logs of all the runs of this
+section have (the Word turn that the proxy sent again is two of them). It missed none of the 62 turns of the
+stage of 30 and 32, whose 30 Chathub turns the proxy began within 0.04 s. Each turn that it doesn't count
+leaves the budget's level up to one turn too high until the bucket is full again, so the budget allows that
+many turns more before it waits, and its reserve is that much smaller than the 20 that it is set to.
+
+**Shipped** (`turn-budget.ts`): the proxy writes its lines in the order of their times, so the lines of one
+millisecond follow each other in a file. Among them, the lines that begin with the same time and words are
+numbered (`nth`), and each counts; a line with another time ends the numbering, and the same line in two
+files still counts once. A debug log also has texts of several lines, a prompt or a reply, and such a text
+can have lines of a debug log in it: a copy there gets its number by its place among the text's lines of its
+time, one of the log's own lines of that time has the same number, and the two count as one, whatever times
+the text's lines begin with. When a logged text has more lines with the same time and words, with no line of
+another time between them, than the log had, the budget counts as many turns as the text has such lines
+there, the same line twice in a row counted as one. A copy of a turn's line that none of the logs has counts
+as a turn, and such a copy of a throttled turn's line as a throttle. The same whole line twice in a row
+counts as one line that was written twice; where another line of its time is between the two copies, as
+standard output that reaches the log file through a pipe can put one, it counts as two turns. Two turns of
+one millisecond with the same whole line have a line of the first turn between them, and each of the two
+turns counts; with no line between them they count as one. Two turns of one millisecond whose lines begin
+with the same words also count as one where two proxies log them to two files, and where a line with another
+time is between their lines: two proxies that write to one file can write their lines in that order, and a
+logged text can have such a line in it. With the change the budget counts each of the 625 turn lines of
+those logs, also when a log is read in two parts, split at every fifth line end. Replayed on a premium
+account's logs at a moment at which its stage of 32 and 32 ran, it has 180 turns since the bucket was last
+full and a level of 20.3 of 100, where the code before had 169 turns and a level of 31.3. No two of the 56
+turns of the three stages and the runs alone of the Method, which proxies with the change served on a
+premium account on Jan 2, began in one millisecond, and the budget counted 56.
+
+### F272 — the limits on an account's turns and conversations that are on record count them over time, and not at one moment: besides the allowances of single models, the bucket's turns, on a non-premium account the day's allowance, which was 30 on every such account probed, and, by §9 F13, the conversations that an account starts 🟢
+**Single models.** Some models count on an allowance of their own by day and week, the priority-access
+budgets (§24 F55). No model of these runs counts on one.
+
+**The bucket.** The turns of the `chat` backend and of Word's agent take one each from the account's bucket
+(§24 F58, §78 F238). The proxy counts the turns of Excel's agent and of PowerPoint's agent in the same way.
+A throttle on them has not been seen (§85 H85e for PowerPoint's agent), and no stage here emptied a bucket.
+The turn budget allows a turn while the bucket has it and the reserve of 20, so from a full bucket of 100 it
+allows 80 at one moment, and one more every 37.5 s from then on (1.6 a minute). The largest stages sent 64
+and 62 turns in one round, each when the bucket had them above its reserve. Without
+`M365_AVOID_THROTTLING=1` the proxy doesn't wait for the bucket, and M365 refuses the turns of the `chat`
+backend and of Word's agent for about an hour once the bucket is empty (§24 F58, §78 F238). No stage was run
+in that way.
+
+**Conversations started.** §9 F13 found a limit on the conversations that an account starts on the `chat`
+backend, with an onset at about 75 new conversations in 35 minutes, and §24 F58 found that a bucket of turns
+fits the throttles of one day better than a count of conversations does. The runs here began at most 36 new
+conversations over Chathub within 35 minutes on a premium account, and at most 30 on a non-premium account,
+so they don't test a limit of that size.
+
+**A non-premium account's day.** A turn over Chathub also counts on `TotalTurnUsageDaily` (API doc §7), and
+the turns of the Office apps' agents don't (§78 F241, §82 F250, §85 F265). On Jan 1 the first Chathub turn
+of the day left 29 on every non-premium account probed, and so did the first Chathub turns of Jan 2: their
+allowance was 30 turns a day. The account of the usage-limit study (API doc §7), which got 50 a day, is not
+among them. With 30 a day, a stage with two rounds had 14 conversations over Chathub there at most, and the
+largest stage had 30 in one round. At 0 the three agents still answer (§78 F241, §82 F250, §85 F265).
+
+The allowance of those accounts was higher before. The frame dumps of the account of §61 F167 have, as the
+highest reading of a day, 986 on Nov 20, 996 on Nov 22 and 997 on Nov 23, whose first turn read 998 without
+a dump (F167); 49 on each of five days from Nov 29 to Dec 20, and 44 on a day between them that has one
+reading; 40 on Dec 22 and on Dec 23; and 29 on Dec 27, on Jan 1 and on Jan 2. On Dec 27 that account's map
+read 30, then 30 `gpt-5.5` turns were answered and the 31st was refused (§82 F250). So its allowance went
+from 999 to 50 between Nov 23 and Nov 29, and from at least 40 to 30 between Dec 23 and Dec 27. The 40 of
+Dec 22 and of Dec 23 is the reading of turns that M365 refused, which lower nothing. It shows only that the
+allowance was at least 40 on those days: the account can have sent turns before it that no dump has. The
+dumps of another non-premium account have, as the highest reading of a day, 987 on Nov 20, 49 on Nov 29 and
+on Nov 30, 30 on Dec 23, 21 on Dec 27, and 29 on Dec 29, on Jan 1 and on Jan 2. On Dec 23 a turn that M365
+refused read 30 on that account, and 30 `gpt-5.5` turns then lowered the count to 0 (§78 F241): its
+allowance was at least 30 on that day. A non-premium account read 50 on Nov 28, after turns that lowered
+nothing (§65 F184).
+
+**Turns that begin together report the count before them less 1.** On a non-premium account the 4 Chathub
+turns of a round each reported 28, which is the count before the round less 1, and the 4 of the next round
+each reported 24: each turn of the first round was counted, and a turn's reading is without the other turns
+of its round. The 8 turns of a round reported 20 and those of the next 12. On another non-premium account
+the 14 turns of a round reported 28; of the 14 of the next round 13 reported 14, and one reported 19, a
+value that was out of date: §61 F167 has 12 such readings among 120. Each of the 30 turns of the largest
+stage, the first of that account's day, reported 29. Of the 13 Chathub turns of the 8 pi sessions on a
+non-premium account (F273), which were the first of that account's day, the four that began together each
+reported 29 and the last reported 17. So 85 of the 86 turns of these 8 sets of turns that began together
+reported the count before their set less 1. After five of the sets a turn that began when every turn of the
+set had ended read the count later that day, and its reading had every turn of the set; after the other
+three no such turn followed that day. The proxy reports to each request the reading of that request's turn
+(`usage.x_m365_total_turns_daily_remaining`), and a client should keep the lowest reading of the UTC day
+(API doc §7): after n turns at once that reading is n - 1 above the account's count.
+
+**M365's sandbox.** §76 F226 has a limit of another kind: on a non-premium account, agent-less turns of
+`Mai_Auto` that called M365's Code Interpreter got "Sorry, you have reached the maximum number of available
+computers. Please try again in an hour." (`contentOrigin: "ComputerUseLimiter"`). The record doesn't say
+whether that limit counts the computers in use at one moment or those of a period. No frame of the 259
+Chathub sockets of these runs has a message of the Code Interpreter (`contentType: "Code"`) or of that
+limiter, so the runs don't test it.
+
+### F273 — 8 pi sessions that began at the same moment on one proxy each solved their task, on each kind of account 🟢 (one run of 8 sessions on each)
+`scripts/bench/pi-reliability.sh` (`fix-bug`, one run) was started 8 times at the same moment against one
+proxy, and each run had its own pi.
+
+**A premium account** (Jan 1, pi 1.12.0): 4 sessions on `claude-opus-4.8`, whose requests the proxy sent
+over Chathub as `Claude_Opus` on the included scenario with the tool agent, 2 on `auto(word)` and 2 on
+`auto(excel)`. All 8 solved the task. From a session's first request to the end of its last turn it took 25,
+25, 25 and 31 s on `claude-opus-4.8`, 19 and 20 s on `auto(word)`, and 29 and 35 s on `auto(excel)`. Seven
+of the sessions took 3 requests, and one took 4. Of the 25 turns 13 went over Chathub, 6 to Word's agent and
+6 to Excel's agent, and each ended in `Success`. A turn of each of the 8 sessions ran at the same moment for
+10.8 s of the 33 s in which a turn ran, and 4 turns or more for 22.0 s. In §83 F257 the whole runs of three
+real clients at once took 20 to 30 s each.
+
+**A non-premium account** (Jan 2, pi 0.87.1): 4 sessions on `gpt-5.5-think-deeper`, whose requests the proxy
+sent over Chathub as `Gpt_5_5_Reasoning` on the included scenario with the tool agent, 2 on `auto(word)` and
+2 on `auto(excel)`. All 8 solved the task. From a session's first request to the end of its last turn it
+took 20, 21, 21 and 27 s on `gpt-5.5-think-deeper`, 27 and 28 s on `auto(word)`, and 29 and 32 s on
+`auto(excel)`. Seven of the sessions took 3 requests, and one took 4. Of the 25 turns 13 went over Chathub,
+6 to Word's agent and 6 to Excel's agent, and each ended in `Success`. A turn of each of the 8 sessions ran
+at the same moment for 12.2 s of the 30 s in which a turn ran, and 4 turns or more for 25.5 s.
+
+A Chathub turn counts here from the first to the last frame of its socket's dump. The proxy ends a turn at
+that last frame and then closes the socket, and the log has the close (`WS closed`) when M365 has closed the
+socket as well: 0.43 to 0.45 s after the last frame for the 13 sockets on a premium account, and 0.22 to
+0.23 s after it for 11 of the 13 on a non-premium account. pi's next request came 0.03 to 0.17 s after the
+last frame, so the log's lines have two turns of one conversation at one moment there. For the other 2
+sockets on a non-premium account, both of one conversation, the close came 30.0 s after the last frame,
+which is how long the proxy's WebSocket library waits for the other side to close; the requests of those two
+turns had ended with the last frame. Over all the runs of this section the close came 0.02 to 0.11 s after
+the last frame in the checks and in the stages of F269 that ran on Jan 1, in which no Chathub turn had an
+agent, and 0.21 to 0.57 s after it in every run after those, with an agent and without one: as the time to
+connect did (F270), it changed over the hours of the runs. The two closes after 30.0 s are the only ones of
+the 259 sockets of these runs that came later than that.
+
+**Shipped** (`session.ts`): the proxy writes `Turn <n> ended: <status>, <n> chars` to the log at the frame
+or the event that ends a turn of the `chat` backend, as it does for a turn of an Office app's agent, and the
+script of E-CONCURRENT (`scripts/concurrent-turns.mjs`) counts a turn to that line. In the three stages of
+Jan 2 on a proxy that writes it, on a premium account (Method), the line had the time of the last frame of
+its turn's socket for 40 of the 44 turns of the `chat` backend and was 1 ms later for the other 4, so the
+script's reading of the log was within 1 ms of the reading with each turn's end at that frame: all 4 turns
+of a round of 4 conversations on `gpt-5.5` ran at one moment for 4.0 s, and for 4.2 s in the next round, and
+all 32 of the stage of 32 for 3.8 s. Where the log has no such line, as with a proxy that doesn't write it
+yet, the script counts a turn of the `chat` backend to its socket's close, and says so once the log has such
+a close.
+
+**Shipped:**
+- `scripts/concurrent-turns.mjs` takes `<model>*<n>` for n clients on a model, `--no-sequential`,
+  `--timeout`, `--json` and `--log`. With `--log` it reads the proxy's debug log after each round in which
+  the clients send at the same moment, and prints within how long the turns began, how many ran at one
+  moment, for how long all of them did, and each turn that ended with another status than `Success`. A test
+  has its reading of a log and what it takes from a request's answer (`scripts/concurrent-turns.test.mjs`).
+- The proxy writes the end of a turn of the `chat` backend to its log when the turn ends (F273).
+- The turn budget counts each of the turns that begin in the same millisecond (F271).
+- E-CONCURRENT in `docs/experiments.md` has the command of such a stage.
+
+### H86a — does M365 refuse turns when more than 64 conversations begin together? 🔴
+A stage of 64 conversations on a premium account and one of 62 on a non-premium account are the largest that
+were tried: at most 61 of their turns ran at one moment, and none was refused. In the stage of 62 the proxy
+needed a second session for two conversations on the agents (F269). The turn budget allows 80 from a full
+bucket, and the bucket that it models has about 100 (§24 F58): a stage of more turns than that would be
+refused for their count by that model, whatever M365 does with turns at one moment. **Probe:** from a full
+bucket, a stage of 40 clients on `gpt-5.5` and 40 on the three agents, in one round, on a premium account.
+**Answered** by whether a turn of it is refused although the bucket isn't empty by the model, and by how
+many of its conversations need a second session.
+
+### H86b — can 16 turns that take minutes run at one moment, as 16 short ones did? 🔴
+The turns of these stages took 3 to 23 s, but for the one that the proxy sent again (F269). A turn of a
+client that works on a task can take minutes: one of 316 s ran on PowerPoint's agent at the same time as two
+short ones (§85 F262). **Probe:** a stage of 8 and 8 whose requests ask for a long text, which a right reply
+can still end with its total. **Answered** by the replies and by how long the turns ran together.
+
+### H86c — what sets a non-premium account's allowance of the day, which went from 999 to 50 and then to 30? 🔴
+On the account of §61 F167 the highest reading of a day in its frame dumps went from 997 to 49 between Nov
+23 and Nov 29, and the allowance went from at least 40 to 30 between Dec 23 and Dec 27 (F272). On another
+account the highest reading of a day in its frame dumps went from 987 to 49 between Nov 20 and Nov 29, and
+it was 30 on Dec 23, a day on which the F167 account read 40: either these accounts' allowances differed on
+that day, or the account that read 30 had sent 10 turns or more that no dump has. §61 H61b asks whether the
+tenant's billing setup sets the allowance. Its probe reads three flags for a tenant whose account gets 999,
+and no account on record gets 999 now: the flags can be read for the tenant of the account of §61 F167,
+whose allowance changed. **Probe** for the day of a change: the readings of further days, since the first
+Chathub turn of a UTC day that lowers the count reports the allowance less 1. **Answered** for the day of a
+change by those readings, which don't show what causes one.

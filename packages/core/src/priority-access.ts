@@ -316,7 +316,8 @@ export function priorityAccessExhaustionOf(
 // (`TotalTurnUsageDaily` in `throttling.metering`), reset at 00:00 UTC. Its size
 // differs between accounts: 50 on the Basic account the usage-limit study ran
 // on, 999 on a non-premium account in another tenant (docs/hypotheses.md §61
-// F167). A premium account reports none. Past it M365 refuses each turn from
+// F167). The account with 999 had 50 a day by 2026-11-29 and 30 by 2026-12-27
+// (§86 F272). A premium account reports none. Past it M365 refuses each turn from
 // `BotConnection` with `result: {value: "OutOfCredits", errorCode:
 // "TotalTurnDailyQuotaExhausted", creditScenario: "TotalTurn"}` and the text
 // "You've used your daily chat limit. Please try again tomorrow." On the

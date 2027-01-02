@@ -3,9 +3,9 @@
 Raw data behind docs/m365-copilot-api.md §7. The account is the re-zip.com work
 account, "M365 Copilot (Basic)" (`licenseType: Starter`, scenario
 `OfficeWebIncludedCopilot`). Its daily turn allowance (`TotalTurnUsageDaily`) is
-50. The 50 is the study account's own number, not that of non-premium accounts in
-general: a non-premium account in another tenant gets 999 (docs/hypotheses.md §61
-F167).
+50. The allowance differs between accounts and has changed over time: a non-premium
+account in another tenant got 999 on 2026-11-23, 50 by 2026-11-29 and 30 by
+2026-12-27 (docs/hypotheses.md §61 F167, §86 F272).
 
 | File | What | Written by |
 |------|------|------------|
