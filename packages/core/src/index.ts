@@ -362,4 +362,5 @@ export {
   type BudgetState,
   type BudgetDecision,
   type AwaitTurnBudgetOptions,
+  type LinesRead,
 } from "./turn-budget.js";
