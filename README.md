@@ -95,6 +95,20 @@ pnpm install
 pnpm build
 ```
 
+### 1a. Or run with Docker
+
+```sh
+mkdir -p ~/.config/opencode-m365
+# create secrets.json as described under "Configure credentials"
+
+docker run --rm --init -p 127.0.0.1:4141:4141 \
+  --user "$(id -u):$(id -g)" \
+  -v "$HOME/.config/opencode-m365:/home/nitro/.config/opencode-m365" \
+  ghcr.io/cramt/m365-copilot-proxy:latest
+```
+
+See [DOCKER.md](DOCKER.md) for tags, sign-in limits and network exposure.
+
 ### 2. Configure credentials
 
 Create `~/.config/opencode-m365/secrets.json`:
