@@ -764,7 +764,9 @@ pnpm test:live      # M365_LIVE=1; live tests that hit real M365 (uses quota)
   each reply had the history of its own conversation (§85 F262). The budget reads each turn from its line
   in the debug log. The lines of two turns that begin in the same millisecond can have the same time and
   the same first words: the budget numbers such lines, and each of them counts (`nth` in `turn-budget.ts`,
-  §86 F271).
+  §86 F271). The proxy writes `Turn <n> ended` to the log at the frame or the event that ends a turn of
+  the `chat` backend; for a turn that a frame ends, the close of its socket (`WS closed`) comes later, so
+  read a turn's end from the first of the two (§86 F273).
 - **M365 stores every conversation, the temporary ones too, and deleting the chat of a `chat` conversation
   ends it.** `disableMemory=1` keeps a conversation out of the web client's sidebar, and M365 stores it:
   `GetChats` with `threadType: "appchat"` and no product lists it, with the chats of the Office apps' agents
