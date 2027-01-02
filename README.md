@@ -926,7 +926,23 @@ model there is labelled `_885k` ([hypotheses §48 H48a](docs/hypotheses.md)).
   each in its own session, asked at the same moment on one proxy, two rounds took 19.0 and 11.7 s, and the two
   one after another 19.9 s, on a non-premium account. On a premium account the rounds took 15.6 and 9.8 s, and
   the two one after another 17.5 s, while a third conversation's turn of five minutes ran on that proxy
-  ([hypotheses §85 F262](docs/hypotheses.md)). What the conversations share is the state of
+  ([hypotheses §85 F262](docs/hypotheses.md)). **How many at once:** with 32 conversations on `gpt-5.5` over
+  Chathub and 32 on the three agents (11 on `auto(word)`, 11 on `auto(excel)`, 10 on `gpt-6.2-sol(ppt)`)
+  that all began at the same moment on one proxy, on a premium account, every reply was right and no turn
+  was refused. M365 answered a Chathub turn among them in 2.6 to 4.0 s, from the first frame of its socket
+  to the last, where the two turns of a conversation that ran alone took 3.3 and 3.2 s. The same was true of
+  30 conversations on `gpt-5.5` with 32 on the three agents on a non-premium account (2.8 to 4.2 s, and 3.2
+  and 3.0 s for a conversation alone on another non-premium account), where the proxy opened a second
+  session for two of the conversations on the agents, and the request of one of them took 74 s. With 32
+  conversations on one agent alone, each of the three agents answered all of them, each time on a
+  non-premium account. Larger numbers, and turns that take minutes in such numbers, were not tried. Up to
+  these numbers, the limits on an account's turns and conversations count them over time: besides the
+  allowances of single models by day and week, on which none of these models counts, its turns, of which the
+  turn budget allows 80 at one moment when it is full, and 1.6 a minute from then on, under
+  `M365_AVOID_THROTTLING=1`; on a non-premium account also its turns over Chathub in a day, 30 on every such
+  account probed on Jan 1 and 2 2027; and the conversations that an account starts on the `chat` backend,
+  with an onset at about 75 in 35 minutes (hypotheses §9 F13), which these runs, with at most 36 over
+  Chathub, don't test ([hypotheses §86](docs/hypotheses.md)). What the conversations share is the state of
   the account: the turn budget that `M365_AVOID_THROTTLING=1` keeps, on which the proxy counts the turns of
   the `chat` backend and of the Office apps' agents together; the delay that the proxy puts before the first
   turn of each request for a while after empty or throttled replies in several conversations (on by default,

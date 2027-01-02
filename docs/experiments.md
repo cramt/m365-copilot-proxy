@@ -505,6 +505,9 @@ All run with `scripts/_probe-chat.mjs` overrides; no license needed.
 - **Cost:** one turn for each client in each round, which is 4 turns a client with the default 3 rounds and
   the round one after another, and 3 turns for each real client in F257's run; `auto(word)`, `auto(excel)`
   and `gpt-6.2-sol(ppt)` count on no allowance.
+- **Last run:** 2027-01-01 and 02, the stages of §86: up to 32 clients on `gpt-5.5` with 32 on the three
+  agents on a premium account and 30 with 32 on a non-premium account, every reply right and no turn
+  refused; for two conversations of the stage of 30 and 32 the proxy opened a second session.
 
 ### E-HISTORY — what does the account's Copilot history hold, and what does deleting a chat do? (§83 F258)
 - **Run:** `node scripts/delete-conversations.mjs --dry-run` reads the history and deletes nothing: the
