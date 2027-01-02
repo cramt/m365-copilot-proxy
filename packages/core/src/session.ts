@@ -617,7 +617,8 @@ export class CopilotSession {
     const images = opts?.images ?? [];
     const onReasoning = opts?.onReasoning;
 
-    log.info(`Chat turn ${this._turnCount - 1}: model=${model}, isFirst=${isFirst}, text=${JSON.stringify(trunc(text, 200))}`);
+    const turn = this._turnCount - 1;
+    log.info(`Chat turn ${turn}: model=${model}, isFirst=${isFirst}, text=${JSON.stringify(trunc(text, 200))}`);
     recordTurn(); // the throttle-avoidance bucket counts what that line counts (turn-budget.ts)
     const sent = Date.now();
 
@@ -920,12 +921,29 @@ export class CopilotSession {
         if (finished) return;
         finished = true;
         cleanup();
-        if (!handshakeDone) {
-          reject(error ?? new Error("WebSocket closed before handshake"));
-        } else {
-          settleAnswer();
-          if (error) onError(error); else onDone();
-        }
+        if (handshakeDone) settleAnswer();
+        const failure = handshakeDone ? error : error ?? new Error("WebSocket closed before handshake");
+        // The turn's end in the log, at the frame or the event that ends it. For a turn that a frame
+        // ends, the socket's close, which the `WS closed` line has, comes later: when the other side
+        // has closed the socket as well (0.02 to 0.57 s later in the runs of hypotheses §86), or when
+        // the WebSocket library stops waiting for that after 30 s (2 of the 259 sockets of those runs,
+        // §86 F273). The result is the one that the turn's last stream item with a result names, or
+        // over StreamHub its `request_end` or `error` item. A turn that the caller aborted and that
+        // ended without a result and without an error is `stopped`, before the handshake too, where
+        // chat() is rejected with the error of a socket that closed. M365 answers a Stop frame with the
+        // completion of the Stop request, whose result (`Success`, "Stop requested. StopReason:
+        // ClientRequested") is not the turn's result, so a turn that ends at it without a result of its
+        // own is `stopped`. The status is written without line breaks, which an error's message can
+        // have. This line doesn't begin `Chat turn`, which the turn budget reads as a turn that was
+        // sent (turn-budget.ts).
+        const status = error ? `error: ${error.message}`
+          : serverResult ? `${serverResult.value}${serverResult.errorCode ? ` (${serverResult.errorCode})` : ""}`
+          : stopped ? "stopped"
+          : failure ? `error: ${failure.message}` : "no result";
+        log.info(`Turn ${turn} ended: ${status.replace(/\s+/g, " ").trim()}, ${answer.length} chars`);
+        if (!handshakeDone) reject(failure);
+        else if (failure) onError(failure);
+        else onDone();
         try {
           if (closeBy === "close") ws.close();
           else if (closeBy === "terminate") ws.terminate();

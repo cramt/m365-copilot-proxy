@@ -77,12 +77,14 @@ describe("analyze-arms", () => {
   });
 
   it("counts a throttled turn once, not once per log line", () => {
-    // One throttled turn writes two lines: the session's Turn result and the handler's Upstream Throttled.
+    // One throttled turn writes three lines: the session's Turn result and Turn <n> ended, and the handler's
+    // Upstream Throttled.
     const at = (s) => `[2026-10-04T07:56:${s}.000Z] [INFO]`;
     const throttledTurn = (cid, s) => [
       `${at(s)} [handler] Chat completion: model=gpt-6, stream=false, messages=2, turn=0, mode=full, chars=1851, cid=${cid}`,
       `${at(s)} [model] run: model=gpt-6, agent=none, turn=0, sid=s1, cid=${cid}`,
       `${at(s)} [session] Turn result: Throttled (PerUserThrottled)`,
+      `${at(s)} [session] Turn 0 ended: Throttled (PerUserThrottled), 0 chars`,
       `${at(s)} [handler] Upstream Throttled (PerUserThrottled) — 429, no retry`,
     ];
     const log = [...throttledTurn("aa01", "07"), ...throttledTurn("bb02", "50")].join("\n");

@@ -184,8 +184,8 @@ export function conversations(log) {
       cur.corr.push(m[1]);
     } else if (line.includes("Agent route dead")) cur.fallback++;
     else if (line.includes("Turn result: InternalError")) cur.internalError++;
-    // One throttled turn logs both `Turn result: Throttled` (session) and `Upstream Throttled` (handler);
-    // count the session line only, so the `thr` column counts turns.
+    // One throttled turn logs `Turn result: Throttled` and `Turn <n> ended: Throttled` (session) and
+    // `Upstream Throttled` (handler); count the `Turn result:` line only, so the `thr` column counts turns.
     else if (line.includes("Turn result: Throttled")) cur.throttled++;
     else if (line.includes("Turn result: OutOfCredits")) cur.outOfCredits++;
     else if (NETWORK_WS_ERROR.test(line)) cur.wsError++;
