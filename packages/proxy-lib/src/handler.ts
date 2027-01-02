@@ -2188,7 +2188,9 @@ export async function handleChatCompletion(
       // Agent-less turns only: an agent's empty reply keeps the deleted-agent
       // recovery below. Not counted toward the backoff: it isn't a throttle.
       const routing = chat ? getTurnRouting(model) : null;
-      if (routing && !useToolAgent && routing.scenario !== INCLUDED_SCENARIO && progressOnlyTurn(copilotStream)) {
+      // Claude and GPT-6.x have their own licence refusals. Retry their empty turns (#215).
+      if (routing && !useToolAgent && routing.scenario !== INCLUDED_SCENARIO &&
+          !/^(?:Claude_|Gpt_6\d*_)/i.test(tone) && progressOnlyTurn(copilotStream)) {
         log.info(`${model} got no answer under ${routing.scenario} (${routing.transport}): a progress message and nothing else — 502, no retry (#150)`);
         return { error: scenarioNotServedResponse(model, routing) };
       }
